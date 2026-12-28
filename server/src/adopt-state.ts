@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as acp from "./acp.js";
 import { agentProcesses, db } from "./db/index.js";
-import type { ThreadGoal, ThreadHold } from "./protocol.js";
+import type { StagedConfig, ThreadGoal, ThreadHold } from "./protocol.js";
 
 /**
  * What a restarted server needs to take over an agent process that kept
@@ -42,6 +42,9 @@ export interface SavedSession {
   /** Child sessions (subagents) it announced. On a shared process a frame is
       routed by id, so a child's would be dropped by a bridge that forgot it. */
   children?: string[];
+  /** Picks waiting for the thread's next turn. They lived in the server that
+      went away, and the process they were made against did not. */
+  staged?: StagedConfig;
 }
 
 export interface ProcessState {

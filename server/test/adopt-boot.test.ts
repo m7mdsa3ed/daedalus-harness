@@ -320,9 +320,13 @@ assert.equal(count("cancelled"), 1, "(re-opening is what ends a turn on a runtim
 await waitFor(() => ws6.of("turn_ended").length === 7, "the re-opened turn to end");
 await waitFor(async () => (await savedSessions()).length === 1, "the row to name the session again, so the next restart attaches");
 
-// ---- an idle thread keeps its process across a restart ----
+// ---- an idle thread keeps its process across a restart, and the pick that waits for it ----
+sixth.stagePick(thread.id, { options: { tone: "loud" } });
 const { next: seventh, ws: ws7 } = await reboot(sixth);
 const live7 = liveOf(seventh) as unknown as typeof live;
+assert.deepEqual(ws7.of("caught_up")[0].staged, { options: { tone: "loud" } }, "a pick made before the restart still waits for the next turn");
+assert.equal(count("session/set_config_option"), 0, "…and was not taken by the restart");
+seventh.cancelStaged(live7);
 assert.equal(live7.exited, false, "a thread with no turn running is bound to the process that kept running");
 assert.equal(ws7.of("attached")[0].archived, false);
 assert.equal(live7.proc!.id, hostId);

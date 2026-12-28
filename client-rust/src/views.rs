@@ -7,7 +7,6 @@ use crate::{
     panes, prefs,
     theme::{Colors, colors},
     tools::{self, ToolRef},
-    transcript::prose,
     ui::col,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -30,6 +29,9 @@ pub enum View {
     /// The project's browser: a page, not a result.
     Browser,
     Harness,
+    Knowledge,
+    /// One of Google's apps, drawn as that app.
+    Google,
     Mcp,
     ToolSearch,
     Findings,
@@ -63,6 +65,9 @@ pub fn of(tool: &ToolRef) -> View {
     if tools::asks(tool) {
         return View::Questions;
     }
+    if tools::google::google(tool).is_some() {
+        return View::Google;
+    }
     if tools::launch(tool).is_some() {
         return View::Launch;
     }
@@ -71,6 +76,9 @@ pub fn of(tool: &ToolRef) -> View {
     }
     if tools::harness::harness(tool).is_some() {
         return View::Harness;
+    }
+    if tools::knowledge(tool).is_some() {
+        return View::Knowledge;
     }
     if tools::is_tool_search(tool) {
         return View::ToolSearch;
@@ -119,29 +127,20 @@ pub fn has_detail(tool: &ToolRef, view: View) -> bool {
 }
 
 /// Whether it is open without being asked: what it did is what it shows.
-pub fn opens(view: View, edits: bool) -> bool {
+pub fn opens(tool: &ToolRef, view: View, edits: bool) -> bool {
     match view {
         View::Edit => edits,
-        View::Plan | View::Questions => true,
+        View::Plan => true,
+        // While they wait their form has them, and they are not said twice.
+        View::Questions => !tool.active(),
+        // The picture is what the step was for.
+        View::Browser | View::Read => pictured(tool),
         _ => false,
     }
 }
 
-/// A program, and what it gave back.
-pub fn script(id: &str, code: &str, output: &str, failed: bool, c: &Colors, _: &mut Window, _: &mut App) -> AnyElement {
-    let name = |part: &str| SharedString::from(format!("{id}-{part}"));
-    let (answer, console) = output.rsplit_once("\n\nconsole:\n").map_or((output, None), |(a, b)| (a, Some(b)));
-    let stopped = answer.starts_with("[script ") || answer.starts_with("[the script sandbox");
-    let bad = failed || stopped || answer.starts_with("The script threw:");
-    let source = div().w_full().rounded(px(9.)).bg(c.muted).overflow_hidden().child(crate::ui::scroller(name("source"), div().px(px(12.)).py(px(8.)).child(panes::highlighted(name("code"), code, "javascript", false))).tall(448.));
-    let given = serde_json::from_str::<serde_json::Value>(answer).map_or_else(|_| answer.to_string(), |v| tools::pretty(&v));
-    col()
-        .w_full()
-        .gap(px(8.))
-        .child(panes::part("Script", c.muted_fg, source))
-        .when(!answer.trim().is_empty(), |d| d.child(panes::part(if stopped { "Stopped" } else if bad { "Threw" } else { "Returned" }, if bad { c.destructive } else { c.muted_fg }, panes::code_pane(name("answer"), given, c))))
-        .when_some(console, |d, lines| d.child(panes::part("Console", c.muted_fg, panes::code_pane(name("console"), lines.to_string(), c))))
-        .into_any_element()
+fn pictured(tool: &ToolRef) -> bool {
+    tools::media(tool).iter().any(|part| part["type"] == "image")
 }
 
 /// What a call's body needs that is not in the call.
@@ -178,7 +177,8 @@ pub fn detail(item: &Item, view: View, around: &Around, window: &mut Window, cx:
         if parts.is_empty() {
             body(&item.id, tool, view, around, &c, window, cx)
         } else {
-            let wordless = !tools::answered(tool);
+            // Beside a picture that was read, the words only say that it is one.
+            let wordless = pictured(tool) || !tools::answered(tool);
             let words = (view != View::Read || !wordless).then(|| body(&item.id, tool, view, around, &c, window, cx));
             col().w_full().gap(px(8.)).children(words).child(col().w_full().gap(px(8.)).when(view.fills(), |d| d.p(px(10.))).children(parts)).into_any_element()
         }
@@ -235,7 +235,9 @@ fn body(id: &str, tool: &ToolRef, view: View, around: &Around, c: &Colors, windo
         View::Questions => panes::questions::draw(id, tool, cx),
         // Drawn before this, with the name of its element.
         View::Browser => Empty.into_any_element(),
-        View::Harness => panes::served::ours(id, tool, window, cx),
+        View::Harness => panes::harness::draw(id, tool, window, cx),
+        View::Knowledge => panes::knowledge::draw(id, tool, window, cx),
+        View::Google => panes::google::draw(id, tool, window, cx),
         View::Mcp => panes::served::theirs(id, tool, window, cx),
         View::Launch => {
             let brief = if around.asked { None } else { panes::handed::brief(id, tool, window, cx) };
@@ -253,12 +255,12 @@ fn body(id: &str, tool: &ToolRef, view: View, around: &Around, c: &Colors, windo
             panes::read(id, output, first, tools::language(&path), window, cx)
         }
         View::Search => panes::matches(id, tool, &tools::found(tool), window, cx),
-        View::Script => script(id, &tools::text_of(&tool.raw_input["code"]).unwrap_or_default(), &output, tool.failed(), c, window, cx),
+        View::Script => panes::script::step(id, tool, &output, window, cx),
         View::Todos => crate::todos::call(id, tool, &around.before, window, cx),
         View::ToolSearch => panes::brought::found_tools(id, tool, cx),
         View::Findings => panes::brought::findings(id, tool, cx),
         View::Skill => panes::brought::skill(id, tool, &around.thread, cx),
-        View::Plan => prose(name("plan"), tools::text_of(&tool.raw_input["plan"]).unwrap_or_default(), false, cx).into_any_element(),
+        View::Plan => panes::reading(name("plan"), tools::text_of(&tool.raw_input["plan"]).unwrap_or_default(), cx).into_any_element(),
         View::Plain => {
             let input = given(tool);
             let markdown = vendor(&tool.meta, "daedalus")["format"] == "markdown";
@@ -268,9 +270,9 @@ fn body(id: &str, tool: &ToolRef, view: View, around: &Around, c: &Colors, windo
                 .gap(px(8.))
                 .when_some(input, |d, input| d.child(panes::part("Input", c.muted_fg, panes::code_pane(name("in"), input, c))))
                 .when(!output.trim().is_empty(), |d| {
-                    d.child(panes::part("Output", c.muted_fg, if markdown { prose(name("md"), output, false, cx).text_size(px(13.)).line_height(px(20.)).into_any_element() } else { panes::code_pane(name("out"), output, c).into_any_element() }))
+                    d.child(panes::part("Output", c.muted_fg, if let Some(value) = crate::openui::data::read(&output) { crate::openui::data::card(&name("data"), &value, window, cx) } else if markdown { panes::reading(name("md"), output, cx).into_any_element() } else { panes::code_pane(name("out"), output, c).into_any_element() }))
                 })
-                .when(blank, |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(if tool.active() { "Running\u{2026}" } else { "It answered nothing." })))
+                .when(blank, |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(if tool.active() { "Running\u{2026}" } else { "No output." })))
                 .into_any_element()
         }
     }

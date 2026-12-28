@@ -66,7 +66,7 @@ pub struct Everything {
     statuses: Vec<Status>,
     sprints: Vec<Sprint>,
     views: Vec<SavedView>,
-    tasks: Vec<Task>,
+    pub(super) tasks: Vec<Task>,
     scopes: RefCell<HashMap<String, Rc<Scope>>>,
 }
 

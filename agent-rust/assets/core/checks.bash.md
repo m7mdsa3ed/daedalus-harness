@@ -1,0 +1,1 @@
+- Run the checks that cover your change (tests, build, lint, type check). Once they pass, run more only if something changed or a doubt remains.

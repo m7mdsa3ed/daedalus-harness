@@ -1,5 +1,6 @@
 import { HttpError } from "./http-error.js";
 import type { Profile } from "./profiles.js";
+import type { ModelDef } from "./db/index.js";
 
 /* ── Decisions: one call, an adapter per wire ──
  *
@@ -35,11 +36,20 @@ export interface DecisionAnswer {
   confidence?: number;
 }
 
+/** A picture the questions are asked about, already made small (`classify/images.ts`). */
+export interface DecisionImage {
+  mimeType: string;
+  /** Base64, with no `data:` prefix. */
+  data: string;
+}
+
 export interface DecisionCall {
   model: string;
   /** What is being decided about. Text, or JSON the model reads as structure. */
   state: unknown;
   questions: Record<string, DecisionQuestion>;
+  /** Only for a model that `readsImages`; any other is refused. */
+  images?: readonly DecisionImage[];
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -56,6 +66,9 @@ interface WireAdapter {
   tail: string;
   /** The credential's header; absent key, absent header. */
   auth: (apiKey: string) => Record<string, string>;
+  /** Whether `body` has a place for pictures. Without any, a body is exactly
+      what it was before a wire learned to carry them. */
+  images?: true;
   body: (call: DecisionCall) => Record<string, unknown>;
 }
 
@@ -69,18 +82,48 @@ const systemOneBody = (call: DecisionCall) => ({ model: call.model, state: call.
  * (`gemini-decision-1`), Beta on `/v1beta/decisions`, which takes the key in
  * `x-goog-api-key` — a bearer is a 401 there, because Google reads it as an
  * OAuth token — and calls the shared context `input`, a string or content
- * blocks. Text only for now: a JSON state goes in as one serialized text
- * block, the way Google's docs say structured data should, so its keys stay
- * data rather than reading as blocks.
+ * blocks. A JSON state goes in as one serialized text block, the way Google's
+ * docs say structured data should, so its keys stay data rather than reading
+ * as blocks.
+ *
+ * Pictures: Gemini takes `image` blocks beside the text, and the gateway wire
+ * OpenRouter's `image_url` parts in `state`. `systemone` carries none, because
+ * the vendors on that path each spell it differently (TypeSafe's `assets` and
+ * an opt-in header, SubQ's `{mediaType, base64}`, Nace's data URLs).
  */
 const WIRES = {
   systemone: { root: "v1", tail: "systemone", auth: bearer, body: systemOneBody },
-  "systemone-gateway": { root: "v1", tail: "decisions", auth: bearer, body: systemOneBody },
+  "systemone-gateway": {
+    root: "v1",
+    tail: "decisions",
+    auth: bearer,
+    images: true,
+    body: (call: DecisionCall) =>
+      call.images?.length
+        ? {
+            ...systemOneBody(call),
+            state: [
+              asText(call.state),
+              ...call.images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.mimeType};base64,${i.data}` } })),
+            ],
+          }
+        : systemOneBody(call),
+  },
   gemini: {
     root: "v1beta",
     tail: "decisions",
     auth: (apiKey: string) => ({ "x-goog-api-key": apiKey }),
-    body: (call: DecisionCall) => ({ model: call.model, input: geminiInput(call.state), questions: call.questions }),
+    images: true,
+    body: (call: DecisionCall) => ({
+      model: call.model,
+      input: call.images?.length
+        ? [
+            { type: "text", text: asText(call.state) },
+            ...call.images.map((i) => ({ type: "image", data: i.data, mime_type: i.mimeType })),
+          ]
+        : asText(call.state),
+      questions: call.questions,
+    }),
   },
 } satisfies Record<string, WireAdapter>;
 
@@ -92,8 +135,17 @@ export const DECISION_WIRES = Object.keys(WIRES) as DecisionWire[];
 export const isDecisionWire = (wire: string | undefined): wire is DecisionWire =>
   !!wire && Object.prototype.hasOwnProperty.call(WIRES, wire);
 
-/** Gemini's `input`: text as it is, anything else serialized into one text block. */
-function geminiInput(state: unknown): string {
+/** Whether a decision model can be shown a picture: its wire has a place for
+    one and its row says it reads them. A row that says nothing is not sent any,
+    since a model that cannot read one refuses the whole call. */
+export function readsImages(model: Pick<ModelDef, "wire" | "modalities"> | undefined): boolean {
+  if (!model || !isDecisionWire(model.wire)) return false;
+  const adapter: WireAdapter = WIRES[model.wire];
+  return adapter.images === true && !!model.modalities?.includes("image");
+}
+
+/** A state as one text: text as it is, anything else serialized. */
+function asText(state: unknown): string {
   return typeof state === "string" ? state : JSON.stringify(state);
 }
 
@@ -106,9 +158,14 @@ function geminiInput(state: unknown): string {
  * profiles, and appending `/v1/systemone` to the second doubles it.
  */
 export function decisionUrl(baseUrl: string, wire: DecisionWire): string {
-  const root = baseUrl.trim().replace(/\/+$/, "");
   const adapter = WIRES[wire];
-  return /\/v\d+(?:alpha|beta)?\d*$/.test(root) ? `${root}/${adapter.tail}` : `${root}/${adapter.root}/${adapter.tail}`;
+  return `${versionedRoot(baseUrl, adapter.root)}/${adapter.tail}`;
+}
+
+/** The base as it is where it already ends in a version, else with `version`. */
+export function versionedRoot(baseUrl: string, version: string): string {
+  const root = baseUrl.trim().replace(/\/+$/, "");
+  return /\/v\d+(?:alpha|beta)?\d*$/.test(root) ? root : `${root}/${version}`;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -197,6 +254,10 @@ export async function decide(profile: Profile, call: DecisionCall): Promise<Deci
   if (!asked.length) throw new HttpError("there is nothing to decide", 400);
   if (call.state === undefined || call.state === null || call.state === "") {
     throw new HttpError("there is no state to decide about", 400);
+  }
+
+  if (call.images?.length && !readsImages(entry)) {
+    throw new HttpError(`"${call.model}" is not set up to read images`, 400);
   }
 
   const timeout = AbortSignal.timeout(call.timeoutMs ?? TIMEOUT_MS);

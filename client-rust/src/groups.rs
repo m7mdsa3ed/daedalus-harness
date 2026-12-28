@@ -49,7 +49,8 @@ impl Group {
         self.id == id || self.parts.iter().any(|p| matches!(p, Part::Group(g) if g.holds(id)))
     }
 
-    /// The calls it is counted by. A script inside it is one step, however many calls it made.
+    /// The calls it stands for one for one, as its own steps: a script inside it is the one
+    /// step the agent made, however many calls the script made.
     pub fn calls(&self, items: &[Item]) -> Vec<usize> {
         self.parts
             .iter()
@@ -57,6 +58,19 @@ impl Group {
                 Part::Step(n) if items[*n].tool().is_some() => vec![*n],
                 Part::Step(_) => Vec::new(),
                 Part::Group(g) => g.head.map_or_else(|| g.calls(items), |head| vec![head]),
+            })
+            .collect()
+    }
+
+    /// The calls it did the work with, which is what its line counts: a script is no tool of its
+    /// own, and the calls it made are.
+    pub fn counted(&self, items: &[Item]) -> Vec<usize> {
+        self.parts
+            .iter()
+            .flat_map(|p| match p {
+                Part::Step(n) if items[*n].tool().is_some() => vec![*n],
+                Part::Step(_) => Vec::new(),
+                Part::Group(g) => g.counted(items),
             })
             .collect()
     }
@@ -161,7 +175,7 @@ fn stands_alone(item: &Item) -> bool {
     item.tool().is_some_and(|t| {
         matches!(
             tools::bare(t).as_str(),
-            "todowrite" | "todo_write" | "write_todos" | "update_plan" | "exitplanmode" | "exit_plan_mode" | "askuserquestion" | "ask_user" | "ask_user_question" | "reportfindings" | "report_findings" | "task" | "agent"
+            "todowrite" | "todo_write" | "write_todos" | "update_plan" | "plan_set" | "exitplanmode" | "exit_plan_mode" | "askuserquestion" | "ask_user" | "ask_user_question" | "reportfindings" | "report_findings" | "task" | "agent"
         )
     })
 }
@@ -284,6 +298,11 @@ fn stretch(parts: Vec<Part>, items: &[Item], rules: &Rules) -> Vec<Part> {
     out
 }
 
+/// A call that sends somebody out, which is never folded away: what it started goes on by itself.
+fn sends(item: &Item) -> bool {
+    item.tool().is_some_and(crate::tools::sends_out)
+}
+
 /// Every step between two things said, as one group.
 fn by_stretch(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
@@ -309,7 +328,7 @@ fn by_stretch(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     for r in rows {
         let class = class(&r, items);
         match class {
-            Class::Call | Class::Script | Class::Edit if class != Class::Edit || rules.edits => {
+            Class::Call | Class::Script | Class::Edit if (class != Class::Edit || rules.edits) && !matches!(&r, Row::Item(n) if sends(&items[*n])) => {
                 if held.is_empty() {
                     out.extend(waiting.drain(..).map(row));
                 }
@@ -352,7 +371,7 @@ fn by_likeness(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     for r in rows {
         let class = class(&r, items);
         let own = match &r {
-            Row::Item(n) if class == Class::Call || (class == Class::Edit && rules.edits) => Some(&items[*n]).filter(|i| !stands_alone(i)).map(like),
+            Row::Item(n) if class == Class::Call || (class == Class::Edit && rules.edits) => Some(&items[*n]).filter(|i| !stands_alone(i) && !sends(i)).map(like),
             _ => None,
         };
         match own {
@@ -448,9 +467,11 @@ pub fn tally(calls: &[usize], items: &[Item]) -> Vec<Tally> {
     for item in calls.iter().map(|n| &items[*n]) {
         let Some(tool) = item.tool() else { continue };
         let web = tools::web(tool);
-        let key = match (&web, tools::mcp(tool)) {
+        // The harness's own tools are steps like any other: which operation it was is on their lines.
+        let server = tools::mcp(tool).map(|(server, ..)| server).filter(|_| web.is_none() && tools::harness::harness(tool).is_none());
+        let key = match (&web, &server) {
             (Some(web), _) => web_act(web).unwrap_or(tools::kind(tool)).to_string(),
-            (None, Some((server, ..))) => format!("mcp:{}", server.to_lowercase()),
+            (None, Some(server)) => format!("mcp:{}", server.to_lowercase()),
             _ => tools::kind(tool).to_string(),
         };
         if let Some((_, held)) = out.iter_mut().find(|(k, _)| *k == key) {
@@ -472,9 +493,8 @@ pub fn tally(calls: &[usize], items: &[Item]) -> Vec<Tally> {
             _ => ("Running", "tool"),
         };
         let kind = match key.as_str() { "websearch" => "search", "webfetch" => "fetch", k if k.starts_with("mcp:") => "other", k => k }.to_string();
-        let server = tools::mcp(tool).filter(|_| web.is_none()).map(|(server, ..)| tools::words(&server));
         let noun = if server.is_some() { "call" } else { noun };
-        out.push((key, Tally { verb: server.unwrap_or_else(|| verb.into()), count: 1, noun, kind }));
+        out.push((key, Tally { verb: server.map_or_else(|| verb.into(), |s| tools::words(&s)), count: 1, noun, kind }));
     }
     out.into_iter().map(|(_, t)| t).collect()
 }
@@ -576,5 +596,28 @@ mod tests {
         let t = items(&[call("a", "read", "1"), call("b", "read", "1"), call("c", "search", "1")]);
         let said: Vec<String> = tally(&[0, 1, 2], &t.items).iter().map(|s| format!("{} {} {}", s.verb, s.count, s.nouns())).collect();
         assert_eq!(said, ["Reading 2 files", "Searching 1 search"]);
+    }
+
+    #[test]
+    fn a_group_counts_the_calls_a_script_made_and_not_the_script() {
+        let script = |id: &str| json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "repl", "title": "repl", "status": "completed", "rawInput": {"code": "return 1"}});
+        let t = items(&[script("s"), call("s:1", "read", "1"), call("s:2", "search", "1"), script("u"), call("u:1", "read", "1"), call("u:2", "read", "1")]);
+        let group = |id: &str, head: usize, calls: &[usize]| Group { id: id.into(), sort: Sort::Script, head: Some(head), parts: calls.iter().copied().map(Part::Step).collect() };
+        // Two scripts of one reply: the batch stands for the calls they made, not for themselves.
+        let batch = Group { id: "batch-s".into(), sort: Sort::Batch, head: None, parts: vec![Part::Group(group("script-s", 0, &[1, 2])), Part::Group(group("script-u", 3, &[4, 5]))] };
+        assert_eq!(batch.calls(&t.items), [0, 3]);
+        let said: Vec<String> = tally(&batch.counted(&t.items), &t.items).iter().map(|s| format!("{} {} {}", s.verb, s.count, s.nouns())).collect();
+        assert_eq!(said, ["Reading 3 files", "Searching 1 search"]);
+    }
+
+    #[test]
+    fn the_harness_is_not_counted_as_an_integration() {
+        let named = |id: &str, name: &str| json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": name, "kind": "other", "status": "completed"});
+        let t = items(&[named("a", "mcp__harness__harness_help"), named("b", "mcp__harness__harness_run"), named("c", "mcp__knowledge__knowledge_search")]);
+        let said: Vec<String> = tally(&[0, 1, 2], &t.items).iter().map(|s| format!("{} {} {}", s.verb, s.count, s.nouns())).collect();
+        assert_eq!(said, ["Running 2 tools", "Knowledge 1 call"]);
+        // A plan that was written is a card to stop at, as any checklist is.
+        let t = items(&[named("a", "mcp__plan__plan_step"), named("b", "mcp__plan__plan_note"), named("c", "mcp__plan__plan_set")]);
+        assert_eq!(folded(&t, Rules::default()), "r(0 1) 2");
     }
 }

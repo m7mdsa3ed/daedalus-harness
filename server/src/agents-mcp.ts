@@ -31,9 +31,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { BudgetsSchema, LIMITS } from "./workflows/graph.js";
-import { SCRIPT_RULES, STEP_RULES, WHICH_SHAPE } from "./workflows/manual.js";
-import { AGENTS_SERVER_NAME, isTerminal, type RunStatus } from "./workflows/types.js";
+import { excerpt } from "./workflows/excerpt.js";
+import { BudgetsSchema, ContextSchema, LIMITS } from "./workflows/graph.js";
+import { SCRIPT_RULES, SCRIPT_SUMMARY, STEP_RULES, STEP_SUMMARY, WHICH_SHAPE } from "./workflows/manual.js";
+import { AGENTS_SERVER_NAME, ENGINE_LIMITS, isTerminal, type RunStatus } from "./workflows/types.js";
 
 const url = process.env.AGENTS_URL;
 if (!url) {
@@ -110,11 +111,14 @@ const server = new McpServer(
   },
 );
 
-async function call(path: string, init: RequestInit = {}): Promise<unknown> {
+/** `signal` is the tool call's own: a call the runtime gave up on closes its request, which is how the
+    server knows nobody is waiting any more and sends the outcome as a notification. */
+async function call(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<unknown> {
+  const clock = AbortSignal.timeout((MAX_WAIT_SEC + 5) * 1000);
   const res = await fetch(`${url}${path}`, {
     ...init,
     headers: { "content-type": "application/json", ...(init.headers ?? {}) },
-    signal: AbortSignal.timeout((MAX_WAIT_SEC + 5) * 1000),
+    signal: signal ? AbortSignal.any([clock, signal]) : clock,
   });
   const body = (await res.json().catch(() => ({ error: `${res.status} ${res.statusText}` }))) as Record<string, unknown>;
   if (!res.ok) {
@@ -129,11 +133,55 @@ interface RunView {
   name: string;
   status: string;
   error: string | null;
-  steps: { sessionId: string | null; output: unknown; error: string | null; status: string }[];
+  steps: { name: string; sessionId: string | null; output: unknown; error: string | null; status: string; lastActivity?: unknown }[];
   result?: unknown;
+  logs?: string[];
+  delivered?: "now" | "next";
 }
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+
+/** Of each step's output in a whole view, in characters. */
+const STEP_CHARS = 1_500;
+const LOG_LINES = 20;
+
+/** A workflow's whole view with its outputs cut: every step's full text at once is what `step` and
+    `field` are for, and a run of twenty steps used to answer with all of it. */
+function bounded(run: RunView): Record<string, unknown> {
+  let cut = false;
+  const steps = (run.steps ?? []).map((step) => {
+    const out = excerpt(step.output ?? null, STEP_CHARS);
+    cut ||= out.cut;
+    return out.cut ? { ...step, output: out.text } : step;
+  });
+  const result = excerpt(run.result ?? null, ENGINE_LIMITS.notifyChars.workflow);
+  cut ||= result.cut;
+  return {
+    ...run,
+    steps,
+    ...(result.cut ? { result: result.text } : {}),
+    ...(run.logs && run.logs.length > LOG_LINES ? { logs: run.logs.slice(-LOG_LINES) } : {}),
+    ...(cut ? { note: 'Long outputs are cut. agent_status with this id and step: "NAME", or field: "result.PATH", returns the whole of one.' } : {}),
+  };
+}
+
+/** One part of a run in full: a step's own view, or the value at a dot path. */
+function partOf(run: RunView, step: string | undefined, field: string | undefined): unknown {
+  let at: unknown = run;
+  if (step) {
+    at = (run.steps ?? []).find((s) => s.name === step);
+    if (!at) throw new Error(`no step "${step}" in this run — it has: ${(run.steps ?? []).map((s) => s.name).join(", ") || "none yet"}`);
+  }
+  for (const key of field?.split(".").filter(Boolean) ?? []) {
+    const next = at && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined;
+    if (next === undefined) {
+      const has = at && typeof at === "object" ? Object.keys(at).slice(0, 40).join(", ") : typeof at;
+      throw new Error(`no "${key}" there — it has: ${has}`);
+    }
+    at = next;
+  }
+  return at;
+}
 
 /** A run as the caller sees it. Only an ASK or a SUBAGENT is "the answer is the
     one step" — a workflow keeps its whole view even when it happens to have a
@@ -145,8 +193,14 @@ const answer = (raw: unknown) => {
   const one = run.kind === "ask" || run.kind === "subagent";
   const shaped =
     one && run.steps?.length === 1
-      ? { id: run.id, status: run.status, threadId: run.steps[0]?.sessionId ?? null, error: run.error ?? run.steps[0]?.error ?? null, output: run.steps[0]?.output ?? null }
-      : run;
+      ? { id: run.id, status: run.status, threadId: run.steps[0]?.sessionId ?? null, error: run.error ?? run.steps[0]?.error ?? null, output: run.steps[0]?.output ?? null, ...(run.steps[0]?.lastActivity ? { lastActivity: run.steps[0].lastActivity } : {}) }
+      : bounded(run);
+  if (run.delivered) {
+    return json({
+      ...shaped,
+      message: run.delivered === "now" ? "Delivered: the worker reads it at its next step." : "Kept: the worker gets it with its next prompt.",
+    });
+  }
   if (!run.status || isTerminal(run.status as RunStatus)) return json(shaped);
   /* A run handed back unfinished is the one answer a model completes itself: given
      a run object with an empty result and the promise of a <task-notification>,
@@ -173,6 +227,18 @@ const startWait = (sec: number | undefined) => (sec === undefined ? 0 : clampWai
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
 const IDEMPOTENT = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+/** A plan or a script refused for how it is written comes back with the manual for it, once: that is
+    the moment the model needs it, and the description only names the options. */
+const taught = new Set<string>();
+const refused = (error: unknown, manual?: keyof typeof MANUALS) => {
+  const answered = failed(error);
+  const text = answered.content[0]!.text;
+  if (!manual || taught.has(manual) || !/invalid workflow|does not parse|meta|unknown option|is not defined/i.test(text)) return answered;
+  taught.add(manual);
+  return { ...answered, content: [...answered.content, { type: "text" as const, text: MANUALS[manual] }] };
+};
+const MANUALS = { steps: STEP_RULES, script: SCRIPT_RULES };
+
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 /** The picker's field names — recognised by the client (`ask-agents.tsx`), which
@@ -230,21 +296,6 @@ async function pickPair(body: { profile?: string; agent?: string }): Promise<{ p
   return { profile: hit.profileId, agent: hit.agentId, model };
 }
 
-/** A role as the model id to pass, or an answer naming the ones that exist. The
-    table is the spawn's, so a role here is the model the thread's own `task`
-    would have run on — and an unknown one is a sentence the model can act on,
-    never a throw (the `resolveModel` idiom). */
-function resolveRole(role: string | undefined, model: string | undefined): { model?: string } | { error: string } {
-  if (!role || model) return { model };
-  const wanted = role.trim().toLowerCase();
-  const found = ROLES.find((r) => r.id === role.trim()) ?? ROLES.find((r) => r.label.toLowerCase() === wanted);
-  if (!found) {
-    return { error: `Unknown role '${role}'. Known roles: ${ROLES.map((r) => r.id).join(", ") || "(none — this thread names no helper models)"}.` };
-  }
-  /* An unassigned role ships `""`: the session model, made explicit. */
-  return { model: found.model || undefined };
-}
-
 /** The wait is the only waiting model, and its default is not one number: a
     one-step errand answers soonest, so it waits by default, while a workflow is a
     long job that starts in the background — the manual's BACKGROUND paragraph is
@@ -295,6 +346,10 @@ interface AgentInput {
   concurrencyKey?: string;
   onRestart?: "resume" | "rerun" | "fail";
   totalTimeoutSec?: number;
+  context?: { files?: string[]; fromRuns?: string[] };
+  notifyOn?: ("gate" | "failure")[];
+  resumeFrom?: string;
+  dryRun?: boolean;
 }
 
 /** The flow and budget fields a run can be started with, at the top level of every
@@ -311,13 +366,20 @@ const flowOf = (input: AgentInput) => ({
   ...(input.totalTimeoutSec !== undefined ? { totalTimeoutSec: input.totalTimeoutSec } : {}),
 });
 
+/** How the run is started, which no definition holds: these always travel on the body. */
+const startOf = (input: AgentInput) => ({
+  ...(input.notifyOn?.length ? { notifyOn: input.notifyOn } : {}),
+  ...(input.resumeFrom ? { resumeFromRunId: input.resumeFrom } : {}),
+  ...(input.dryRun ? { dryRun: true } : {}),
+});
+
 const agentFields: z.ZodRawShape = {
   prompt: z
     .string()
     .min(1)
     .max(20_000)
     .optional()
-    .describe("The whole brief for one worker. It sees NOTHING of this conversation, so include the goal, the files involved and what you want back."),
+    .describe("The whole brief for one worker. It sees NOTHING of this conversation, so include the goal and what you want back, and hand over the files it needs with `context`."),
   description: z
     .string()
     .min(1)
@@ -327,7 +389,8 @@ const agentFields: z.ZodRawShape = {
   agent: z.string().min(1).optional().describe("Another agent's name or id from agent_list. Absent: this thread's own runtime. ONLY when the user named it."),
   profile: z.string().min(1).optional().describe("Another profile's name or id, with `agent`. Absent: this thread's own provider."),
   model: z.string().min(1).optional().describe("An exact model id. Wins over `role`."),
-  effort: z.string().min(1).optional(),
+  effort: z.string().min(1).optional().describe("Reasoning effort, one the model lists. low: mechanical or fully specified work, running checks. medium: implementing against a clear contract. high: design, or debugging with no known answer. Absent: this thread's own."),
+  context: ContextSchema.optional().describe("What you already know, so the worker does not look it up again: `files` (paths in the project; small ones are put in its prompt) and `fromRuns` (ids of finished runs of this thread). For steps and scripts it goes on each step."),
   projectId: z.string().min(1).optional().describe("Run in another project (its id, from the harness MCP's projects listing). Omit to work in this one."),
   timeoutSec: z.number().int().positive().optional().describe("An opt-in cap on how long the worker may work. By default it has no clock of its own."),
   waitSec: waitSecField,
@@ -341,14 +404,14 @@ const agentFields: z.ZodRawShape = {
           .min(1)
           .optional()
           .describe(
-            "A workflow's steps — THE WHOLE PLAN, when it can be written down before starting. Each: name, prompt, dependsOn, and optionally title, model, effort, profile, agent, retry, timeoutSec, isolation, output, when, forEach. Prefer this over `script`: the graph is checked before anything spawns (cycles, duplicate names, unknown reads, the step limit), so a mistake costs nothing.",
+            "A workflow's steps — THE WHOLE PLAN, when it can be written down before starting. Each: name, prompt, dependsOn, and optionally title, model, role, effort, context, profile, agent, retry, timeoutSec, isolation, output, when, forEach. Prefer this over `script`: the graph is checked before anything spawns (cycles, duplicate names, unknown reads, the step limit), so a mistake costs nothing.",
           ),
         script: z
           .string()
           .min(1)
           .optional()
           .describe(
-            "A JavaScript orchestration script, when the shape is only known as it runs: `export const meta = {name, description, phases}` then a body that awaits agent(prompt, opts), parallel, pipeline, map, vote, refine, route, race, approve, sleep, waitFor, sh, artifact, state. Globals are documented by the server; an unknown option name throws with the valid ones.",
+            "A JavaScript orchestration script, when the shape is only known as it runs: `export const meta = {name, description, phases}` then a body that awaits agent(prompt, opts), parallel, pipeline, map, vote, refine, route, race, approve, sleep, waitFor, sh, artifact, state. See SCRIPT in the tool description; an unknown option name throws with the valid ones.",
           ),
         name: z.string().min(1).optional().describe("Run a saved workflow by its meta.name (list_workflows shows the library)."),
         args: z.unknown().optional().describe("The caller's input as real JSON: a `script`'s or saved workflow's `args`, or a `steps` graph's `inputs` (what its {{inputs.KEY}} templates read)."),
@@ -365,6 +428,9 @@ const agentFields: z.ZodRawShape = {
         concurrencyKey: z.string().min(1).max(80).optional().describe("Runs sharing a key share one concurrency pool — e.g. one writer per repo."),
         onRestart: z.enum(["resume", "rerun", "fail"]).optional().describe("What a step in flight at a server restart does; the default for every step that names none."),
         totalTimeoutSec: z.number().int().positive().optional().describe("The run's own wall clock, paused time excluded; past it the run fails."),
+        notifyOn: z.array(z.enum(["gate", "failure"])).optional().describe("Also hear from the run before it ends: `gate` when it waits on an approval or a signal, `failure` when a step fails and the run goes on."),
+        resumeFrom: z.string().min(1).optional().describe("With steps/phases/script: the id of an ended run of this thread to build on. Every call whose prompt and options are unchanged answers from that run without running again; only edited, new and failed ones run."),
+        dryRun: z.boolean().optional().describe("With steps/phases/script/name: check the plan and answer what would run (order, model and effort per step). Starts nothing."),
       }
     : {}),
 };
@@ -387,14 +453,15 @@ WHAT IT COSTS: the call returns when the run ends OR when \`waitSec\` expires, w
 
 WHO: pass \`agent\` and \`profile\` ONLY if the user named them. Left out, the pair the user set for that agent on this thread is used, and if none is set they are shown a picker — some profiles have broken or missing credentials and only they know which. Never pick one yourself, and never fall back to a different pair after a failure. A worker sees ONLY the brief you give it.
 
-AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on the same child thread and keeps its conversation; \`agent_status\` reads or waits on one; \`agent_control\` stops, holds or signals one; and a worker cannot hand work on to another (one level, never a tree).${rolesClause()}${
-      WORKFLOWS ? `\n\n${WHICH_SHAPE}\n\nSTEPS\n${STEP_RULES}\n\nSCRIPT\n${SCRIPT_RULES}` : ""
+AFTERWARDS: \`agent_message\` speaks to a worker that is still going, or picks an ended run back up on the same child thread with its conversation; \`agent_status\` reads or waits on one; \`agent_control\` stops, holds or signals one; and a worker cannot hand work on to another (one level, never a tree).${rolesClause()}${
+      WORKFLOWS ? `\n\n${WHICH_SHAPE}\n\n${STEP_SUMMARY}\n\n${SCRIPT_SUMMARY}\n\nAn approval gate is answered by the user in the app only: no tool lets you answer one, and you must not try to.\nMANUAL: agent_list({manual: "steps"}) or ({manual: "script"}) returns the whole of it: every option, limits, budgets, gates, pausing and what a restart does. Read the script one before your first script.` : ""
     }`,
     inputSchema: agentFields,
     annotations: WRITE,
   },
-  async (raw) => {
+  async (raw, { signal }) => {
     let input = raw as AgentInput;
+    let manual: keyof typeof MANUALS | undefined;
     try {
       /* `steps` and `phases` are two ways of writing the same plan, so they are
          one shape between them — `graph.ts` refuses a definition carrying both. */
@@ -418,7 +485,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
       /* A one-step run has no graph to limit or order, so these are refused rather
          than accepted and quietly dropped — the run would look constrained and not be. */
       if (shapes[0] === "prompt") {
-        const flow = ["budgets", "maxParallel", "priority", "concurrencyKey", "onRestart", "totalTimeoutSec"].filter(
+        const flow = ["budgets", "maxParallel", "priority", "concurrencyKey", "onRestart", "totalTimeoutSec", "notifyOn", "resumeFrom", "dryRun"].filter(
           (f) => (input as Record<string, unknown>)[f] !== undefined,
         );
         if (flow.length) {
@@ -432,7 +499,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
          clock itself, so the one-step fields have nowhere to go — refused, like
          the flow fields on a prompt, rather than accepted and dropped. */
       if (shapes[0] === "script" || shapes[0] === "name") {
-        const stray = ["agent", "profile", "model", "role", "effort", "timeoutSec", "description"].filter(
+        const stray = ["agent", "profile", "model", "role", "effort", "context", "timeoutSec", "description"].filter(
           (f) => (input as Record<string, unknown>)[f] !== undefined,
         );
         if (stray.length) {
@@ -442,24 +509,26 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
         }
       }
 
+      if (input.context && shapes[0] !== "prompt") {
+        return failed("`context` goes on each step that needs it, not on the whole plan");
+      }
+      if (input.resumeFrom && shapes[0] === "name") {
+        return failed("`resumeFrom` builds on an ended run with an edited plan: give `steps`, `phases` or `script`. To pick the same run back up as it stood, call agent_message with its id");
+      }
+      const sent = async (path: string, body: object) => {
+        const run = await call(`${path}?wait=${input.dryRun ? 0 : startWait(input.waitSec)}`, { method: "POST", body: JSON.stringify(body) }, signal);
+        return input.dryRun ? json(run) : answer(run);
+      };
+      manual = graph ? "steps" : shapes[0] === "script" ? "script" : undefined;
+
       /* The workflow shapes: the definition object is assembled from the flat
          fields, so the tool stays loadable on a provider that dislikes unions. */
       if (shapes[0] === "steps" || shapes[0] === "phases" || shapes[0] === "script" || shapes[0] === "name") {
         if (shapes[0] === "name") {
-          return answer(
-            await call(`/scripts?wait=${startWait(input.waitSec)}`, {
-              method: "POST",
-              body: JSON.stringify({ name: input.name, args: input.args, ...flowOf(input) }),
-            }),
-          );
+          return await sent("/scripts", { name: input.name, args: input.args, ...flowOf(input), ...startOf(input) });
         }
         if (shapes[0] === "script") {
-          return answer(
-            await call(`/scripts?wait=${startWait(input.waitSec)}`, {
-              method: "POST",
-              body: JSON.stringify({ script: input.script, args: input.args, ...flowOf(input) }),
-            }),
-          );
+          return await sent("/scripts", { script: input.script, args: input.args, ...flowOf(input), ...startOf(input) });
         }
         /* A graph: the top-level pair and model are the DEFAULT for every step
            that names none, so a one-step call is not a special case — it is a
@@ -468,14 +537,6 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
            `phases`), its inputs, and the limits/flow the manual promises. What is
            not given is left absent rather than passed as `undefined`, because the
            engine spreads these over a definition's own and an undefined erases one. */
-        if (input.role && (input.agent || input.profile)) {
-          return failed(`a role cannot cross to another pair — "${input.role}" names a model in this thread's own catalog. Name the \`model\` that profile serves instead.`);
-        }
-        if (input.role) {
-          const resolved = resolveRole(input.role, input.model);
-          if ("error" in resolved) return failed(resolved.error);
-          input = { ...input, model: resolved.model };
-        }
         const definition = {
           name: input.description ?? stepsName(input.steps ?? (input.phases?.[0]?.steps as Record<string, unknown>[] | undefined)),
           ...(input.description ? { description: input.description } : {}),
@@ -489,12 +550,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
           ...(input.onRestart ? { onRestart: input.onRestart } : {}),
           ...(input.totalTimeoutSec !== undefined ? { totalTimeoutSec: input.totalTimeoutSec } : {}),
         };
-        return answer(
-          await call(`/runs?wait=${startWait(input.waitSec)}`, {
-            method: "POST",
-            body: JSON.stringify({ definition, ...(input.args !== undefined ? { inputs: input.args } : {}) }),
-          }),
-        );
+        return await sent("/runs", { definition, ...(input.args !== undefined ? { inputs: input.args } : {}), ...startOf(input) });
       }
 
       /* One step. Naming a pair makes it an ask, and the person's choice for
@@ -505,17 +561,6 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
         if (chosen) pair = { profile: chosen.profile, agent: chosen.agent };
         if (chosen?.model && !input.model) input = { ...input, model: chosen.model };
       }
-      /* A role names a model in THIS thread's catalog, so it is only resolved on
-         the thread's own pair; on another pair it is the user's question. */
-      let model = input.model;
-      if (input.role && (pair.agent || pair.profile)) {
-        return failed(`a role cannot cross to another pair — "${input.role}" names a model in this thread's own catalog. Name the \`model\` that profile serves instead.`);
-      }
-      if (input.role) {
-        const resolved = resolveRole(input.role, input.model);
-        if ("error" in resolved) return failed(resolved.error);
-        model = resolved.model;
-      }
       return answer(
         await call(`/steps?wait=${clampWait(input.waitSec)}`, {
           method: "POST",
@@ -523,15 +568,17 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
             ...pair,
             prompt: input.prompt,
             ...(input.description ? { description: input.description } : {}),
-            ...(model ? { model } : {}),
+            ...(input.model ? { model: input.model } : {}),
+            ...(input.role ? { role: input.role } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
+            ...(input.context ? { context: input.context } : {}),
             ...(input.timeoutSec ? { timeoutSec: input.timeoutSec } : {}),
             ...(input.projectId ? { projectId: input.projectId } : {}),
           }),
-        }),
+        }, signal),
       );
     } catch (error) {
-      return failed(error);
+      return refused(error, manual);
     }
   },
 );
@@ -547,7 +594,9 @@ function inherit(steps: unknown, input: AgentInput): Record<string, unknown>[] {
     ...(step.agent === undefined && step.profile === undefined
       ? { ...(input.agent ? { agent: input.agent } : {}), ...(input.profile ? { profile: input.profile } : {}) }
       : {}),
-    ...(input.model && step.model === undefined ? { model: input.model } : {}),
+    ...(input.model && step.model === undefined && step.role === undefined ? { model: input.model } : {}),
+    /* A role is this thread's own: a step on another pair, or with a model of its own, takes none. */
+    ...(input.role && step.role === undefined && step.model === undefined && step.agent === undefined && step.profile === undefined ? { role: input.role } : {}),
     ...(input.effort && step.effort === undefined ? { effort: input.effort } : {}),
     ...(input.timeoutSec && step.timeoutSec === undefined ? { timeoutSec: input.timeoutSec } : {}),
   }));
@@ -566,14 +615,25 @@ server.registerTool(
   "agent_status",
   {
     title: "Read or wait on a run",
-    description: `The state of one run without waiting — status, its steps with outputs and errors${WORKFLOWS ? ", open gates (approvals, timers, signal waits), state, artifacts, logs, usage" : ""} — or, with \`waitSec\`, block on it up to that long and return it as it stands. Rarely needed: a running run tells this thread when it ends. Use it when your next step cannot happen without the answer and nothing else is worth doing meanwhile, or to read what a finished one produced.`,
-    inputSchema: { id: runId, waitSec: waitSecField },
+    description: `The state of one run without waiting — status, its steps with outputs and errors${WORKFLOWS ? ", open gates (approvals, timers, signal waits), state, artifacts, logs, usage" : ""} — or, with \`waitSec\`, block on it up to that long and return it as it stands. A running step carries \`lastActivity\`: its latest tool and words.${WORKFLOWS ? " Long outputs are cut; `step` or `field` returns one part whole." : ""} Rarely needed: a running run tells this thread when it ends. Use it when your next step cannot happen without the answer and nothing else is worth doing meanwhile, or to read what a finished one produced.`,
+    inputSchema: {
+      id: runId,
+      waitSec: waitSecField,
+      ...(WORKFLOWS
+        ? {
+            step: z.string().min(1).optional().describe("Return this step alone, with its whole output."),
+            field: z.string().min(1).optional().describe('Return the value at this dot path alone, whole: "result", "result.steps.audit", "state.count", or inside `step`: "output.findings".'),
+          }
+        : {}),
+    },
     annotations: READ,
   },
-  async ({ id, waitSec }) => {
+  async ({ id, waitSec, step, field }, { signal }) => {
     try {
-      const query = waitSec === undefined ? "" : `?wait=${clampWait(waitSec)}`;
-      return answer(await call(`/runs/${encodeURIComponent(id)}${query}`));
+      const query = waitSec === undefined ? "" : `?wait=${clampWait(waitSec as number)}`;
+      const run = await call(`/runs/${encodeURIComponent(id as string)}${query}`, {}, signal);
+      if (step || field) return json(partOf(run as RunView, step as string | undefined, field as string | undefined));
+      return answer(run);
     } catch (error) {
       return failed(error);
     }
@@ -583,22 +643,26 @@ server.registerTool(
 server.registerTool(
   "agent_message",
   {
-    title: "Continue a run",
-    description: `Pick a run back up where it stopped — one that failed, was stopped, timed out or finished. For a one-step run it is the SAME child thread with its whole conversation, so the prompt can be short ("continue", or what to do differently) and is not a new brief. A workflow run is relaunched from its journal: completed steps answer without running again, and only the failed, stopped or new ones do — which is why it takes no prompt. A running run is refused; wait on it instead. Answers within \`waitSec\`, else as a <task-notification>.`,
+    title: "Message or continue a run",
+    description: `Speak to a worker. While its run is GOING, the prompt reaches it at its next step without stopping it: a correction, a missing fact, a narrower goal${WORKFLOWS ? "; for a workflow, `step` names the running step it is for" : ""}. Once the run has ENDED, this picks it back up where it stopped — one that failed, was stopped, timed out or finished. For a one-step run it is the SAME child thread with its whole conversation, so the prompt can be short ("continue", or what to do differently) and is not a new brief. A workflow run is relaunched from its journal: completed steps answer without running again, and only the failed, stopped or new ones do — which is why it takes no prompt (to change its plan, call agent with \`resumeFrom\`). A continued one-step run is waited for up to \`waitSec\` (default ${DEFAULT_WAIT_SEC}); a message, or a relaunched workflow, returns at once unless you give \`waitSec\`. The outcome otherwise arrives as a <task-notification>.`,
     inputSchema: {
       id: runId,
-      prompt: z.string().max(20_000).optional().describe('What to tell it; defaults to "continue where you left off".'),
-      waitSec: waitSecField,
+      prompt: z.string().max(20_000).optional().describe('What to tell it. Needed for a run that is going; for an ended one it defaults to "continue where you left off".'),
+      ...(WORKFLOWS ? { step: z.string().min(1).optional().describe("The running step of a workflow the message is for.") } : {}),
+      waitSec: z.number().int().min(1).max(MAX_WAIT_SEC).optional().describe(`Block up to this many seconds (1-${MAX_WAIT_SEC}) for the run to end.`),
     },
     annotations: WRITE,
   },
-  async ({ id, prompt, waitSec }) => {
+  async ({ id, prompt, step, waitSec }, { signal }) => {
     try {
+      // No `wait` is the route's to decide: it knows what kind of run the id is and whether it is going.
+      const query = waitSec === undefined ? "" : `?wait=${clampWait(waitSec as number)}`;
       return answer(
-        await call(`/runs/${encodeURIComponent(id)}/continue?wait=${clampWait(waitSec)}`, {
-          method: "POST",
-          body: JSON.stringify({ prompt }),
-        }),
+        await call(
+          `/runs/${encodeURIComponent(id as string)}/continue${query}`,
+          { method: "POST", body: JSON.stringify({ prompt, ...(step ? { step } : {}) }) },
+          signal,
+        ),
       );
     } catch (error) {
       return failed(error);
@@ -623,7 +687,7 @@ server.registerTool(
           }
         : {}),
     },
-    annotations: IDEMPOTENT,
+    annotations: WRITE, // a repeated `signal` is buffered as a second one
   },
   async ({ id, action, name, value }) => {
     try {
@@ -648,11 +712,13 @@ server.registerTool(
       "The (profile, agent) pairs this thread can hand work to — each profile is a provider and each agent a coding runtime; `current` marks your own pair, `installed: false` cannot be asked — and, with `runs`, this thread's recent runs (id, name, status, times) newest first. Read the pairs before naming an agent, and the runs to find an id you lost or to see what is still going.",
     inputSchema: {
       runs: z.boolean().optional().describe("Also list this thread's recent runs (subagents, asks and workflows)."),
+      ...(WORKFLOWS ? { manual: z.enum(["steps", "script"]).optional().describe("Return the whole manual for writing `steps` or a `script`, and nothing else.") } : {}),
     },
     annotations: READ,
   },
-  async ({ runs }) => {
+  async ({ runs, manual }) => {
     try {
+      if (manual) return { content: [{ type: "text" as const, text: MANUALS[manual as keyof typeof MANUALS] }] };
       const [pairs, runsList] = await Promise.all([
         call("/agents"),
         runs ? call("/runs?limit=20") : Promise.resolve(null),
@@ -670,6 +736,15 @@ server.registerTool(
  * why they are four tools of their own rather than shapes of `agent`. */
 
 if (WORKFLOWS) {
+  for (const [name, what] of [["steps", "a `steps`/`phases` plan"], ["script", "an orchestration `script`"]] as const) {
+    server.registerResource(
+      `manual-${name}`,
+      `agents://manual/${name}`,
+      { title: `Writing ${what}`, description: `Every option, limit and rule for ${what} given to the agent tool.`, mimeType: "text/markdown" },
+      (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: MANUALS[name] }] }),
+    );
+  }
+
   server.registerTool(
     "list_workflows",
     {

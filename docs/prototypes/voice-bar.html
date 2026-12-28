@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voice bar: small, plain, out of the way</title>
+<!-- The second design of the assistant, in place of voice-mode.html: one bar, 40 px tall, in the app's own colours.
+     It has two shapes, the bar and the bar with its conversation, and `plan()` says where they are.
+     A state can be asked for in the address: #s=listen|said|work|speak|muted|ask|open, &top, &dark, &thread. -->
+<style>
+@font-face{font-family:Figtree;src:url(../../client-rust/assets/fonts/Figtree-Regular.ttf);font-weight:400}
+@font-face{font-family:Figtree;src:url(../../client-rust/assets/fonts/Figtree-Medium.ttf);font-weight:500}
+:root{--page:oklch(1 0 0);--ink:oklch(.145 0 0);--soft:oklch(.556 0 0);--float:oklch(1 0 0);--rim:oklch(.145 0 0/.08);--lift:oklch(.145 0 0/.055);--fill:oklch(.97 0 0);--warn:oklch(.666 .179 58.318);--main:oklch(.205 0 0);--on:oklch(.985 0 0);--shade:0 1px 2px #00000012,0 6px 14px -4px #00000014,0 24px 52px -14px #00000033}
+:root.dark{--page:oklch(.145 0 0);--ink:oklch(.985 0 0);--soft:oklch(.708 0 0);--float:oklch(.205 0 0);--rim:oklch(.985 0 0/.1);--lift:oklch(.985 0 0/.08);--fill:oklch(.205 0 0);--warn:oklch(.828 .189 84.429);--main:oklch(.922 0 0);--on:oklch(.205 0 0);--shade:0 1px 2px #0000002e,0 6px 14px -4px #00000036,0 24px 52px -14px #00000085}
+*{box-sizing:border-box;margin:0}html,body{height:100%;overflow:hidden}
+body{background:var(--page);color:var(--ink);font:14px/20px Figtree,sans-serif}
+button,input{font:inherit;color:inherit;border:0;background:none}button{cursor:pointer}
+button:focus-visible{outline:2px solid var(--soft);outline-offset:-2px}
+svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+header{height:48px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--rim)}
+header b{font-weight:500;flex:1}
+main{padding:16px;display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+main section{background:var(--fill);border-radius:12px;padding:12px;min-height:120px}
+main h2{font-size:12px;font-weight:500;color:var(--soft);margin-bottom:8px}
+main p{background:var(--float);border:1px solid var(--rim);border-radius:9px;padding:7px 10px;margin-bottom:6px}
+#composer{position:fixed;left:50%;bottom:16px;width:min(720px,calc(100vw - 24px));transform:translateX(-50%);height:92px;border:1px solid var(--rim);border-radius:18px;padding:14px 16px;color:var(--soft);background:var(--float);display:none}
+.thread main{display:block;max-width:720px;margin:auto}.thread main section{background:none}.thread #composer{display:block}
+
+.key{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--soft);flex:none}
+.key:hover{background:var(--lift);color:var(--ink)}
+#bar{position:fixed;left:0;top:0;overflow:hidden;background:var(--float);border:1px solid var(--rim);box-shadow:var(--shade);will-change:transform,width,height}
+#row{position:absolute;left:0;right:0;height:38px;display:flex;align-items:center;padding:0 5px 0 13px;gap:2px}
+#meter{width:15px;height:15px;flex:none;display:flex;align-items:center;justify-content:space-between;margin-right:9px;color:var(--ink);cursor:pointer}
+#meter i{width:3px;height:3px;border-radius:2px;background:currentColor;transition:background .2s}
+#says{flex:1;min-width:0;height:20px;position:relative;cursor:pointer;font-size:13.5px}
+#says span{position:absolute;inset:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .2s,transform .28s cubic-bezier(.2,.9,.3,1)}
+#says .in{opacity:0;transform:translateY(8px)}#says .out{opacity:0;transform:translateY(-8px)}
+#says .quiet{color:var(--soft)}
+#says .lit{color:transparent;background:linear-gradient(90deg,var(--soft) 35%,var(--ink) 50%,var(--soft) 65%) 0/300% 100%;background-clip:text;-webkit-background-clip:text;animation:lit 1.8s linear infinite}@keyframes lit{from{background-position:100%}to{background-position:0}}
+#type{flex:1;min-width:0;height:28px;outline:none;font-size:13.5px;display:none}#type::placeholder{color:var(--soft)}
+#ask{position:absolute;left:37px;right:37px;top:0;padding:5px 0;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:flex-end}
+#ask p{flex:1 1 170px;font-size:13.5px;line-height:19px;padding:4px 0}
+#ask button{height:28px;padding:0 12px;border-radius:14px;font-size:13px;font-weight:500;background:var(--lift)}#ask .yes{background:var(--main);color:var(--on);margin-left:-4px}
+#talk{position:absolute;left:0;overflow-y:auto;padding:12px 13px;display:flex;flex-direction:column;gap:9px;font-size:13.5px}
+#talk .me{align-self:flex-end;background:var(--lift);border-radius:12px;padding:5px 10px;max-width:86%}#talk .step{color:var(--soft);font-size:12.5px}
+#desk{position:fixed;left:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:4px;max-width:260px}#desk button{padding:4px 10px;border-radius:8px;background:var(--lift);font-size:12.5px}#desk .on{background:var(--main);color:var(--on)}
+@media(prefers-reduced-motion:reduce){#says span{transition:opacity .15s}#says .in,#says .out{transform:none}#says .lit{animation:none;color:var(--soft)}}
+</style>
+<header><b id="where">Board</b><button class="key" id="key" aria-label="Talk to the assistant"><svg viewBox="0 0 24 24"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg></button></header>
+<main id="page"></main><div id="composer">Message the agent</div>
+<nav id="desk"></nav>
+<div id="bar" role="group" aria-label="Assistant">
+  <div id="talk"></div>
+  <div id="row"><div id="meter" role="button" aria-label="Stop talking"><i></i><i></i><i></i></div><div id="says" aria-live="polite" role="button" aria-label="Show the conversation"></div><input id="type" aria-label="Write to the assistant">
+    <button class="key" id="mute" aria-label="Mute"></button><button class="key" id="end" aria-label="End"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="ask"><p id="asks"></p><button id="no">Deny</button><button class="yes" id="yes">Approve</button></div>
+</div>
+<script>
+const $=(id)=>document.getElementById(id),bar=$("bar"),root=document.documentElement,asked=new URLSearchParams(location.hash.slice(1))
+const MIC='<svg viewBox="0 0 24 24"><path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>',OFF='<svg viewBox="0 0 24 24"><path d="M12 19v3M15 9.34V5a3 3 0 0 0-5.68-1.33M16.95 16.95A7 7 0 0 1 5 12v-2M18.89 13.23A7 7 0 0 0 19 12v-2M2 2l20 20M9 9v3a3 3 0 0 0 5.12 2.12"/></svg>'
+// mood: listen | think | work | speak | ask
+const now={on:false,open:false,top:false,mood:"listen",muted:false,words:"",least:0}
+const ruler=document.createElement("canvas").getContext("2d")
+const long=(words)=>{ruler.font="13.5px Figtree, sans-serif";return ruler.measureText(words).width}
+const most=()=>Math.min(440,innerWidth-24)
+const KEYS=66,LEFT=37,FIT=()=>most()-LEFT-KEYS-8
+
+// Two shapes at one of two edges. Its bar is the edge's; the conversation unrolls away from it.
+function plan(){
+  if(!now.on){const k=$("key").getBoundingClientRect();return[k.x,k.y,28,28,14]}
+  let w,h=40
+  if(now.open){w=Math.min(380,innerWidth-24);h=40+Math.min($("talk").scrollHeight,innerHeight*.5)}
+  else if(now.mood==="ask"){const all=long($("asks").textContent)+LEFT*2+178;w=Math.min(most(),all)}
+  // Within one answer it only grows, so that it does not twitch from line to line.
+  else{now.least=Math.max(now.least,Math.min(most(),long(now.words)+LEFT+KEYS+8));w=Math.max(150,now.least)}
+  if(now.mood==="ask"){$("ask").style.width=w-LEFT*2+"px";h+=$("ask").offsetHeight-38}
+  return[(innerWidth-w)/2,now.top?56:innerHeight-16-h,w,h,now.open||h>44?16:20]
+}
+const FEEL=.3,springs={};let slow=1,calm=matchMedia("(prefers-reduced-motion:reduce)").matches
+function go(k,to,feel=FEEL){const s=springs[k]??={at:to,v:0};s.to=to;s.feel=feel}
+function step(dt){for(const s of Object.values(springs)){if(calm&&s.feel===FEEL){s.at=s.to;s.v=0;continue}const r=2*Math.PI/s.feel,b=s.v+r*(s.at-s.to),f=Math.exp(-r*dt),x=s.at-s.to;s.at=s.to+f*(x+b*dt);s.v=f*(s.v-r*b*dt)}}
+const at=(k)=>springs[k].at
+let last=performance.now(),phase=0
+function frame(t){
+  const dt=Math.min(.05,(t-last)/1000)/slow;last=t;phase+=dt
+  const[x,y,w,h,r]=plan();go("l",x);go("t",y);go("r",x+w);go("b",y+h);go("round",r)
+  go("seen",now.on?1:0,.18);go("row",now.on&&now.mood!=="ask"?1:0,.16);go("ask",now.on&&now.mood==="ask"?1:0,.2);go("talk",now.open?1:0,.2)
+  // Three bars. They follow whoever speaks, run along while it thinks or works, and lie still otherwise.
+  const voice=Math.abs(Math.sin(t/160)*Math.sin(t/67+1)),loud=now.mood==="speak"||t<now.heard
+  for(let n=0;n<3;n++){const run=now.mood==="think"||now.mood==="work";go("m"+n,now.muted||now.mood==="ask"?3:loud?4+voice*(n===1?11:7)*(.7+.3*Math.sin(t/90+n*2)):run&&!calm?3+7*Math.max(0,Math.sin(phase*6-n*1.1)):3,.12)}
+  step(dt)
+  const W=at("r")-at("l"),H=at("b")-at("t"),row=$("row"),talk=$("talk"),ask=$("ask")
+  bar.style.transform=`translate(${at("l")}px,${at("t")}px)`;bar.style.width=W+"px";bar.style.height=H+"px";bar.style.borderRadius=Math.min(at("round"),H/2)+"px";bar.style.opacity=Math.min(1,at("seen"));bar.style.pointerEvents=now.on?"auto":"none"
+  const edge=now.top?"top":"bottom",far=now.top?"bottom":"top";for(const e of[row,ask]){e.style[edge]=0;e.style[far]="auto"}
+  $("says").style.opacity=$("mute").style.opacity=at("row");$("mute").style.pointerEvents=now.mood==="ask"?"none":"auto"
+  ask.style.right="auto";ask.style.opacity=at("ask");ask.style.visibility=at("ask")>.02?"visible":"hidden"
+  // Where a question takes two lines, its mark and the way out stay beside the first.
+  row.style[edge]=!now.top&&now.mood==="ask"?H-40+"px":0
+  talk.style.width=Math.min(380,innerWidth-24)-2+"px";talk.style.maxHeight=innerHeight*.5+"px";talk.style.top=now.top?"38px":"0";talk.style.opacity=at("talk");talk.style.visibility=at("talk")>.02?"visible":"hidden"
+  ;[...$("meter").children].forEach((i,n)=>{i.style.height=at("m"+n)+"px";i.style.background=now.mood==="ask"?"var(--warn)":now.muted?"var(--soft)":""})
+  requestAnimationFrame(frame)
+}
+
+// ---- what happens ----
+const wait=(ms)=>new Promise((r)=>setTimeout(r,ms*slow))
+function say(words,look=""){
+  if(words===now.words&&look===now.look)return
+  now.words=words;now.look=look;$("type").placeholder=look==="lit"?words:"Write instead"
+  for(const s of $("says").children){s.classList.add("out");setTimeout(()=>s.remove(),300)}
+  const s=document.createElement("span");s.className="in "+look;s.textContent=words;$("says").append(s);s.offsetWidth;s.classList.remove("in")
+}
+// What is said, a line at a time, each as long as there is room for.
+function lines(words){const out=[];let line="";for(const w of words.split(" ")){if(line&&long(line+" "+w)>FIT()){out.push(line);line=w}else line=line?line+" "+w:w}return[...out,line]}
+function add(kind,words){const d=document.createElement("div");d.className=kind;d.textContent=words;$("talk").append(d);$("talk").scrollTop=1e6}
+const quiet=()=>{now.mood="listen";now.least=0;say(now.muted?"Muted":"Listening","quiet")}
+const acts={
+  start(){Object.assign(now,{on:true,top:false,open:false});$("key").style.visibility="hidden";quiet()},
+  async hear(words){if(!now.on)acts.start();now.least=0;now.heard=performance.now()+words.length*48*slow;let so="";for(const w of words.split(" ")){so+=(so?" ":"")+w;say(lines(so).at(-1),"quiet");await wait(w.length*48)}add("me",words);now.mood="think";await wait(500)},
+  async work(words,did){now.mood="work";now.least=0;say(words,"lit");await wait(1100);add("step",did)},
+  async speak(words){now.mood="speak";now.least=0;add("it",words);for(const l of lines(words)){say(l);await wait(500+l.length*52)}quiet()},
+  // Once it has done something it goes up, and stays there.
+  up(){now.open=false;now.top=true;$("type").blur()},
+  async thread(){await acts.hear("Start a thread to fix the login bug");await acts.work("Creating a thread","Created a thread");root.classList.add("thread");$("where").textContent="Fix the login bug";fill([["","The agent is reading src/login.ts"]]);acts.up();await acts.speak("I started it. I'll tell you when it needs you.")},
+  async ask(){await acts.hear("Delete the old login task");$("asks").textContent='Delete the task "Old login copy"? This can\'t be undone.';now.mood="ask"},
+  open(){now.open=!now.open;$("says").style.display=now.open?"none":"";$("type").style.display=now.open?"block":"none";now.least=0;if(now.open)$("type").focus({preventScroll:true})},
+  mute(){now.muted=!now.muted;$("mute").innerHTML=now.muted?OFF:MIC;$("mute").setAttribute("aria-label",now.muted?"Unmute":"Mute");if(now.mood==="listen")quiet()},
+  end(){if(now.open)acts.open();now.on=false;setTimeout(()=>$("key").style.visibility="",200*slow)},
+}
+function fill(cols){$("page").textContent="";for(const[h,...ps]of cols){const s=document.createElement("section");if(h){const e=document.createElement("h2");e.textContent=h;s.append(e)}for(const p of ps){const e=document.createElement("p");e.textContent=p;s.append(e)}$("page").append(s)}}
+const board=()=>{root.classList.remove("thread");$("where").textContent="Board";fill([["To do","Login copy","Old login copy"],["Doing","Voice bar"],["Done","Usage page"]])}
+async function play(){acts.end();board();$("talk").textContent="";await wait(500);acts.start();await wait(900);await acts.hear("What is left on the board?");await acts.work("Listing tasks","Listed tasks");await acts.speak("Three tasks are left. The login one is waiting for a review, and nobody has started the other two.");await wait(700);await acts.thread();await wait(700);await acts.ask()}
+$("mute").innerHTML=MIC;$("mute").onclick=acts.mute;$("end").onclick=acts.end;$("key").onclick=acts.start;$("says").onclick=acts.open;$("no").onclick=()=>{acts.speak("Fine, I left it.")};$("yes").onclick=async()=>{await acts.work("Deleting the task","Deleted a task");acts.up();acts.speak("Done, it's gone.")}
+$("meter").onclick=()=>now.mood==="speak"?quiet():acts.open()
+$("type").onkeydown=(e)=>{if(e.key==="Enter"&&e.target.value.trim()){add("me",e.target.value);e.target.value="";acts.speak("Got it.")}}
+onkeydown=(e)=>{if(e.key==="Escape")now.open?acts.open():acts.end()}
+for(const[name,f]of[["Play it through",play],["Start a thread",()=>acts.thread()],["Ask to delete",()=>acts.ask()],["Board",board],["Slow",(b)=>b.classList.toggle("on",(slow=slow===1?5:1)>1)],["Dark",(b)=>b.classList.toggle("on",root.classList.toggle("dark"))]]){const b=document.createElement("button");b.textContent=name;b.onclick=()=>f(b);$("desk").append(b)}
+board()
+if(asked.has("dark"))root.classList.add("dark")
+if(asked.has("thread")){root.classList.add("thread");$("where").textContent="Fix the login bug";fill([["","The agent is reading src/login.ts"]])}
+document.fonts.ready.then(()=>{
+  const s=asked.get("s");if(s){$("desk").style.display="none";acts.start();now.top=asked.has("top")
+    const speak=(w)=>{now.mood="speak";say(lines(w)[0])}
+    ;({listen(){},said(){now.heard=1e12;say("What is left on the board?","quiet")},work(){now.mood="work";say("Creating a thread","lit")},speak(){speak("Three tasks are left. The login one is waiting for a review.")},muted(){acts.mute()},ask(){$("asks").textContent='Delete the task "Old login copy"? This can\'t be undone.';now.mood="ask"},open(){add("me","What is left on the board?");add("step","Listed tasks");add("it","Three tasks are left. The login one is waiting for a review.");acts.open()}})[s]()}
+  requestAnimationFrame(frame)
+})
+</script>
+</html>

@@ -28,7 +28,8 @@ import { WebSocket } from "ws";
 
 import { onClaimChange, openHostChannel, recheckClaims } from "./browser-hosts.js";
 import type { BrowserAgentAction, BrowserAgentActivity, BrowserRect, BrowserTabId } from "./browser-protocol.js";
-import { BrowserError, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput, setAgentViewport } from "./browsers.js";
+import { BrowserError, agentOpenedTab, agentTab, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput, setAgentViewport } from "./browsers.js";
+import type { ThreadBrowser } from "./protocol.js";
 
 /** The relay's websocket path prefix: `/cdp/<key>/<sessionId>`. */
 export const CDP_RELAY_PREFIX = "/cdp/";
@@ -58,9 +59,10 @@ export interface CdpRelayDeps {
   /** The thread's first frame that names a tab: opens its browser panel. A
       null tab is the relay asking for the panel before it has a browser. */
   announce(sessionId: string, projectId: string, tabId: BrowserTabId | null): void;
-  /** Whether a desktop app that could claim the project's browser is
-      connected (`/events?browserHost=1`). Absent or false: never wait. */
-  awaitHost?(): boolean;
+  /** Whether a desktop app that could claim the project's browser is there to
+      be asked: one with this thread open (`/ws?browserHost=1`), or an older one
+      that only says so on `/events`. Absent or false: never wait. */
+  awaitHost?(sessionId: string): boolean;
 }
 
 interface CdpFrame {
@@ -87,12 +89,16 @@ interface Upstream {
 interface Relay {
   projectId: string;
   sessionId: string;
+  /** The thread that handed this one its work: its panel is the one a person has. */
+  parentId: string | null;
   client: WebSocket;
   upstream: Upstream | null;
   /** Client frames that arrived before the upstream opened. */
   backlog: string[];
   /** CDP session id → tab (target) id, from `Target.attachedToTarget`. */
   tabs: Map<string, BrowserTabId>;
+  /** `Target.createTarget` requests not yet answered: the tab is the agent's. */
+  creating: Set<number>;
   /** Input frames forwarded and not yet answered, by request id. */
   inputs: Map<number, () => void>;
   /** Tabs this relay drew activity on, and the timer that clears each. */
@@ -110,12 +116,52 @@ interface Relay {
 const relays = new Set<Relay>();
 /** Threads already told they are driving, this boot (one panel open each). */
 const announced = new Set<string>();
-/** Threads whose relay already waited for a desktop claim, this boot: a
+/** Threads whose relay already waited for a desktop claim in vain, this boot: a
     reader who did not open the panel the first time is not made to wait (or
-    shown the panel) again on every reconnect. */
+    shown the panel) again on every reconnect. One whose claim came is asked
+    again when that app has gone and another could take over. */
 const hostAsked = new Set<string>();
 
+/* ── Where each thread's agent is ──
+   State, not news: `browser_activity` above is said once, to whoever is there,
+   so a device opened later never learned that the agent was in a browser. */
+const driving = new Map<string, ThreadBrowser>();
+/** When each thread began in the browser it was last in. Kept when that browser
+    goes, so an idle Chrome coming back is not a new beginning. */
+const began = new Map<string, { on: ThreadBrowser["on"]; since: number }>();
+let tellThread: (sessionId: string, browser: ThreadBrowser | null) => void = () => {};
+
+/** Who is told when a thread's agent goes to another tab or browser, or is in
+    none any more (index.ts: `SessionManager.setBrowser`). */
+export function onThreadBrowser(fn: typeof tellThread): void {
+  tellThread = fn;
+}
+
+function agentAt(relay: Relay, tabId: BrowserTabId): void {
+  const on = relay.upstream?.kind;
+  if (!on) return;
+  const held = driving.get(relay.sessionId);
+  if (held?.tabId === tabId && held.on === on) return;
+  let start = began.get(relay.sessionId);
+  if (start?.on !== on) began.set(relay.sessionId, (start = { on, since: Date.now() }));
+  const browser: ThreadBrowser = { sessionId: relay.sessionId, projectId: relay.projectId, tabId, on, since: start.since };
+  driving.set(relay.sessionId, browser);
+  // A panel of this thread's that is opened later starts where its agent is.
+  if (on === "server") agentTab(relay.projectId, relay.parentId ? [relay.sessionId, relay.parentId] : [relay.sessionId], tabId);
+  tellThread(relay.sessionId, browser);
+}
+
+/** The tabs of this browser are gone, and nobody is in them. */
+function leaveBrowser(projectId: string, on: ThreadBrowser["on"]): void {
+  for (const [sessionId, held] of [...driving]) {
+    if (held.projectId !== projectId || held.on !== on) continue;
+    driving.delete(sessionId);
+    tellThread(sessionId, null);
+  }
+}
+
 onBrowserGone((projectId) => {
+  leaveBrowser(projectId, "server");
   for (const relay of [...relays]) {
     if (relay.projectId === projectId && relay.upstream?.kind === "server") close(relay, 1001, "the browser closed");
   }
@@ -123,6 +169,8 @@ onBrowserGone((projectId) => {
 /* The project's browser moved between the server and a desktop app: every
    client reconnects, and lands on whichever holds it now. */
 onClaimChange((projectId) => {
+  // Whoever holds it now, the pages of the one before are not there.
+  leaveBrowser(projectId, "desktop");
   for (const relay of [...relays]) {
     if (relay.projectId !== projectId) continue;
     // A relay still waiting has no browser to move off: the claim is what it waits for.
@@ -146,14 +194,16 @@ export function parseCdpRelayPath(pathname: string): { key: string; sessionId: s
 
 /** Take a client socket the upgrade has already authorised for `sessionId`
     in `projectId`, and relay it to that project's Chrome. */
-export function attachCdpRelay(client: WebSocket, caller: { projectId: string; sessionId: string }, deps: CdpRelayDeps): void {
+export function attachCdpRelay(client: WebSocket, caller: { projectId: string; sessionId: string; parentId?: string | null }, deps: CdpRelayDeps): void {
   const relay: Relay = {
     projectId: caller.projectId,
     sessionId: caller.sessionId,
+    parentId: caller.parentId ?? null,
     client,
     upstream: null,
     backlog: [],
     tabs: new Map(),
+    creating: new Set(),
     inputs: new Map(),
     activity: new Map(),
     claimed: new Set(),
@@ -176,7 +226,7 @@ export function attachCdpRelay(client: WebSocket, caller: { projectId: string; s
      hold the frames until its claim lands. Waiting after dialing would not do:
      a claim made while this thread's turn runs waits for the turn
      (browser-hosts.ts), which ran the whole turn on the headless Chrome. */
-  if (!hostAsked.has(relay.sessionId) && deps.awaitHost?.()) {
+  if (!hostAsked.has(relay.sessionId) && deps.awaitHost?.(relay.sessionId)) {
     hostAsked.add(relay.sessionId);
     relay.awaitingHost = setTimeout(() => {
       relay.awaitingHost = null;
@@ -196,6 +246,7 @@ function connectDesktop(relay: Relay): boolean {
     onClose: (reason) => close(relay, 1001, reason.slice(0, 120)),
   });
   if (!desktop) return false;
+  hostAsked.delete(relay.sessionId);
   relay.upstream = {
     kind: "desktop",
     ready: true,
@@ -275,6 +326,7 @@ function onClientFrame(relay: Relay, text: string, deps: CdpRelayDeps): void {
     return;
   }
 
+  if (frame.method === "Target.createTarget" && typeof frame.id === "number") relay.creating.add(frame.id);
   noteActivity(relay, frame, tabId, deps);
 
   /* The tab queue is the server Chrome's: on a desktop browser the person's
@@ -303,6 +355,10 @@ function onUpstreamFrame(relay: Relay, text: string): void {
   }
   if (frame) {
     if (typeof frame.id === "number") {
+      if (relay.creating.delete(frame.id) && relay.upstream?.kind === "server") {
+        const made = (frame.result as { targetId?: unknown } | undefined)?.targetId;
+        if (typeof made === "string") agentOpenedTab(relay.projectId, made, relay.sessionId);
+      }
       const answered = relay.inputs.get(frame.id);
       if (answered) {
         relay.inputs.delete(frame.id);
@@ -362,6 +418,7 @@ function noteActivity(relay: Relay, frame: CdpFrame, tabId: BrowserTabId | undef
   const mapped = actionFor(frame);
   if (!mapped) return;
   claimViewport(relay, frame, tabId);
+  agentAt(relay, tabId);
   const activity: BrowserAgentActivity = { sessionId: relay.sessionId, tabId, action: mapped.action, rect: mapped.rect, at: Date.now() };
   showActivity(relay, tabId, activity);
   const previous = relay.activity.get(tabId);

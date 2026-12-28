@@ -6,11 +6,15 @@ use super::{
     ask::{Asks, age},
     dialogs,
     kit::{self, Act, Action, Head, Line, Section, Stat, Tab, Table, Tone, Width, ending, fixed, spare, wide},
-    notice_route, read_notice, run_of, settings_of, signal,
+    notice_route, read_notice,
+    rows::{self as list, Row},
+    run_of, settings_of, signal,
     words::{live, run_status, signal_status, stamp, text, until, wait_label},
 };
 use crate::{
+    coming,
     dock::{self, go},
+    float::{self, Contextual as _, Item},
     i,
     pages::fetch,
     platform::now_ms,
@@ -47,10 +51,6 @@ fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn opens(route: crate::route::Route) -> Option<Act> {
-    Some(Rc::new(move |e, window, cx| go(route.clone(), e, window, cx)))
-}
-
 fn runs_in(s: &Value, states: &[&str]) -> i64 {
     states.iter().filter_map(|k| s["runs"][*k].as_i64()).sum()
 }
@@ -85,7 +85,7 @@ impl Home {
         let failed = sum(&|s| runs_in(s, &["failed"]));
         let figures = kit::stats(
             vec![
-                Stat { label: "Signals", value: all.map(|a| a.len().to_string()), hint: format!("{} active", all.map_or(0, |a| a.iter().filter(|s| s["status"] == "active").count())), warn: false },
+                Stat { label: "Signals", value: all.map(|a| a.len().to_string()), hint: all.map_or(String::new(), |a| format!("{} active", a.iter().filter(|s| s["status"] == "active").count())), warn: false },
                 Stat { label: "Live runs", value: sum(&|s| runs_in(s, &["running", "waiting"])).map(|n| n.to_string()), hint: "running or waiting".into(), warn: false },
                 Stat { label: "Failed runs", value: failed.map(|n| n.to_string()), hint: "kept for review".into(), warn: failed.is_some_and(|n| n > 0) },
             ],
@@ -107,7 +107,16 @@ impl Home {
                     let figure = |n: i64| div().text_size(px(14.)).child(n.to_string()).into_any_element();
                     let at = s["updatedAt"].as_i64().unwrap_or(0);
                     let on = matches!(state.as_str(), "active" | "dry_run");
-                    let (turn, drop) = (id.clone(), s.clone());
+                    let drop = s.clone();
+                    let turn = {
+                        let id = id.clone();
+                        move |on: bool, cx: &mut App| act("POST", format!("/api/signals/{}/status", crate::net::encode(&id)), Some(json!({"status": if on { "active" } else { "paused" }})), None, "Couldn't change its state", cx)
+                    };
+                    // The switch is not a stop of the Tab key, so the menu of the row has it too.
+                    let by_menu = version.map(|_| {
+                        let turn = turn.clone();
+                        Action { label: if on { "Turn off" } else { "Turn on" }, glyph: if on { i!("pause") } else { i!("play") }, danger: false, run: Rc::new(move |_, _, cx| turn(!on, cx)) }
+                    });
                     let to = |route: crate::route::Route| -> Act { Rc::new(move |e, window, cx| go(route.clone(), e, window, cx)) };
                     Line {
                         id: id.clone(),
@@ -118,14 +127,18 @@ impl Home {
                             figure(s["runs"].as_object().into_iter().flat_map(|r| r.values()).filter_map(Value::as_i64).sum()),
                             kit::small(ui::time::age(at), c).id(SharedString::from(format!("age-{id}"))).tooltip(ui::tip_of(stamp(at))).into_any_element(),
                             row().id(SharedString::from(format!("state-{id}"))).tooltip(ui::tip_of(meaning)).gap(px(8.)).child(kit::status(label, tone, true, c)).children(version.map(|v| kit::small(format!("v{v}"), c))).into_any_element(),
-                            Switch::new(SharedString::from(format!("on-{id}"))).checked(on).disabled(version.is_none()).on_click(move |on, _, cx| act("POST", format!("/api/signals/{}/status", crate::net::encode(&turn)), Some(json!({"status": if *on { "active" } else { "paused" }})), None, "Couldn't change its state", cx)).into_any_element(),
+                            Switch::new(SharedString::from(format!("on-{id}"))).checked(on).skip().disabled(version.is_none()).on_click(move |on, _, cx| turn(*on, cx)).into_any_element(),
                         ],
-                        open: opens(signal(&id)),
-                        actions: vec![
-                            Action { label: "Open builder", glyph: i!("radio-tower"), danger: false, run: to(signal(&id)) },
-                            Action { label: "Settings", glyph: i!("settings-2"), danger: false, run: to(settings_of(&id)) },
-                            Action { label: "Delete", glyph: i!("trash"), danger: true, run: Rc::new(move |_, window, cx| dialogs::delete(&drop, false, window, cx)) },
-                        ],
+                        open: Some(signal(&id)),
+                        actions: [
+                            Some(Action { label: "Open builder", glyph: i!("radio-tower"), danger: false, run: to(signal(&id)) }),
+                            Some(Action { label: "Settings", glyph: i!("settings-2"), danger: false, run: to(settings_of(&id)) }),
+                            by_menu,
+                            Some(Action { label: "Delete", glyph: i!("trash"), danger: true, run: Rc::new(move |_, window, cx| dialogs::delete(&drop, false, window, cx)) }),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                     }
                 })
                 .collect::<Vec<_>>()
@@ -180,7 +193,7 @@ impl Home {
                                     row().gap(px(6.)).child(kit::status(label, tone, true, c)).when(r["dryRun"] == true, |d| d.child(kit::status("dry", Tone::Info, false, c))).into_any_element(),
                                     kit::small(age(&r["updatedAt"]), c).into_any_element(),
                                 ],
-                                open: opens(run_of(&text(&r["signalId"]), &id)),
+                                open: Some(run_of(&text(&r["signalId"]), &id)),
                                 actions: if live(&state) { vec![Action { label: "Cancel run", glyph: i!("x"), danger: true, run: Rc::new(move |_, _, cx| act("POST", format!("/api/signals/runs/{}/cancel", crate::net::encode(&stop)), Some(json!({})), None, "Couldn't cancel the run", cx)) }] } else { Vec::new() },
                                 id,
                             }
@@ -213,7 +226,7 @@ impl Home {
                                 kit::small(text(&j["source"]), c).into_any_element(),
                                 div().id(SharedString::from(format!("due-{id}"))).tooltip(ui::tip_of(stamp(at))).child(until(at, now)).into_any_element(),
                             ],
-                            open: opens(run_of(&text(&j["signalId"]), &text(&j["instanceId"]))),
+                            open: Some(run_of(&text(&j["signalId"]), &text(&j["instanceId"]))),
                             actions: Vec::new(),
                             id,
                         }
@@ -229,13 +242,14 @@ impl Home {
         if let Some(trouble) = kit::unread("Couldn't read the asks", OPEN_ASKS, cx) {
             return trouble;
         }
-        let Some(answer) = fetch(OPEN_ASKS, cx) else { return crate::pages::waiting(OPEN_ASKS, c, cx) };
-        let all = rows(&answer, "asks");
-        if all.is_empty() {
+        let narrow = self.width.narrow();
+        let cards: Vec<AnyElement> = match fetch(OPEN_ASKS, cx) {
+            None => (0..2).map(|n| coming_ask(n, c)).collect(),
+            Some(answer) => rows(&answer, "asks").iter().map(|a| self.asks.card(a, narrow, window, c, cx)).collect(),
+        };
+        if cards.is_empty() {
             return kit::nothing(Some(i!("check")), "Nothing is waiting on you.", None, c);
         }
-        let narrow = self.width.narrow();
-        let cards: Vec<AnyElement> = all.iter().map(|a| self.asks.card(a, narrow, window, c, cx)).collect();
         kit::section(Section { hint: "Approvals and forms a run is waiting on. Answering continues the run on that outcome.", ..Default::default() }, c, col().gap(px(12.)).children(cards))
     }
 
@@ -282,7 +296,7 @@ impl Home {
                                     if reached.is_empty() { kit::small("nothing", c).into_any_element() } else { div().text_size(px(12.)).child(reached).into_any_element() },
                                     kit::small(age(&e["at"]), c).into_any_element(),
                                 ],
-                                open: route.and_then(opens),
+                                open: route,
                                 actions: Vec::new(),
                             }
                         })
@@ -353,9 +367,12 @@ impl Home {
 
     fn inbox(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let answer = fetch(INBOX, cx);
-        if answer.is_none() {
-            return kit::unread("Couldn't read the signal inbox", INBOX, cx).unwrap_or_else(|| crate::pages::waiting(INBOX, c, cx));
+        if answer.is_none()
+            && let Some(trouble) = kit::unread("Couldn't read the signal inbox", INBOX, cx)
+        {
+            return trouble;
         }
+        let known = |n: usize| answer.as_ref().map(|_| n);
         let all = answer.as_ref().map_or(&[][..], |v| rows(v, "items"));
         let unread = |n: &&Value| n["read"] != true;
         let failed = |n: &&Value| n["level"] == "error";
@@ -368,7 +385,7 @@ impl Home {
         let this = cx.entity().downgrade();
         let bar = kit::tab_bar(
             "inbox-levels",
-            vec![Tab { label: "All", count: Some(all.len()), dot: false }, Tab { label: "Unread", count: Some(new), dot: new > 0 }, Tab { label: "Failed", count: Some(all.iter().filter(failed).count()), dot: false }],
+            vec![Tab { label: "All", count: known(all.len()), dot: false }, Tab { label: "Unread", count: known(new), dot: new > 0 }, Tab { label: "Failed", count: known(all.iter().filter(failed).count()), dot: false }],
             self.level,
             c,
             move |n, _, cx| {
@@ -381,13 +398,22 @@ impl Home {
         let some_unread = answer.as_ref().is_some_and(|v| v["unread"].as_i64().unwrap_or(0) > 0);
         let head = row().items_start().gap(px(8.)).child(div().flex_1().min_w_0().child(bar)).when(some_unread, |d| d.child(button("read-all", "Mark all read").look(Look::Ghost).glyph(i!("check-check")).on_click(|_, _, cx| read_notice(None, cx))));
         let last = shown.len().saturating_sub(1);
-        let list = if shown.is_empty() {
+        let list = if answer.is_none() {
+            kit::card(c).children(coming::rows("notice-coming", 5, px(68.), c)).into_any_element()
+        } else if shown.is_empty() {
             kit::nothing(Some(i!("bell")), if all.is_empty() { "Nothing posted yet. A Notify step or an ask lands here." } else { "Nothing matches this filter." }, None, c)
         } else {
-            kit::card(c).children(shown.into_iter().enumerate().map(|(n, item)| div().w_full().when(n < last, |d| d.border_b_1().border_color(c.border)).child(notice(item, c)))).into_any_element()
+            let c = *c;
+            list::list("signal-notices", shown.into_iter().map(|item| notice(item, &c)).collect(), move |lines| kit::card(&c).children(lines.into_iter().enumerate().map(move |(n, line)| div().w_full().when(n < last, |d| d.border_b_1().border_color(c.border)).child(line)))).into_any_element()
         };
         kit::section(Section { hint: "What Notify steps and asks posted. Warnings and errors from live runs are also pushed to your devices; dry runs never are.", ..Default::default() }, c, col().w_full().child(head).child(div().mt(px(-16.)).child(list)))
     }
+}
+
+/// A question that is not known yet: who asks, what, and two answers.
+fn coming_ask(n: usize, c: &Colors) -> AnyElement {
+    let bar = |k: usize, w: f32, h: f32| ui::skeleton(("ask-coming", n * 5 + k), w, h, c);
+    kit::inset(c).p(px(16.)).gap(px(10.)).child(bar(0, 220., 14.)).child(bar(1, 130., 10.)).child(bar(2, 420., 12.)).child(row().pt(px(4.)).gap(px(8.)).child(bar(3, 84., 32.)).child(bar(4, 72., 32.))).into_any_element()
 }
 
 /// A notice's mark on the ground its level asks for.
@@ -408,7 +434,7 @@ pub fn notice_mark(n: &Value, unread: bool, c: &Colors) -> Div {
         .when(unread, |d| d.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(8.)).rounded_full().bg(c.primary)))
 }
 
-fn notice(n: &Value, c: &Colors) -> AnyElement {
+fn notice(n: &Value, c: &Colors) -> Row {
     let (id, unread) = (text(&n["id"]), n["read"] != true);
     let (r, body) = (&n["ref"], text(&n["body"]));
     let mut from: Vec<(String, Option<Hsla>)> = Vec::new();
@@ -424,10 +450,14 @@ fn notice(n: &Value, c: &Colors) -> AnyElement {
     if r["dryRun"] == true {
         from.push(("Dry run".into(), None));
     }
-    let (route, read, tick) = (notice_route(n), id.clone(), id.clone());
+    let (route, read, tick, mark, new) = (notice_route(n), id.clone(), id.clone(), id.clone(), id.clone());
+    let (to, place) = (route.clone(), route.clone());
     let at = n["createdAt"].as_i64().unwrap_or(0);
-    row()
+    let title = n["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Signal").to_string();
+    let el = row()
         .id(SharedString::from(format!("notice-{id}")))
+        .role(Role::Link)
+        .aria_label(title.clone())
         .group("notice")
         .relative()
         .items_start()
@@ -444,7 +474,7 @@ fn notice(n: &Value, c: &Colors) -> AnyElement {
                 .child(
                     row()
                         .gap(px(12.))
-                        .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).map(|d| if unread { d.font_weight(FontWeight::MEDIUM) } else { d.text_color(c.muted_fg) }).child(n["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Signal").to_string()))
+                        .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).map(|d| if unread { d.font_weight(FontWeight::MEDIUM) } else { d.text_color(c.muted_fg) }).child(title))
                         .child(kit::small(ui::time::age(at), c).id(SharedString::from(format!("at-{id}"))).flex_shrink_0().tooltip(ui::tip_of(stamp(at)))),
                 )
                 .when(!body.is_empty(), |d| d.child(div().mt(px(2.)).line_clamp(3).text_ellipsis().text_size(px(13.)).line_height(px(20.)).text_color(c.muted_fg).child(body)))
@@ -455,7 +485,7 @@ fn notice(n: &Value, c: &Colors) -> AnyElement {
         )
         // Over the age, so a notice that has been read gives up no room to it.
         .when(unread, |d| {
-            d.child(div().absolute().top(px(10.)).right(px(16.)).opacity(ui::resting()).group_hover("notice", |s| s.opacity(1.)).child(key(SharedString::from(format!("tick-{id}")), i!("check"), "Mark read").look(Look::Secondary).dim(Dim::Xs).bg(c.muted).on_click(move |_, _, cx| read_notice(Some(&tick), cx))))
+            d.child(div().absolute().top(px(10.)).right(px(16.)).opacity(ui::resting()).group_hover("notice", |s| s.opacity(1.)).child(key(SharedString::from(format!("tick-{id}")), i!("check"), "Mark read").skip().look(Look::Secondary).dim(Dim::Xs).bg(c.muted).on_click(move |_, _, cx| read_notice(Some(&tick), cx))))
         })
         .on_click(move |e, window, cx| {
             if unread {
@@ -463,7 +493,17 @@ fn notice(n: &Value, c: &Colors) -> AnyElement {
             }
             go(route.clone(), e, window, cx);
         })
-        .into_any_element()
+        .context(move |menu, _, _| {
+            let id = mark.clone();
+            let menu = if unread { menu.item(Item::new("Mark read").glyph(i!("check")).on_click(move |_, _, cx| read_notice(Some(&id), cx))) } else { menu };
+            float::opens(menu, place.clone())
+        });
+    list::row(id, el).fresh(move |window, cx| {
+        if unread {
+            read_notice(Some(&new), cx);
+        }
+        dock::pick(to.clone(), true, window, cx);
+    })
 }
 
 impl Render for Home {

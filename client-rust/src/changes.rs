@@ -2,10 +2,10 @@
 
 use crate::theme::px;
 use crate::{
-    i,
-    pages::{bar, fetch, patch, waiting},
+    coming, i,
+    pages::{bar, failed, fetch, patch, waiting},
     store::{Tone, store},
-    theme::colors,
+    theme::{Colors, colors},
     ui::{self, Look, button, col, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -58,6 +58,20 @@ impl Turn {
     }
 }
 
+/// Two files and what was done to them, before either is known.
+fn shape(c: &Colors) -> Div {
+    let file = |id: &'static str, lines: usize| {
+        col()
+            .rounded(px(12.))
+            .bg(c.card)
+            .shadow(ui::shadow_edge())
+            .overflow_hidden()
+            .child(row().h(px(36.)).px(px(12.)).bg(c.well).child(ui::skeleton((id, lines), 190., 12., c)))
+            .child(coming::lines(id, lines, 460., c).px(px(12.)).py(px(12.)))
+    };
+    col().gap(px(14.)).p(px(14.)).child(file("first-coming", 7)).child(file("second-coming", 4))
+}
+
 impl Render for Turn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
@@ -72,7 +86,7 @@ impl Render for Turn {
             .map(|part| (part.lines().next().and_then(|l| l.rsplit_once(" b/")).map_or("file".to_string(), |(_, n)| n.to_string()), format!("diff --git {part}")))
             .collect();
         let body = match (&answer, gone) {
-            (None, _) => waiting(&path, &c, cx),
+            (None, _) => waiting(&path, shape(&c), &c, cx),
             (_, Some(why)) => ui::empty(i!("git-compare"), "Nothing to compare", why, &c).into_any_element(),
             _ if files.is_empty() => ui::empty(i!("circle-check"), "No files changed", "This turn left the folder as it was.", &c).into_any_element(),
             _ => col()
@@ -84,11 +98,16 @@ impl Render for Turn {
                 .into_any_element(),
         };
         let can = !files.is_empty();
+        let count = match &answer {
+            Some(_) => div().text_size(px(13.)).text_color(c.muted_fg).child(ui::plural(files.len(), "file")).into_any_element(),
+            None if failed(&path, cx).is_some() => Empty.into_any_element(),
+            None => ui::skeleton("count-coming", 48., 12., &c).into_any_element(),
+        };
         col()
             .size_full()
             .child(
                 bar(&c)
-                    .child(div().flex_1().text_size(px(13.)).text_color(c.muted_fg).child(ui::plural(files.len(), "file")))
+                    .child(div().flex_1().child(count))
                     .when(can, |d| {
                         d.child(button("revert", "Put these files back").look(Look::Outline).glyph(i!("undo-2")).busy(self.busy).on_click(cx.listener(|_, _, window, cx| {
                             let this = cx.entity().downgrade();

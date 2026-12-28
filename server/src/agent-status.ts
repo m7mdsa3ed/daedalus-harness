@@ -7,6 +7,7 @@ import * as acp from "./acp.js";
 import { withAgentConnection } from "./probe.js";
 import { defaultProfileFor, type Profile } from "./profiles.js";
 import type { Project } from "./projects.js";
+import { evictOptions } from "./option-cache.js";
 import { getQuota, quotaCwd } from "./quota.js";
 import { getAgent, resolveSpawn, type AgentDef } from "./registry.js";
 import { locateCommand } from "./locate-command.js";
@@ -318,6 +319,9 @@ export async function installAgent(agent: AgentDef): Promise<{ ok: boolean; outp
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
     });
+    /* The same command as before and another binary behind it, which is the one
+       change to what an agent offers that no row records. */
+    await evictOptions({ agentId: agent.id });
     return { ok: true, output: `${stdout}${stderr}`.trim() };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; message?: string };

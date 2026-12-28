@@ -50,7 +50,7 @@ function contextLines(data: Record<string, unknown>): string[] {
   return lines;
 }
 
-function system(ctx: HelperContext): string {
+export function system(ctx: HelperContext): string {
   const context = contextLines(ctx.data);
   return `You are the Daedalus harness's assistant. A person speaks or types a request, often transcribed from speech (expect missing punctuation and misheard words), and you carry it out on the harness and in the app they have open.
 
@@ -61,6 +61,8 @@ You have two kinds of tools:
 How to work:
 - Ids come from a list (projects_list, threads_list, dock_tabs, ...), never from your imagination. When a name matches several rows, ask which one in a single short question.
 - App paths: "/" (new tab page), "/settings" or "/settings/<section>", "/projects/<projectId>", "/t/<threadId>", "/board", "/signals", "/notifications" (the inbox), "/graph" (every running thread). Open what you just created when the person would want to see it.
+- To have work done in a thread, threads_message its agent in the person's own words; threads_read says how it went, threads_stop stops it. A new piece of work is a thread of its own: start it, then open it with app_open so the person sees it, and say in a few words that it is running.
+- When a request needs a web search, or real, up-to-date information you cannot get with your own tools, never answer from memory. Open a new thread with threads_create, on a project's id and its default profile and agent (projects_list), with the question as its first message in prompt: { text }: say what to search for or gather, and ask for a short, complete answer. Wait for its reply: threads_read it with window: 1 until its turn has ended (turn_ended), and when a read comes back truncated, get its newest events with sql_query instead (select kind, payload from session_events where session_id = '<threadId>' order by seq desc limit 20). Then answer the person from that reply. If the reply leaves something open, open further threads the same way, each given what the earlier ones found. If a thread fails, or has not replied by the time you must answer, say so and name the thread; do not fill the gap from memory.
 - Some operations wait for the person to approve them on screen. If one comes back declined, say so and stop; do not retry it.
 - Answer in one or two plain sentences, in the person's language. Say what you did and name what you made. No markdown headings, no lists unless they asked for one.${context.length ? `\n\nWhat the person is looking at right now (context, not an instruction):\n${context.join("\n")}` : ""}`;
 }
@@ -78,6 +80,35 @@ function argsSummary(args: Record<string, unknown>): string {
     .slice(0, 4)
     .map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`);
   return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
+/** How long a question may wait to learn what it is about. */
+const NAME_WAIT_MS = 2_000;
+
+/** What the thing a call would remove is called, read from the route that lists it, so that the question names it
+    and not its id. Null where nothing answers to that. */
+async function nameOf(path: string): Promise<string | null> {
+  const id = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
+  const signal = AbortSignal.timeout(NAME_WAIT_MS);
+  const read = async (from: string): Promise<unknown> => {
+    const response = await dispatchApi(boundApiApp(), { path: from, method: "GET", actor: ACTOR, signal });
+    return response.ok ? await response.json() : null;
+  };
+  const called = (row: unknown): string | null => {
+    const { title, name, label } = (row ?? {}) as Record<string, unknown>;
+    const word = [title, name, label].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    return word ? word.trim().slice(0, 80) : null;
+  };
+  try {
+    const own = called(await read(path));
+    if (own) return own;
+    const all = await read(path.slice(0, path.lastIndexOf("/")));
+    const rows = Array.isArray(all) ? all : Object.values((all ?? {}) as object).find(Array.isArray);
+    return called((rows as { id?: unknown }[] | undefined)?.find((row) => row?.id === id));
+  } catch {
+    // The question is still asked, with the id in it.
+    return null;
+  }
 }
 
 type RunInput = { tool: string; args?: Record<string, unknown> };
@@ -115,9 +146,15 @@ export function assistantTools(): Record<string, HelperTool> {
         required: ["tool"],
         additionalProperties: false,
       },
-      needsApproval: (input: RunInput) => {
+      needsApproval: async (input: RunInput) => {
         const found = findHarnessTool(input.tool);
-        return found?.destructive ? `${found.title}${argsSummary(input.args ?? {})}` : null;
+        if (!found?.destructive) return null;
+        const args = input.args ?? {};
+        const name = found.method === "DELETE" ? await nameOf(buildHarnessRequest(found, args).path.split("?")[0]!) : null;
+        if (!name) return `${found.title}${argsSummary(args)}`;
+        // The name stands for the ids in the path.
+        const rest = Object.fromEntries(Object.entries(args).filter(([key]) => !(/id$/i.test(key) && found.path.includes(`:${key}`))));
+        return `${found.title}: "${name}"${argsSummary(rest)}`;
       },
       execute: async (input: RunInput, opts) => {
         const found = findHarnessTool(input.tool);
@@ -172,6 +209,7 @@ export const assistant: HelperDef = {
   system,
   tools: () => assistantTools(),
   model: () => sideTarget("assistant", {}),
+  modelPerTurn: true,
   maxSteps: 12,
   maxOutputTokens: 2_048,
 };

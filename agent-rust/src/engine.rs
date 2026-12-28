@@ -357,7 +357,7 @@ fn say_result(rt: &Rt, id: &str, output: &Value) {
     let shown = if chars(&text) > DISPLAY_LIMIT { format!("{cut}\n[output truncated]") } else { text.clone() };
     rt.emit.update(json!({
         "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
-        "content": text_content(&shown), "rawOutput": raw,
+        "content": rt.shown(id, &shown), "rawOutput": raw,
     }));
 }
 

@@ -233,6 +233,79 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   tag replaces the last one of its kind on its thread.
 - **The kinds the reader turned off are dropped on the phone**, from a copy of the settings the
   wrapper keeps. Turning notifications off, or forgetting a server, also takes the token off it.
+- **An alert and the Now Bar are two notifications.** Every channel is made `IMPORTANCE_HIGH` with
+  `lockscreenVisibility` PUBLIC, and the alert is a plain HIGH notification with `VISIBILITY_PUBLIC`:
+  a promoted ongoing one (Android 16 Live Update) is drawn as a chip and a card and loses its
+  heads-up popup. A channel's importance and visibility are fixed when it is made, the system never
+  raises the importance, and a deleted channel recreated under the same id returns with the
+  settings it had — so the channels are versioned by id (`DONE.high`, `OTHER.high`)
+  and the old ids are deleted once, behind a flag in the wrapper's `notices` preferences.
+- **Each kind is a channel of its own** (`Notice.Channel`): permission, question, failed turn, finished turn
+  and signals, each with its icon, its colour and, for the first three, its own vibration. They are all made
+  when the page says what the reader wants (`Notices.channels`), so Android's settings list them before the
+  first one comes. The first three were one channel, `NEEDS.high`; they start at the importance the reader
+  had left that one at, and it is deleted. A channel's vibration is fixed when it is made too, so another one
+  needs another id.
+- **A permission or a question fills the screen of a locked phone, and so does a signal's notice that asks
+  for it** (`urgent: "1"` in the message, from a Notify step's `fullScreen`; `Urgent.java`, a full-screen intent on
+  the same notification). The page asks for it with `urgent` among the kinds it wants, which an older wrapper
+  ignores (`notify_urgent`, on by default). Android decides: it opens the screen while the phone is locked or
+  its screen is off, and otherwise shows the heads-up. Since Android 14 the reader can take the permission away
+  (`canUseFullScreenIntent`), and Settings, Notifications then leads to Android's own switch.
+  The screen is an activity in a task of its own and never `MainActivity`, which would put every conversation
+  over the lock. It shows one at a time of the urgent notifications that are still there and has no list of its
+  own (`Notices.shown`, which reads each message back from its notification's extras). **Later** leaves them all;
+  **Remind me** takes one away and brings it again after about 10 minutes (`Again.java`, an inexact alarm that a
+  restart of the phone forgets).
+- **An alert about a request says what is asked and how to answer it** (`server/src/push-ask.ts`): `ask`
+  (`<thread>:<request>`), `askedAt`, `detail`, and `allow`/`deny` only where the agent offers exactly one yes and
+  one no for this one time, never for a plan or for a text that was cut to fit. It passes through Firebase like the
+  rest of a message. With `details` missing from the kinds the page wants (`notify_details`) the phone shows neither
+  the text nor the two buttons.
+- **The full screen answers nothing itself.** It asks for the lock, and hands the choice to the page over
+  `DaedalusPhone.answer()`; never in the intent, because `MainActivity` is exported and any app could send one.
+  The page (`push.rs`, `settle`) posts it only while `/api/pending` still has that request with the same `askedAt`:
+  a bridge numbers its requests from `r1` again after a restart, and an old yes must not reach a new command.
+- **A request that was answered anywhere leaves the phone.** The live card's message carries every open request
+  (`asks`) and when that was read (`at`), so `Notices.settle` drops the ones that are missing and were asked before
+  it, reminders included, and only those of the same server (`server`, a derived mark). It rides on the card because
+  an older wrapper, or a browser, would show a message of its own kind as a notification. A question the server found
+  at the end of a turn is no request, and stays until it is read.
+- **The live card is what is at work now, not an event, and the server says it**
+  (`server/src/live-card.ts`, `Push.sendLive`, `Notices.bar`, `Bar.java`). It comes through Firebase
+  like an alert, because Android stops the page soon after the reader leaves it: a card the page wrote
+  stood still on the lock screen. The state is absolute (`""` takes it away), sent on change at most
+  every 2 s, and again every 15 minutes while something works; the phone drops one that nobody renewed
+  for 40 minutes, and one that is older than what it shows (`at`). One thread says its workflow's or
+  plan's `done/total` and the step it is on, or that it needs the reader; several say how many, and
+  which one is stuck. A list that is all ticked is not shown as progress. As in an alert, the title is
+  the state (`Working`, `Step 2/5`) and the thread's name is the text: a title has one line, and a name
+  put there was cut off.
+- **Only a token registered with `live: true` is sent the card** (`push_tokens.live`). A browser's
+  worker shows every push as a notification, so it must never get one. The app asks only where
+  `GET /api/push/config` says `liveCard` and its wrapper has `DaedalusPhone.live()`. The card has one
+  tag, so two servers on one phone replace each other's.
+- **On the phone the card is one silent ongoing notification** on its own low-importance channel
+  (`bar.v1`), requested as an Android 16 Live Update, with no extras of Samsung's.
+  On Samsung only while **Developer options, Live notifications for all apps** is on (`promotes`, which
+  reads `Settings.Secure` `enable_notification_nowbar_test`): with it off One UI keeps the card out of its
+  Now Bar and still draws it always open, with a large one-line title and no way to fold it.
+  `android.ongoingActivityNoti.style=1` made One UI 9 draw the app's name in near black on the dark
+  card (`#242428` on `#1d1d1d`), and did not get the card into the Now Bar either (next point).
+- **One UI 9 has its own gate on the Now Bar, and neither `PROMOTED_ONGOING` nor `style=1` passes it**
+  (`NotificationEntry.isPromotedState` in its SystemUI). A `style=1` card needs `allowOngoingActivity=1`
+  on the app's `AppSettings` line in `dumpsys notification`, which starts from a list Samsung downloads
+  to the phone (Google Maps and FotMob are on it, this app is not) and which only the system may set.
+  Without it logcat says `shouldHide() -> true (Reason: Not promoted state)` once the app is left, and
+  the card stays an ordinary notification. The app-op `POST_PROMOTED_NOTIFICATIONS` does not change that,
+  at `allow` either. A `NowBarItem` in logcat proves nothing: hidden cards get one too. A plain Live
+  Update without any Samsung extra does not pass either: sent to an S24 Ultra on One UI 9 it was never
+  taken as an ongoing activity, so the list is enforced there (policy `usingAllowList`).
+  **That developer switch turns the list off for every app**, and the plain Live Update is then in the Now
+  Bar under the app's own name: `shouldHide() -> false (Reason: Keep showing)` on the same phone. While
+  the app itself is in front the card is hidden (`Base component package match`), which is meant. Turning
+  Developer options off turns the switch off. `automation` needs no switch, but labels the card "Gemini
+  Intelligence". `mIsPromotion` is Samsung's advert filter, not this.
 - **The page says `background` as soon as it is hidden**, not only when frozen as the PWA does:
   it cannot raise a notification itself, so there is no second one to avoid.
 - **A tap carries a path, and the page asks for it** (`DaedalusPhone.opened`), so it is not lost

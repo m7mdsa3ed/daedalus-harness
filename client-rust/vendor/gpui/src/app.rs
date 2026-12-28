@@ -1058,6 +1058,8 @@ pub struct App {
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
+    /// Not in upstream: see [`App::set_hover_eases`].
+    hover_eases: bool,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
     power_mode: PowerMode,
@@ -1177,6 +1179,7 @@ impl App {
                 quitting: false,
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
+                hover_eases: true,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
@@ -1526,6 +1529,16 @@ impl App {
             self.reduce_motion = reduce_motion;
             self.refresh_windows();
         }
+    }
+
+    /// Not in upstream: whether hover styles come and go over a few frames.
+    pub fn hover_eases(&self) -> bool {
+        self.hover_eases && !self.reduce_motion
+    }
+
+    /// Not in upstream: let hover styles come and go over a few frames, or be there at once.
+    pub fn set_hover_eases(&mut self, eases: bool) {
+        self.hover_eases = eases;
     }
 
     /// Schedules all windows in the application to be redrawn. This can be called

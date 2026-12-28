@@ -5,10 +5,12 @@
 
 use crate::theme::px;
 use crate::{
+    coming,
     config::Mark,
     i,
     openui::{palette, ticks},
     pages::{fetch, tabs, waiting},
+    plan::{self, Plan},
     platform::now_ms,
     store::store,
     theme::{Colors, colors},
@@ -136,7 +138,7 @@ fn groups(rows: &Value, starts: &[i64], size: i64) -> Vec<Group> {
     out
 }
 
-fn count(n: i64) -> String {
+pub fn count(n: i64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (at, d) in digits.chars().enumerate() {
@@ -154,146 +156,6 @@ fn share(part: i64, whole: i64) -> String {
         p if p < 1. => "<1%".into(),
         p => format!("{p:.0}%"),
     }
-}
-
-// ---- the plans ----
-
-#[derive(Clone, Debug, PartialEq)]
-struct Limit {
-    label: String,
-    /// 0 to 1.
-    used: f32,
-    amount: Option<String>,
-    resets_at: Option<i64>,
-    resets_label: Option<String>,
-    minutes: Option<i64>,
-    unlimited: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Account {
-    title: String,
-    detail: String,
-    limits: Vec<Limit>,
-    balance: Option<String>,
-    /// Why there is nothing to measure.
-    silent: Option<String>,
-}
-
-impl Account {
-    fn peak(&self) -> f32 {
-        self.limits.iter().filter(|l| !l.unlimited).map(|l| l.used).fold(0., f32::max)
-    }
-}
-
-#[derive(Debug, Default, PartialEq)]
-struct Plans {
-    /// Something of it is used, the fullest first.
-    spent: Vec<Account>,
-    /// Untouched, or not telling.
-    quiet: Vec<Account>,
-    off: Vec<String>,
-}
-
-fn amount(w: &Value) -> Option<String> {
-    let (used, cap) = (w["used"].as_f64()?, w["cap"].as_f64().filter(|c| *c > 0.)?);
-    let n = |v: f64| if v.fract() == 0. { count(v as i64) } else { format!("{v:.2}") };
-    Some(format!("{} of {}{}", n(used), n(cap), w["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default()))
-}
-
-/// A name some gateways only have as a key.
-fn worded(label: &str) -> String {
-    if !label.contains('_') || label.contains(' ') {
-        return label.into();
-    }
-    let words = label.replace('_', " ");
-    let mut letters = words.chars();
-    letters.next().map(|f| f.to_uppercase().chain(letters).collect()).unwrap_or_default()
-}
-
-/// Limits that read exactly alike are one pool under several names, and are said once.
-fn limits<'a>(windows: impl Iterator<Item = &'a Value>) -> Vec<Limit> {
-    let mut out: Vec<Limit> = Vec::new();
-    for w in windows {
-        let limit = Limit {
-            label: worded(w["label"].as_str().unwrap_or("Limit")),
-            used: (w["usedPercent"].as_f64().unwrap_or(0.) / 100.).clamp(0., 1.) as f32,
-            amount: amount(w),
-            resets_at: w["resetsAt"].as_i64(),
-            resets_label: w["resetsLabel"].as_str().map(str::to_string),
-            minutes: w["windowMinutes"].as_i64(),
-            unlimited: w["unlimited"] == true,
-        };
-        let same = |o: &&mut Limit| limit.used > 0. && limit.amount.is_some() && limit.resets_at.is_some() && Limit { label: o.label.clone(), ..limit.clone() } == **o;
-        match out.iter_mut().find(same) {
-            Some(twin) => twin.label = format!("{}, {}", twin.label, limit.label),
-            None => out.push(limit),
-        }
-    }
-    out.sort_by(|a, b| b.used.total_cmp(&a.used));
-    out
-}
-
-fn plans(quotas: &Value, name_of: impl Fn(&Value) -> String) -> Plans {
-    let mut out = Plans::default();
-    let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-    let mut file = |a: Account| if a.peak() > 0. || a.balance.is_some() { out.spent.push(a) } else { out.quiet.push(a) };
-    let mut off = Vec::new();
-    for q in quotas.as_array().into_iter().flatten() {
-        let name = name_of(q);
-        let windows = || q["windows"].as_array().into_iter().flatten();
-        let accounts: Vec<&Value> = q["accounts"].as_array().into_iter().flatten().collect();
-        for a in &accounts {
-            let who = text(&a["name"]).unwrap_or_default();
-            let title = text(&a["providerLabel"]).or(text(&a["provider"])).unwrap_or_else(|| name.clone());
-            if a["disabled"] == true {
-                off.push(if who.is_empty() { title } else { format!("{title} ({who})") });
-                continue;
-            }
-            let own = limits(windows().filter(|w| w["group"].is_string() && w["group"] == a["group"]));
-            let plan = text(&a["plan"]).filter(|p| !p.eq_ignore_ascii_case(&title));
-            let silent = own.is_empty().then(|| text(&a["state"]).unwrap_or("No limits reported".into()));
-            file(Account { detail: [Some(who).filter(|w| !w.is_empty()), plan, Some(name.clone())].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "), title, limits: own, balance: None, silent });
-        }
-        // Of a gateway's, only what none of its accounts answers for.
-        let own = limits(windows().filter(|w| !accounts.iter().any(|a| w["group"].is_string() && a["group"] == w["group"])));
-        let balance = q["credits"].is_object().then(|| if q["credits"]["unlimited"] == true { Some("Unlimited".into()) } else { text(&q["credits"]["balance"]) }).flatten();
-        if !accounts.is_empty() && own.is_empty() && balance.is_none() {
-            continue;
-        }
-        let silent = (own.is_empty() && balance.is_none()).then(|| match q["status"].as_str().unwrap_or_default() {
-            "api-key" => "Runs on an API key, so it has no plan to use up.".into(),
-            "unauthenticated" => "Not signed in to a plan on the server.".into(),
-            "unsupported" => "Does not report what is used.".into(),
-            "error" => text(&q["error"]).unwrap_or("Couldn't be read.".into()),
-            _ => "No limits reported.".into(),
-        });
-        file(Account { title: name, detail: if accounts.is_empty() { text(&q["planName"]).unwrap_or_default() } else { String::new() }, limits: own, balance, silent });
-    }
-    out.off = off;
-    out.spent.sort_by(|a, b| b.peak().total_cmp(&a.peak()));
-    out
-}
-
-fn left(ms: i64) -> String {
-    let minutes = (ms / 60_000).max(1);
-    match minutes {
-        0..60 => format!("{minutes}m"),
-        60..1_440 => format!("{}h {}m", minutes / 60, minutes % 60),
-        _ => format!("{}d {}h", minutes / 1_440, minutes % 1_440 / 60),
-    }
-}
-
-/// How long until it is used up at the rate so far, when that is before it starts over. As the web
-/// client's windowPace, nothing is said in the first tenth of a window: one early request is no rate.
-fn runs_out(l: &Limit, now: i64) -> Option<i64> {
-    let (whole, rest) = (l.minutes? * 60_000, l.resets_at? - now);
-    let gone = whole - rest;
-    if rest <= 0 || gone < whole / 10 || l.used <= 0. || l.used >= 1. {
-        return None;
-    }
-    let to_go = ((1. - l.used) as f64 / l.used as f64 * gone as f64) as i64;
-    (to_go < rest).then_some(to_go)
 }
 
 // ---- the page ----
@@ -342,45 +204,31 @@ impl Usage {
 
     fn limits(&self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         const PATH: &str = "/api/quota";
-        let read = fetch(PATH, cx);
+        // Without the profiles a plan has no name, and nothing says which models spend it.
+        let read = fetch(PATH, cx).filter(|_| !store(cx).read(cx).profiles.is_empty());
         let when = read.iter().filter_map(|v| v.as_array()).flatten().filter_map(|q| q["fetchedAt"].as_i64()).min();
         let hint = match when.map(ui::time::age).as_deref() {
-            None => "What is used of each account.".to_string(),
-            Some("now") => "What is used of each account. Read just now.".into(),
-            Some(age) => format!("What is used of each account. Read {age} ago."),
+            None => "What is used of each plan, and which models spend it.".to_string(),
+            Some("now") => "What is used of each plan, and which models spend it. Read just now.".into(),
+            Some(age) => format!("What is used of each plan, and which models spend it. Read {age} ago."),
         };
         let again = button("read-plans", "Refresh").look(Look::Outline).glyph(i!("refresh-cw")).busy(self.reading).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let head = titled("Plans", hint, Some(again.into_any_element()), c);
-        let Some(read) = read else { return col().gap(px(14.)).child(head).child(waiting(PATH, c, cx)).into_any_element() };
-        let said = {
-            let shared = store(cx);
-            let s = shared.read(cx);
-            plans(&read, |q| {
-                let id = |k: &str| q[k].as_str().unwrap_or_default().to_string();
-                if q["source"] == "profile" { s.profile(&id("profileId")).map_or_else(|| id("profileId"), |p| p.name.clone()) } else { s.agent(&id("agentId")).map_or_else(|| id("agentId"), |a| a.name.clone()) }
-            })
-        };
-        let none = said.spent.is_empty() && said.quiet.is_empty() && said.off.is_empty();
-        let odd = said.spent.len() % 2 == 1 && said.spent.len() > 1;
-        let cards: Vec<AnyElement> = said.spent.iter().enumerate().map(|(n, a)| account(n, a, c, window, cx)).collect();
-        let mut rest: Vec<AnyElement> = said.quiet.iter().map(|a| {
-            let title = if a.detail.is_empty() { a.title.clone() } else { format!("{} \u{b7} {}", a.title, a.detail) };
-            match &a.silent {
-                Some(why) => ui::setting(title, why.clone(), c, ui::state("No reading", c.muted_fg)),
-                None => ui::setting(title, a.limits.iter().map(|l| l.amount.clone().map_or_else(|| l.label.clone(), |x| format!("{}: {x}", l.label))).collect::<Vec<_>>().join(", "), c, ui::state("Unused", c.success)),
-            }
-        }).collect();
-        if !said.off.is_empty() {
-            rest.push(ui::setting(format!("{} turned off", ui::plural(said.off.len(), "account")), said.off.join(", "), c, ui::state("Off", c.muted_fg)));
-        }
+        let Some(read) = read else { return col().gap(px(14.)).child(head).child(waiting(PATH, plans_shape(c), c, cx)).into_any_element() };
+        let all = Plan::all(&read, cx);
+        let (gateways, own): (Vec<Plan>, Vec<Plan>) = all.into_iter().partition(|p| p.gateway);
+        let (mut told, silent): (Vec<_>, Vec<_>) = own.iter().flat_map(|p| p.accounts.iter().map(move |a| (p, a))).partition(|(_, a)| a.silent.is_none());
+        told.sort_by(|a, b| b.1.peak().total_cmp(&a.1.peak()));
+        let odd = told.len() % 2 == 1 && (told.len() > 1 || !gateways.is_empty());
+        let cards: Vec<AnyElement> = told.iter().map(|(p, a)| plan::single(p, a, c, window, cx)).collect();
+        let behind: Vec<Div> = gateways.iter().map(|p| plan::gateway(p, c, window, cx)).collect();
+        let rest: Vec<AnyElement> = silent.into_iter().map(|(_, a)| ui::setting(a.provider.clone(), a.silent.clone().unwrap_or_default(), c, ui::state("No reading", c.muted_fg))).collect();
         col()
             .gap(px(14.))
             .child(head)
-            .when(none, |d| d.child(ui::empty(i!("gauge"), "No plan to show", "A signed-in agent reports its own, and a profile does once it names a usage provider.", c)))
-            .when(!cards.is_empty(), |d| {
-                // The page's own width decides whether two fit, and an odd one keeps its half.
-                d.child(div().flex().flex_wrap().w_full().gap(px(12.)).children(cards).when(odd, |d| d.child(div().flex_grow_1().flex_shrink_1().flex_basis(px(340.)))))
-            })
+            .when(own.is_empty() && gateways.is_empty(), |d| d.child(ui::empty(i!("gauge"), "No plan to show", "A signed-in agent reports its own, and a profile does once it names a usage provider.", c)))
+            .when(!cards.is_empty(), |d| d.child(plan::shelf(cards, odd)))
+            .children(behind)
             .when(!rest.is_empty(), |d| d.child(ui::rows(c, rest)))
             .into_any_element()
     }
@@ -406,7 +254,7 @@ impl Usage {
         let range = tabs("usage-range", self.days, &ranges, c, cx, |this, days, _| (this.days, this.at, this.all) = (days, None, false));
         let head = titled("Activity", "Every model call this server recorded.".into(), Some(range.into_any_element()), c);
         let body = match read {
-            None => card(c).min_h(px(420.)).justify_center().child(waiting(&path, c, cx)).into_any_element(),
+            None => card(c).min_h(px(420.)).justify_center().child(waiting(&path, spent_shape(c), c, cx)).into_any_element(),
             Some(v) => {
                 let all = groups(&v[if timed { "rows" } else { "groups" }], &starts, size);
                 if all.iter().all(|g| g.sums.calls == 0) {
@@ -503,6 +351,8 @@ impl Usage {
         let ring = ui::ring(c);
         let keys: Vec<i64> = starts.to_vec();
         let said = at.map_or_else(|| format!("{} over time. Left and right go through it.", measure.name()), |n| format!("{}: {} {}", slot_name(starts[n], size), measure.say(sums[n]), measure.name()));
+        // The others step back from the one that is read.
+        let seen: Vec<f32> = (0..count).map(|n| crate::motion::follow(("usage-seen", n), if at.is_some_and(|a| a != n) { 0.4 } else { 1. }, crate::motion::QUICK, window, cx)).collect();
         let plot = div()
             .id("usage-plot")
             .role(Role::Group)
@@ -546,7 +396,7 @@ impl Usage {
                     .min_w_0()
                     .h_full()
                     .px(px(gap / 2.))
-                    .when(at.is_some_and(|a| a != n), |d| d.opacity(0.4))
+                    .when(seen[n] < 1., |d| d.opacity(seen[n]))
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| if *on {
                         this.at = Some(start);
                         cx.notify();
@@ -691,58 +541,33 @@ fn titled(title: &'static str, hint: String, action: Option<AnyElement>, c: &Col
         .children(action)
 }
 
-fn account(n: usize, a: &Account, c: &Colors, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (peak, now) = (a.peak(), now_ms());
-    let word = match peak {
-        p if p >= 1. => Some(("Used up", c.destructive)),
-        p if p >= 0.9 => Some(("Nearly used up", c.destructive)),
-        p if p >= 0.75 => Some(("Getting full", c.warning)),
-        _ => None,
-    };
-    card(c)
-        .flex_grow_1()
-        .flex_shrink_1()
-        .flex_basis(px(340.))
-        .min_w_0()
-        .p(px(16.))
-        .gap(px(16.))
-        .child(
-            row()
-                .items_start()
-                .gap(px(12.))
-                .child(col().flex_1().min_w_0().gap(px(1.)).child(div().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(a.title.clone())).when(!a.detail.is_empty(), |d| d.child(div().truncate().text_size(px(12.5)).line_height(px(18.)).text_color(c.muted_fg).child(a.detail.clone()))))
-                .children(word.map(|(text, tone)| ui::state(text, tone))),
-        )
-        .children(a.balance.clone().map(|b| row().gap(px(12.)).text_size(px(13.)).child(div().flex_1().text_color(c.muted_fg).child("Balance")).child(div().font_weight(FontWeight::MEDIUM).child(b))))
-        .children(a.limits.iter().enumerate().map(|(k, l)| {
-            let tone = if l.used >= 0.9 { c.destructive } else if l.used >= 0.75 { c.warning } else { c.tint };
-            let resets = l.resets_at.filter(|at| *at > now).map(|at| format!("Starts over in {}", left(at - now))).or(l.resets_label.clone());
-            let early = runs_out(l, now).map(|ms| format!("Runs out in {}", left(ms)));
-            let foot = l.amount.is_some() || resets.is_some() || early.is_some();
-            col()
-                .gap(px(6.))
-                .child(
-                    row()
-                        .gap(px(12.))
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .child(div().flex_1().min_w_0().truncate().child(l.label.clone()))
-                        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).when(l.used >= 0.75 && !l.unlimited, |d| d.text_color(tone)).child(if l.unlimited { "No limit".to_string() } else { format!("{:.0}%", l.used * 100.) })),
-                )
-                .when(!l.unlimited, |d| d.child(ui::meter(SharedString::from(format!("plan-{n}-{k}")), l.used, if l.used > 0. { tone } else { c.lift }, c, window, cx)))
-                .when(foot, |d| {
-                    d.child(
-                        row()
-                            .gap(px(12.))
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(c.muted_fg)
-                            .child(div().flex_1().min_w_0().truncate().child(l.amount.clone().unwrap_or_default()))
-                            .child(div().flex_shrink_0().when(early.is_some(), |d| d.text_color(c.destructive)).child(early.or(resets).unwrap_or_default())),
-                    )
-                })
-        }))
-        .into_any_element()
+/// Two plans, before either has said what is left of it.
+fn plans_shape(c: &Colors) -> Div {
+    div().flex().flex_wrap().w_full().gap(px(12.)).children([("plan-one", "limits-one"), ("plan-two", "limits-two")].map(|(plan, limits)| {
+        card(c)
+            .flex_grow_1()
+            .flex_shrink_1()
+            .flex_basis(px(340.))
+            .min_w_0()
+            .p(px(16.))
+            .gap(px(18.))
+            .child(coming::pairs(plan, 1, c))
+            .child(coming::meters(limits, 2, c))
+    }))
+}
+
+/// What was spent, before it is known: the figure, its bars, and the kinds of tokens they were.
+fn spent_shape(c: &Colors) -> Div {
+    let slim = ui::narrow();
+    let bar = |n: usize, w: f32, h: f32| ui::skeleton(("spent-coming", n), w, h, c);
+    col()
+        .w_full()
+        .p(px(if slim { 14. } else { 20. }))
+        .gap(px(18.))
+        .child(col().gap(px(9.)).child(bar(0, 140., 30.)).child(bar(1, 112., 12.)))
+        .child(coming::chart("bars-coming", if slim { 14 } else { 30 }, if slim { 150. } else { 190. }, c))
+        .child(bar(2, coming::WIDE, 8.))
+        .child(div().grid().grid_cols(if slim { 2 } else { 4 }).gap(px(12.)).children((0..4usize).map(|n| col().min_w_0().gap(px(8.)).child(bar(3 + n * 2, 88., 11.)).child(bar(4 + n * 2, 56., 13.)))))
 }
 
 impl Render for Usage {
@@ -790,40 +615,8 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_is_its_accounts() {
-        let w = |group: &str, label: &str, used: f64| json!({"group": group, "label": label, "used": used * 10., "cap": 1000, "usedPercent": used, "resetsAt": 5});
-        let said = plans(
-            &json!([
-                {"source": "profile", "status": "subscription", "windows": [w("g1", "free_requests", 0.), w("g2", "Flash", 99.), w("g2", "Weekly", 99.), w("g2", "Day", 12.)], "accounts": [
-                    {"name": "x", "group": "g1", "providerLabel": "OpenRouter", "plan": "OpenRouter"},
-                    {"name": "y", "group": "g2", "providerLabel": "Antigravity"},
-                    {"name": "z", "group": "g3", "providerLabel": "Claude", "state": "Needs admin"},
-                    {"name": "off", "group": "g4", "providerLabel": "Codex", "disabled": true},
-                ]},
-                {"source": "agent", "status": "error", "error": "No limits came back", "windows": []},
-            ]),
-            |_| "gate".into(),
-        );
-        assert_eq!(said.spent.len(), 1);
-        assert_eq!(said.spent[0].limits.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), ["Flash, Weekly", "Day"]);
-        assert_eq!(said.quiet.iter().map(|a| (a.title.as_str(), a.detail.as_str(), a.silent.as_deref())).collect::<Vec<_>>(), [("OpenRouter", "x \u{b7} gate", None), ("Claude", "z \u{b7} gate", Some("Needs admin")), ("gate", "", Some("No limits came back"))]);
-        assert_eq!(said.quiet[0].limits[0].label, "Free requests");
-        assert_eq!(said.off, ["Codex (off)"]);
-    }
-
-    #[test]
-    fn a_fast_spend_says_when_it_ends() {
-        let limit = |used: f32, resets_at: i64| Limit { label: String::new(), used, amount: None, resets_at: Some(resets_at), resets_label: None, minutes: Some(100), unlimited: false };
-        // Half the window gone and 80% used: the last fifth lasts an eighth of the window.
-        assert_eq!(runs_out(&limit(0.8, 50 * 60_000), 0).map(|ms| (ms + 500) / 1_000), Some(750));
-        assert_eq!(runs_out(&limit(0.3, 50 * 60_000), 0), None);
-        assert_eq!(runs_out(&limit(0.8, 95 * 60_000), 0), None);
-    }
-
-    #[test]
     fn figures_are_said_plainly() {
         assert_eq!([count(7), count(1_000), count(25_043)], ["7", "1,000", "25,043"]);
         assert_eq!([share(0, 9), share(1, 1_000), share(1, 2)], ["0%", "<1%", "50%"]);
-        assert_eq!([left(5 * 60_000), left(80 * 60_000), left(4 * DAY + HOUR)], ["5m", "1h 20m", "4d 1h"]);
     }
 }

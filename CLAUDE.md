@@ -19,23 +19,38 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   through the `db` exported by `db/index.ts`. Links are join
   tables with `ON DELETE CASCADE`, so a dangling id cannot exist and nothing filters for one.
   `data/config.json` is the deliberate holdout: bootstrap only, needed before any database.
-- **`client/`** — Vite + React 19 + Tailwind v4 + shadcn on **Base UI, NOT Radix**: compose
+- **`client-rust/` is the frontend** (Rust on GPUI, for desktop, web and Android). **Any ask about
+  the frontend, the client, the app or its UI means this one**: do it there without asking which
+  client, and do not copy it into `client/`. `landing/` is a separate site. → `client-rust/README.md`.
+- **`client/` is the old React client, and it is deprecated.** Change it only when the user names it,
+  when a server change would stop it building (`setup.sh` still ships it), or when a
+  component of generated views changes, because every agent's prompt is generated from its
+  `src/lib/openui/library.tsx`. Read it, and `docs/client.md`, for how something `client-rust/` does
+  not have yet behaves. Do not delete it: the Windows and Android builds of `client-rust/` take
+  files from it. It is Vite + React 19 + Tailwind v4 + shadcn on **Base UI, NOT Radix**: compose
   triggers with `render={...}` not `asChild`; `SelectValue` needs explicit children. **The
   browser does not speak ACP** — `src/lib/thread-socket.ts` is a plain WebSocket and
   `@agentclientprotocol/sdk` is a devDependency, imported type-only.
-- **`agent/` is the harness's own ACP runtime** (id `daedalus`): a loop on the Vercel AI SDK,
-  OpenAI-compatible chat completions only, configured entirely through `DAEDALUS_AGENT_*` env
-  from the profile (the literal `"null"` means unset). It reads the repo's
-  `AGENT.md`/`AGENTS.md`/`CLAUDE.md` on **every turn**. Its own guide is `agent/docs/`.
+- **`agent-rust/` is the harness's own ACP runtime** ("the Daedalus agent"): one binary, spawned as
+  `daedalus acp`, OpenAI-compatible chat completions or Anthropic messages, configured entirely
+  through `DAEDALUS_AGENT_*` env from the profile (the literal `"null"` means unset). It reads the
+  repo's `AGENT.md`/`AGENTS.md`/`CLAUDE.md` on **every turn**. **Any ask about the Daedalus agent, its
+  prompt or its tools means this one**: do it there without asking which, and do not copy it into
+  `agent/`. → `agent-rust/README.md`; how it is prompted and managed is `agent/docs/`.
+- **`agent/` is the same runtime on Node, and it is deprecated.** Change it only when the user names
+  it, or when a server change would break it: the `daedalus` row and new installs (`setup.sh`)
+  still run it. Do not delete it: the parity runs of `agent-rust/` hold their conversations with it and
+  use its test servers.
 - **No build-time client config**: server URL and token are entered at runtime.
 
 ## Commands
 
 - Server `cd server && pnpm dev` (prints token) / `pnpm test`. Client `cd client && pnpm dev`
-  / `build` / `electron:dev` / `electron:dist:win`. Agent `cd agent && pnpm test`.
+  / `build` / `electron:dev` / `electron:dist:win`. The deprecated Node agent `cd agent && pnpm test`.
 - Typecheck `pnpm exec tsc -b` (client), `pnpm exec tsc --noEmit` (server).
-- **`client-rust/` is a second client on GPUI** (Rust, `gpui-kit =1.0.0`): one crate for the desktop (`cargo run`) and the web PWA (`trunk serve` / `trunk build --release`, wasm, single-threaded on stable). The Windows `.exe` is built from WSL by `scripts/windows.sh`. Check every target: `cargo test`, `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. Its fold (`src/fold.rs`) is held to snapshots of the React reducer (`node scripts/fold-snapshot.mjs --check`) and its themes come from `client/` (`node scripts/themes.mjs --check`): change either there first, then regenerate. The React `client/` stays authoritative for behaviour and copy; the look and the motion are its own, and everything that opens over a page goes through `src/float.rs`. → `client-rust/README.md`.
-- **`agent-rust/` is the same runtime in Rust**, one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. `agent/` stays the reference and the default; a row is moved by its `command`/`args`. **A behaviour change in `agent/` is made in both, with a scenario in `agent-rust/tests/parity/`**; its prompts and tool schemas are generated from `agent/` (`node scripts/assets.mjs`, `--check`). Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
+- **`client-rust/` is on GPUI** (`gpui-kit =1.0.0`): one crate for the desktop (`cargo run`) and the web PWA (`trunk serve` / `trunk build --release`, wasm, single-threaded on stable). The Windows `.exe` is built from WSL by `scripts/windows.sh`. Check every target: `cargo test`, `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. How updates fold (`src/fold.rs`), how a workflow run is read, the signal builder's logic and the themes came from the React client and **are its own now**: change them here, and edit what the tests expect (`tests/`, `assets/themes.json`) in the same change. `scripts/*-snapshot.mjs` and `scripts/themes.mjs` write the React client's answer back, so they are no longer a check. Everything that opens over a page goes through `src/float.rs`. → `client-rust/README.md`.
+- **`agent-rust/`** is one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. A row is moved to it by its `command`/`args`. **Its prompts, tool descriptions and schemas are its own** (`assets/`): edit them there. A behaviour change is made here only, with a test of its own; where it makes a parity scenario part from `agent/`, say so in `tests/parity/known.mjs` and in the README's list, and never change `agent/` to match. Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
+- **`server-rust/` is where `server/` is being rebuilt in Rust** (TASK-94), to run inside the Windows and Android apps too. So far it holds only its parity runner: `node tests/parity/run.mjs --self` holds every scenario with `server/` on both sides, and without `--self` one side is the crate. No build is needed for the first. The runner makes scratch databases through the server suites' own guard and lets nothing leave the machine. → `server-rust/README.md`.
 - **Ask the user before every Rust build, and wait for the yes.** That is anything that compiles:
   `cargo build`/`run`/`test`/`check`/`clippy`, `trunk build`/`serve`, `scripts/windows.sh`,
   `scripts/android.sh`, and the parity and TUI suites when they need a fresh binary. Say which target
@@ -351,15 +366,26 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   and the other two vary by tier rather than by hour.
 - **A transcriber is a profile model, and the voice note's engine is a side lane.**
   `ModelDef.kind: "transcription"` with wire `openai-transcriptions` (OpenAI's multipart
-  `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM answer) is chosen on the
+  `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM answer) or `gemini-interactions`
+  (Google's `/v1beta/interactions`, always sent `store: false`) is chosen on the
   `transcription` lane in `side-models.ts`, beside `completion` and `decision`, never in a
   provider table of its own: one key store, one editor, and `servesChat` already keeps a
   transcription-only profile out of every thread picker. `POST /api/transcribe` takes **raw
   audio**, no multipart, and owns no retry, because the client holds the clip; a failure keeps
   it (Retry, Attach audio). **No lane answer means the browser's Web Speech**, and the device pick
   (`ComposerPrefs.dictationEngine`) is a preference, never an off switch: it is not honoured into
-  no note at all. Non-OpenAI hosts get webm remuxed to ogg and an explicit placeholder key, so the
-  SDK never reads the operator's `OPENAI_API_KEY`. → `docs/plans/dictation-providers.md`.
+  no note at all. On the OpenAI wire, hosts that are not OpenAI get webm remuxed to ogg; both wires send
+  an explicit placeholder key, so the SDK never reads the operator's own from the env. → `docs/plans/dictation-providers.md`.
+- **The speech models on this machine are a virtual profile, and nobody starts them.**
+  `builtin:local-speech` (`server/src/local-speech.ts`, feature `localSpeech`) offers what
+  `scripts/asr-sidecar/models.json` lists, after the user's own models; the first recording installs and
+  starts a model's process, idle time stops it. It has no agent and no base URL **on purpose**: clients take
+  the first profile with an address for writing jobs. A new model is a row there, an engine file and an
+  extra, never a change here. → `scripts/asr-sidecar/README.md`.
+- **The live assistant is the same helper over a socket the server holds** (`helpers/assistant-live.ts`,
+  `realtime.ts`, lane `assistantLive`, feature `assistantLive`): the app never talks to the provider,
+  sound is never stored, and a spoken yes approves nothing. With no `realtime` model chosen the
+  assistant records, transcribes and answers in text. → `docs/plans/voice-assistant.md` "Live".
 - **The voice assistant is a helper, not a thread, and its hands are the client's routes.**
   Speech is the voice note's own `useDictation` (owner `assistant`), the text is a turn of the
   `assistant` helper (`server/src/helpers/assistant.ts`) on the `assistant` chat lane, and its
@@ -564,7 +590,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   flags — and **it reaches Chrome only through the `/cdp/<key>/<sessionId>` relay**
   (`browser-cdp.ts`), never Chrome's own loopback port: the relay passes frames verbatim, draws
   the panel's activity, puts input in the panel's per-tab queue and **refuses a paused thread's
-  `Input.*` rather than holding it**; `browser_activity` is live-only. Old journals' tool calls
+  `Input.*` rather than holding it**; `browser_activity` is live-only, **so where the agent is in a browser is
+  state** (`Session.browser`, the absolute `browser_tab` event and `caught_up.browser`, feature
+  `threadBrowser`; a child's is its parent's too): a device opened later opens the panel from that, once per `since`.
+  `client-rust/` on Windows hosts it as well (`local.rs`, WebView2) and prefers it. Old journals' tool calls
   (our removed `/bm` tools) are still read. **On the desktop app the panel is a native browser**
   (WebContentsViews over the panel, `electron/browser-host.cjs`), and while it holds the
   project's claim (`/browser-host`, newest wins) the relay routes agents to it instead of the
@@ -589,6 +618,13 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   effort, persona and links. One level, never a tree. **A restart resumes a run, it does not end it**: the script replays from the journal, a completed step is never re-run, an unresolved gate resumes, and a step in flight follows its `onRestart` (`resume` by default). Downtime is not run time (`run_recovered`). Anything hashed or handed back to a script crosses `canon()` first, because `jsonb` reorders keys. Design: `docs/workflow-engine-v2.md`.
 - **A run pauses as a state, never as a cancel-and-restart**, and its clocks stand still. A
   restart ends a paused run as it ends a running one.
+- **A child thread belongs to one run at a time, and the parent is told in short**
+  (`WorkflowEngine.claimChild`, `workflows/excerpt.ts`). A running worker is spoken to inside its own
+  turn (`agent_message` → `messageRun`), never prompted beside it. What a step runs on is resolved in
+  one place (`resolveTarget`) and a role, model or effort that does not exist is refused, never
+  replaced. A new `agent()` option joins `keyFields` **only when set**, or every journaled run loses
+  its answers. The `agent` description names options; the manual is a resource.
+  → `docs/mcp-and-workflows.md` "Handing work to another agent".
 - **Asking another agent is the one door to another pair** (`builtin:agents`, `agents-mcp.ts`,
   `WorkflowEngine.ask`): a **one-step run** whose step names its own profile and agent, so
   the child, the mirroring, the cost and the cancel are the workflow's. Drawn as a plain
@@ -613,7 +649,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   todos are the checklist, with a third state (`ChecklistItem.status`; `done` is always
   `status === "completed"`, and `status` wins when both are sent); the prose is a `## Plan`
   section of the description that the person's own text above and below survives
-  (`plan-board.ts`). **A write made over someone else's is refused as an answer**
+  (`plan-board.ts`). A todo may have sub-steps, one level: a flat checklist with `parentId`, nested
+  as `todos[].steps` on the plan routes; a saved item that says no `parentId` keeps the one it had. **A write made over someone else's is refused as an answer**
   (`{applied: false, plan}`, `expectedRev`, a version of the todos and prose only — a comment does
   not make it stale), never as an error. The server rides the `/hm` loopback and the
   `/api/sessions/:id/plan` routes, so the actor is the harness's word. **The runtime's own list is
@@ -628,7 +665,11 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   loopback's actor. A question is said to the agent through `deliverToThread` (`deliver.ts`), the
   one door the workflow notices use too. Linked by choice, required by no runtime. → `docs/mcp-and-workflows.md`.
 
-## Client and UI → `docs/client.md`
+## Client and UI (the deprecated React client) → `docs/client.md`
+
+File and component names here are `client/`'s. What a rule says about behaviour also holds for
+`client-rust/` when something is brought over; how that one is built, looks and moves is in
+`client-rust/README.md`.
 
 - **State has two owners, split by what moves it**: the reducer in `src/lib/store.tsx` holds
   what the *socket* writes; everything a *route* answers is TanStack Query
@@ -1417,18 +1458,20 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 ## Testing
 
 - **No visual testing**: don't drive the UI with Playwright/browser automation or take
-  screenshots to check work. Verify with `tsc -b` and reasoning about the code; the user
+  screenshots to check work. Verify with the type-check (`cargo check` in `client-rust/`, after
+  the user's yes to the build; `tsc -b` in `client/`) and reasoning about the code; the user
   checks the UI.
 
 ## Where the detail lives
 
 | File | Covers |
 | --- | --- |
-| `docs/architecture.md` | server, storage, the `agent/` runtime, agent registry/seeding, deploy, schema push, dev tunnel |
+| `docs/architecture.md` | server, storage, the Daedalus agent, agent registry/seeding, deploy, schema push, dev tunnel |
 | `docs/protocol.md` | ACP bridge, thread open, replay/windowing, session ids, import, capabilities, subagents |
 | `docs/profiles-and-config.md` | profiles, models, live reconfiguration, queue, gateway shim, option probe |
 | `docs/mcp-and-workflows.md` | built-in MCP rows, the MCP OAuth shim, workflows, link ownership |
-| `docs/client.md` | state ownership, theming, palette, sidebar, tool views, shortcuts, errors, toasts, dock, project page |
+| `client-rust/README.md` | the frontend: running and checking it, where things are, the rules that are easy to break, what it does not have yet |
+| `docs/client.md` | the deprecated React client: state ownership, theming, palette, sidebar, tool views, shortcuts, errors, toasts, dock, project page |
 | `docs/pwa-and-notifications.md` | service worker, FCM, notification shape, backgrounded pages |
 | `docs/tasks.md` | boards, keys, columns and categories, the parent tree, activity, sprints, links, custom fields, views |
 | `docs/ops.md` | git, agent quota, provider plan usage |

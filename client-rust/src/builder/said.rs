@@ -36,7 +36,7 @@ fn call(p: &Value, live: bool, inside: bool, ink: &Ink, window: &mut Window, cx:
     };
     let title = tool.title.clone();
     let detail = ["type", "query", "topic", "name", "reason"].iter().find_map(|k| p["input"][*k].as_str()).map(crate::tools::first_line);
-    let item = fold::Item { id: id.clone(), parent_id: None, at: None, started_at: None, ended_at: None, kind: fold::Kind::Tool(crate::fold::Held::new(tool)), rev: 0 };
+    let item = fold::Item::new(id.clone(), fold::Kind::Tool(crate::fold::Held::new(tool)));
     let opens = done || failed;
     let beat = SharedString::from(format!("{id}-runs"));
     let head = |open: bool| {

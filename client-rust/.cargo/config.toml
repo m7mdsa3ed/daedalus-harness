@@ -1,3 +1,12 @@
+# A first fetch of this tree has stalled out on crates.io: HTTP/2 streams reset, others sent nothing
+# for 30s, and the retries ran out. HTTP/1.1, more tries and longer before giving up.
+[http]
+multiplexing = false
+timeout = 60
+
+[net]
+retry = 10
+
 # `gcc` by name, not `cc`: rustc and the build scripts take the first `cc` on PATH, which on some
 # machines is a script of the owner's and not a compiler.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))']

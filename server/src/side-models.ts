@@ -1,9 +1,12 @@
 import { eq } from "drizzle-orm";
-import { appSettings, db, type ModelDef } from "./db/index.js";
-import { DECISION_WIRES } from "./decide.js";
-import { TRANSCRIPTION_WIRE } from "./transcription.js";
+import { LONG_COMMAND_MS, LONG_COMMAND_RANGE_MS } from "./command-watch.js";
+import { appSettings, db, type ModelDef, type ModelKind } from "./db/index.js";
+import { DECISION_WIRES, readsImages } from "./decide.js";
+import { isLiveWire, LIVE_WIRES, type LiveWire } from "./realtime.js";
+import { TRANSCRIPTION_WIRES } from "./transcription.js";
 import { HttpError } from "./http-error.js";
-import { getProfile, listProfiles, type Profile } from "./profiles.js";
+import { LOCAL_SPEECH_PROFILE_ID } from "./local-speech.js";
+import { getProfile, listProfiles, localSpeechProfile, type Profile } from "./profiles.js";
 import type { DecisionThresholds } from "./classify/judge.js";
 
 /* ── Side models: one (profile, model) default per lane ──
@@ -27,14 +30,14 @@ import type { DecisionThresholds } from "./classify/judge.js";
  * somebody deleted.
  */
 
-export type SideLane = "completion" | "decision" | "transcription" | "assistant";
+export type SideLane = "completion" | "decision" | "transcription" | "assistant" | "assistantLive";
 
 /** What a lane is, in the words its surfaces use. `key` is the `app_settings`
  *  row: `fim` is the completion lane's and predates the generalisation, so it
  *  keeps its name rather than moving a stored value for tidiness. */
 /* `wires: null` is a chat lane: a chat model carries no wire of its own, and it
    is called on the profile's shared OpenAI-compatible base URL (`ai.ts`). */
-const LANES: Record<SideLane, { kind: "chat" | "completion" | "decision" | "transcription"; wires: readonly string[] | null; key: string; noun: string }> = {
+const LANES: Record<SideLane, { kind: ModelKind; wires: readonly string[] | null; key: string; noun: string; optIn?: true }> = {
   completion: { kind: "completion", wires: ["openai-completions"], key: "fim", noun: "completion" },
   /* Every wire `decide.ts` has an adapter for, read off its table: a list kept
      here by hand once left `systemone-gateway` unlisted while the editor
@@ -42,9 +45,14 @@ const LANES: Record<SideLane, { kind: "chat" | "completion" | "decision" | "tran
   decision: { kind: "decision", wires: DECISION_WIRES, key: "decision", noun: "decision" },
   /* The composer's voice note when it is not the browser's own recogniser
      (`transcription.ts`, docs/plans/dictation-providers.md). */
-  transcription: { kind: "transcription", wires: [TRANSCRIPTION_WIRE], key: "transcription", noun: "transcription" },
+  transcription: { kind: "transcription", wires: TRANSCRIPTION_WIRES, key: "transcription", noun: "transcription" },
   /* The harness's voice assistant (`helpers/assistant.ts`, docs/plans/voice-assistant.md). */
   assistant: { kind: "chat", wires: null, key: "assistant", noun: "assistant" },
+  /* The same assistant spoken with (`helpers/assistant-live.ts`). With no model
+     here it listens, transcribes and answers in text on the lane above. Opt-in:
+     it is billed by the minute, so a model that only happens to be on a profile
+     is never a reason to use it. */
+  assistantLive: { kind: "realtime", wires: LIVE_WIRES, key: "assistantLive", noun: "live voice", optIn: true },
 };
 
 /** Whether a model is of this lane's kind and speaks a wire it accepts. An
@@ -63,6 +71,8 @@ export interface SideChoice {
   profileName: string;
   model: string;
   label: string;
+  /** A decision model that can be shown a picture (`readsImages`). */
+  images?: true;
 }
 
 /** Where a choice came from: stored by someone, or the fallback this server
@@ -86,15 +96,18 @@ function choicesOf(profile: Profile, lane: SideLane): SideChoice[] {
     profileName: profile.name,
     model: model.id,
     label: model.label || model.id,
+    ...(lane === "decision" && readsImages(model) ? { images: true as const } : {}),
   }));
 }
 
-/** Every model the server could be told to use for this lane, in profile order. */
+/** Every model the server could be told to use for this lane, in profile order.
+    The models on this machine come last: one somebody set up is what they meant. */
 export async function sideCandidates(lane: SideLane): Promise<SideChoice[]> {
   const profiles = await listProfiles();
-  return profiles
-    .filter((p) => !p.virtual && !p.hidden && !p.disabled && (p.baseUrl ?? "").trim().length > 0)
-    .flatMap((p) => choicesOf(p, lane));
+  return [
+    ...profiles.filter((p) => !p.virtual && !p.hidden && !p.disabled && (p.baseUrl ?? "").trim().length > 0),
+    localSpeechProfile(),
+  ].flatMap((p) => choicesOf(p, lane));
 }
 
 /** A stored (profile, model) pair under `key`, read defensively: a row somebody
@@ -137,7 +150,7 @@ export async function sideDefault(lane: SideLane): Promise<SideDefault> {
     const found = candidates.find((c) => c.profileId === stored.profileId && c.model === stored.model);
     if (found) return { default: found, source: "explicit" };
   }
-  const fallback = candidates[0] ?? null;
+  const fallback = LANES[lane].optIn ? null : (candidates[0] ?? null);
   return { default: fallback, source: fallback ? "fallback" : null };
 }
 
@@ -170,8 +183,9 @@ async function checkedChoice(
   const spec = LANES[lane];
   const profile = await getProfile(choice.profileId);
   if (!profile) throw new HttpError(`unknown profile: ${choice.profileId}`, 404);
-  if (profile.virtual) throw new HttpError("the Default profile has no endpoint", 409);
-  if (!(profile.baseUrl ?? "").trim()) throw new HttpError("that profile has no base URL", 409);
+  const local = profile.id === LOCAL_SPEECH_PROFILE_ID;
+  if (profile.virtual && !local) throw new HttpError("the Default profile has no endpoint", 409);
+  if (!local && !(profile.baseUrl ?? "").trim()) throw new HttpError("that profile has no base URL", 409);
 
   const entry = profile.models.find((model) => model.id === choice.model);
   if (!entry) throw new HttpError(`that profile has no model "${choice.model}"`, 404);
@@ -215,6 +229,29 @@ export async function sideTarget(
   const profile = await getProfile(resolved.default.profileId);
   if (!profile) throw new HttpError(`the chosen ${LANES[lane].noun} profile no longer exists`, 409);
   return { profile, model: resolved.default.model };
+}
+
+/* ── The live assistant's voice ──
+   Kept per wire: a voice is a name only its own provider knows. "" is the
+   provider's own default. */
+const voiceKey = (wire: LiveWire) => `assistantVoice:${wire}`;
+
+export async function readLiveVoice(wire: LiveWire): Promise<string> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, voiceKey(wire))).limit(1))[0];
+  return row?.value ?? "";
+}
+
+/** The wire the lane's model speaks now; null while there is none. */
+export async function liveWire(): Promise<LiveWire | null> {
+  const pick = (await sideDefault("assistantLive")).default;
+  const wire = pick && (await getProfile(pick.profileId))?.models.find((m) => m.id === pick.model)?.wire;
+  return wire && isLiveWire(wire) ? wire : null;
+}
+
+export async function setLiveVoice(voice: string): Promise<void> {
+  const wire = await liveWire();
+  if (!wire) throw new HttpError("no live voice model is chosen, so there is no voice to pick", 409);
+  await putSetting(voiceKey(wire), voice);
 }
 
 /* ── Each question's thresholds ──
@@ -308,14 +345,57 @@ async function questionOverride(question: DecisionQuestionName): Promise<SideCho
   return candidates.find((c) => c.profileId === stored.profileId && c.model === stored.model) ?? null;
 }
 
-export async function readDecisionCombine(): Promise<boolean> {
-  const row = (await db.select().from(appSettings).where(eq(appSettings.key, COMBINE_KEY)).limit(1))[0];
-  if (!row) return true;
+/** A stored switch, which is `unset` until somebody turns it. */
+async function readSwitch(key: string, unset = true): Promise<boolean> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, key)).limit(1))[0];
+  if (!row) return unset;
   try {
-    return JSON.parse(row.value) !== false;
+    const value: unknown = JSON.parse(row.value);
+    return typeof value === "boolean" ? value : unset;
   } catch {
-    return true;
+    return unset;
   }
+}
+
+export const readDecisionCombine = (): Promise<boolean> => readSwitch(COMBINE_KEY);
+
+/** Whether a first message's images go to a decision model that reads them.
+    Off until somebody turns it on: a screenshot can show what its message does
+    not say, and a free tier may keep what it is sent. */
+const IMAGES_KEY = "decisionImages";
+export const readDecisionImages = (): Promise<boolean> => readSwitch(IMAGES_KEY, false);
+export async function setDecisionImages(enabled: boolean): Promise<boolean> {
+  await putSetting(IMAGES_KEY, JSON.stringify(enabled));
+  return enabled;
+}
+
+/** Whether a command that runs long is asked about, and how long that is
+    (`classify/long-command.ts`). */
+export interface LongCommandSettings {
+  enabled: boolean;
+  afterMs: number;
+}
+const LONG_COMMAND_KEY = "longCommandAdvice";
+const LONG_COMMAND_AFTER_KEY = "longCommandAfterMs";
+
+export const readLongCommandAdvice = (): Promise<boolean> => readSwitch(LONG_COMMAND_KEY);
+
+export async function readLongCommandAfterMs(): Promise<number> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, LONG_COMMAND_AFTER_KEY)).limit(1))[0];
+  const ms = Number(row?.value);
+  return ms >= LONG_COMMAND_RANGE_MS.min && ms <= LONG_COMMAND_RANGE_MS.max ? ms : LONG_COMMAND_MS;
+}
+
+export async function readLongCommands(): Promise<LongCommandSettings> {
+  const [enabled, afterMs] = await Promise.all([readLongCommandAdvice(), readLongCommandAfterMs()]);
+  return { enabled, afterMs };
+}
+
+/** Change what is named. The route has checked the range. */
+export async function setLongCommands(patch: Partial<LongCommandSettings>): Promise<LongCommandSettings> {
+  if (patch.enabled !== undefined) await putSetting(LONG_COMMAND_KEY, JSON.stringify(patch.enabled));
+  if (patch.afterMs !== undefined) await putSetting(LONG_COMMAND_AFTER_KEY, String(patch.afterMs));
+  return await readLongCommands();
 }
 
 export async function readDecisionRouting(): Promise<DecisionRouting> {

@@ -1,10 +1,9 @@
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { desc, eq, like } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
-  agentOptions,
   agents as agentsTable,
   db,
   type AgentBehavior,
@@ -17,6 +16,8 @@ import {
 } from "./db/index.js";
 import { gatewayUrlFor } from "./gateway-shim.js";
 import { writeCodexModelCatalog } from "./model-catalog.js";
+import { evictOptions } from "./option-cache.js";
+import { serverEvents } from "./server-events.js";
 import type { ModelRole } from "./model-roles.js";
 // Type-only: personas.ts imports `usesPersonaFile` from here at runtime, and
 // the dependency has to stay one-directional.
@@ -31,7 +32,7 @@ import type { CallDoor } from "./protocol.js";
  * An env entry whose placeholders resolve empty is omitted entirely.
  */
 /** The spawn-instruction doors a runtime row may name — see `AgentDef.personaVia`. */
-export type PersonaVia = "acp-meta" | "air-meta" | "env" | "acp-system-prompt";
+export type PersonaVia = "acp-meta" | "air-meta" | "env" | "acp-system-prompt" | "antigravity-meta";
 
 export interface AgentDef {
   id: string;
@@ -131,6 +132,13 @@ export interface AgentDef {
    *    sends `systemPrompt`. One door per spawn, never both — claude-agent-acp
    *    joins `systemPrompt` and `customInstructions`, so both would be the
    *    text said twice. Built by `AcpBridge`/`resolveAgentSpawn`, not here.
+   *  - `"antigravity-meta"` (antigravity): agy's own key,
+   *    `_meta.antigravity.systemPrompt.append`, on `session/new`, `load` and
+   *    `resume` — it advertises no `sessionCapabilities.systemPrompt`, only
+   *    `_meta.antigravity.systemPrompt.append`. It saves the text with the
+   *    session and *adds* a changed one beside it, so the door leads the text
+   *    with a line saying it replaces what came before
+   *    (`ANTIGRAVITY_PERSONA_LEAD`). Append only: `replace` is ignored.
    */
   personaVia?: PersonaVia | null;
   /**
@@ -210,6 +218,13 @@ export interface AgentDef {
    * (`"env"`, through its config template), once their trust review is solved.
    */
   pauseVia?: "acp-meta" | null;
+  /**
+   * When a mode picked while a turn runs takes hold. `"next-turn"` (antigravity):
+   * agy answers `session/set_mode` and reports the new mode at once, and the turn
+   * in flight goes on in the old one, in both directions — so the transcript says
+   * from when it counts (`AcpBridge.setMode`). Null = at once, as reported.
+   */
+  modeTakes?: "next-turn" | null;
   /**
    * The doors this runtime's model calls can come through, in order
    * (`model-calls/index.ts`). At spawn the first whose `attach` answers is the
@@ -602,6 +617,9 @@ const WORKSPACE_LAYOUTS: Record<string, WorkspaceLayout> = {
   // `.opencode`, and no argument hint in its command frontmatter. Its model
   // picker is its own config's, so no allowlist file.
   opencode: { dir: ".opencode", skills: "skills", commands: "commands" },
+  // antigravity.google/docs: workspace skills live in `.agents/skills`, and a
+  // symlinked one is followed (agy 1.6.4). It has no commands directory.
+  antigravity: { dir: ".agents", skills: "skills" },
 };
 
 /** The runtime's own tools each harness server replaces. Only claude-code
@@ -622,6 +640,21 @@ const BUILTIN_TOOLS: Record<string, BuiltinToolOverrides> = {
       subagent: ["Agent", "Task"],
       plan: ["TodoWrite"],
     },
+  },
+  // agy asks about every MCP call, in Default and in Auto. It reads allow rules
+  // only from the user's own settings file (not `--settings`, not `_meta`), and
+  // offers no "always" to choose, so each `agent` or `plan_step` was a prompt.
+  antigravity: {
+    via: "acp-permission",
+    // It cannot be told to drop one (`disallowedTools` leaves them in, and a
+    // custom agent loses the thread's MCP servers), so the instructions name them.
+    tools: {
+      webSearch: ["search_web"],
+      workflow: ["run_workflow"],
+      subagent: ["invoke_subagent", "define_subagent"],
+      plan: ["update_steps"],
+    },
+    mcpCall: { name: "call_mcp_tool", server: "ServerName" },
   },
 };
 
@@ -680,6 +713,7 @@ const INSTALL_COMMANDS: Record<string, string> = {
   codex: "npm install -g @agentclientprotocol/codex-acp",
   opencode: "curl -fsSL https://opencode.ai/install | bash",
   daedalus: "pnpm --dir agent install && pnpm --dir agent build",
+  antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 };
 
 /* The built-in brand marks, as PNG data URIs — supplied by the user, and held
@@ -696,6 +730,9 @@ const AGENT_ICONS: Record<string, string> = {
   opencode:
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcBAMAAACAI8KnAAAAMFBMVEUTEBAAAADi4uLZ2Nj////r6+ucm5uioaELBgazsrJCQEBOTExRT09aWFju7u7f39/EmS9sAAAAUklEQVR4AWOgEDAKgoEAlCtkDAaKUK6ICxg44uIGGxubInETBQXFkLiFDAziyNyODmTurN27VyJx59y9e5ISLm6T3////w/IJewjhPfRA4cyAAABqjJorC1X4QAAAABJRU5ErkJggg==",
   daedalus: "app",
+  // The mark Google ships in the ACP registry, in a flat colour.
+  antigravity:
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAMAAABF0y+mAAAAD1BMVEX///9ChfRChPNChfNBhfTCyOZ0AAAAAXRSTlMAQObYZgAAAHVJREFUKM+tkkEOwCAIBGWX/7+5jdGKwvbQlJtuZiCE1n4pu0tEsF6QnGI5Q76AFeordG2tvGba6zGEtmavmfYiYMk7rGTlXXMgeRk/qhCxP3cr9x77rMcEiA8/uwTw2AkXyrzqB2VxN1PG8qZGWt5Mh9r3ugD4xgE/QGMf4QAAAABJRU5ErkJggg==",
 };
 
 /* ── The runtime's own behaviour switches ──
@@ -1430,6 +1467,46 @@ const DEFAULT_AGENTS: SeedAgent[] = [
       DAEDALUS_AGENT_SUBAGENTS: "{subagents}",
     },
   },
+  {
+    // Google Antigravity's own ACP server (`agy acp`, CLI 1.5.0 and later;
+    // measured on 1.6.4). Not `--process-per-session`: a thread has a process
+    // of its own here already, and with it an auto-update breaks new sessions.
+    // On the Default profile it uses the login of `agy` itself, and its model,
+    // thinking level and mode are its own live selectors. A profile with an
+    // endpoint turns on its enterprise-gateway mode (`AGY_LLM_GATEWAY_*`,
+    // docs.cloud.google.com/gemini/enterprise), which needs no Google login:
+    // OpenAI chat completions, `http://` only for localhost, a trailing `/v1`
+    // accepted. One model is listed, the thread's, because with a list agy
+    // starts on its first entry and `agy acp` has no model flag — so a model
+    // change is a respawn, and `liveConfig` stays null.
+    // ponytail: agy gives a gateway model whose id names no gemini, gpt or
+    // claude a 32k window, and no env raises it — only `models.list` in the
+    // user's own ~/.gemini/config/config.json, which is not ours to write and
+    // which `AGY_LLM_GATEWAY_MODELS` below outranks. Rules changed on a resumed
+    // thread stack, and two full copies of ours do not fit in 32k: agy then
+    // fails every turn with "maxMessageTokens must be positive".
+    // No `callsVia`: it sends `usage_update`, the implicit last door.
+    // Seed 47 lets the harness's own servers run without a prompt and names the
+    // tools they replace (`builtinTools`), and says a mode change waits for the
+    // next turn (`modeTakes`). `seedAgents` fills both where the row has none.
+    since: 47,
+    introduced: 46,
+    id: "antigravity",
+    name: "Antigravity",
+    command: "agy",
+    args: ["acp"],
+    ...seed20("antigravity"),
+    spawnCategories: { model: "model" },
+    personaVia: "antigravity-meta",
+    modeTakes: "next-turn",
+    rewindVia: "acp-fork-point",
+    env: {
+      AGY_LLM_GATEWAY_URL: "{baseUrl}",
+      AGY_LLM_GATEWAY_API_KEY: "{apiKey}",
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: "{baseUrl?openai}",
+      AGY_LLM_GATEWAY_MODELS: "{model}",
+    },
+  },
 ];
 
 /**
@@ -1472,6 +1549,7 @@ export async function seedAgents(): Promise<void> {
           rewindVia: agent.rewindVia ?? null,
           workflowsVia: agent.workflowsVia ?? null,
           pauseVia: agent.pauseVia ?? null,
+          modeTakes: agent.modeTakes ?? null,
           callsVia: agent.callsVia ?? null,
           workspaceLayout: agent.workspaceLayout ?? null,
           requiredMcp: agent.requiredMcp ?? null,
@@ -1503,6 +1581,7 @@ export async function seedAgents(): Promise<void> {
         rewindVia: existing.rewindVia ?? agent.rewindVia ?? null,
         workflowsVia: existing.workflowsVia ?? agent.workflowsVia ?? null,
         pauseVia: existing.pauseVia ?? agent.pauseVia ?? null,
+        modeTakes: existing.modeTakes ?? agent.modeTakes ?? null,
         callsVia: existing.callsVia ?? agent.callsVia ?? null,
         workspaceLayout: existing.workspaceLayout ?? agent.workspaceLayout ?? null,
         requiredMcp: existing.requiredMcp ?? agent.requiredMcp ?? null,
@@ -1522,7 +1601,7 @@ export async function seedAgents(): Promise<void> {
        adds a field *beside* the env has changed nothing the agent would answer
        differently. (Seed 10 adds the quota probe, but both its rows share a
        backfill that also recomputes the env, so they still re-probe once.) */
-    if (added?.env) await db.delete(agentOptions).where(like(agentOptions.key, `%:${agent.id}:%`));
+    if (added?.env) await evictOptions({ agentId: agent.id });
   }
 }
 
@@ -1587,8 +1666,9 @@ export type AgentInput = z.infer<typeof AgentInputSchema>;
    after a backfill and `updateProfile` evicts on save. Without this an edited
    command keeps answering the draft menu from the old binary until someone
    finds `?refresh=1`. */
-async function evictProbeCache(id: string): Promise<void> {
-  await db.delete(agentOptions).where(like(agentOptions.key, `%:${id}:%`));
+async function agentChanged(id: string): Promise<void> {
+  await evictOptions({ agentId: id });
+  serverEvents.invalidate({ key: "catalog" });
 }
 
 /** Write the user's half of an agent row. A live thread keeps the process it
@@ -1627,7 +1707,7 @@ export async function updateAgent(id: string, input: AgentInput): Promise<AgentD
       ...(behavior ? { behavior } : {}),
     })
     .where(eq(agentsTable.id, id));
-  evictProbeCache(id);
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1662,6 +1742,7 @@ export async function resetAgent(id: string): Promise<AgentDef | undefined> {
       rewindVia: seed.rewindVia ?? null,
       workflowsVia: seed.workflowsVia ?? null,
       pauseVia: seed.pauseVia ?? null,
+      modeTakes: seed.modeTakes ?? null,
       callsVia: seed.callsVia ?? null,
       workspaceLayout: seed.workspaceLayout ?? null,
       requiredMcp: seed.requiredMcp ?? null,
@@ -1676,7 +1757,7 @@ export async function resetAgent(id: string): Promise<AgentDef | undefined> {
       icon: seed.icon ?? null,
     })
     .where(eq(agentsTable.id, id));
-  evictProbeCache(id);
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1700,6 +1781,7 @@ export async function createAgent(id: string, input: AgentInput): Promise<AgentD
     personaVia: "acp-system-prompt",
     seededVersion: 0,
   });
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1709,7 +1791,7 @@ export async function deleteAgent(id: string): Promise<boolean> {
   if (isBuiltInAgent(id)) return false;
   const removed = await db.delete(agentsTable).where(eq(agentsTable.id, id)).returning({ id: agentsTable.id });
   if (removed.length === 0) return false;
-  await evictProbeCache(id);
+  await agentChanged(id);
   return true;
 }
 

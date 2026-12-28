@@ -1,6 +1,15 @@
 # The `agents` MCP, v3: background work, live children, worker types, jobs and tasks (plan)
 
-Follows `docs/plans/agent-tool-v2.md`. Status: plan, nothing built. Every phase ships alone,
+**Built 2026-12-27:** Phase 0 (0.2, 0.7's effort and model check, 0.8, 0.12, 0.13 with a transition
+for adopted agents only), 1.4 (`notifyOn`: `gate` and `failure`), 1.5 (8 KB for a workflow, 16 KB for a
+one-step answer, whose median was already over 4 KB), 2.1 (always a steer or the next prompt, never the
+queue: the step retires the child when its turn ends), 2.3 as `lastActivity`, 2.5, 6.1's `dryRun`, 6.2
+as `agent({resumeFrom})`, and 7. **Stale:** 1.1, because a notice now joins a running turn
+(`deliver.ts`), and 4.5, because signals replaced `scheduler.ts`. **Open:** 0.7's picker half, 1.2, 1.3,
+2.2, 2.4, 3 (types, enforced tools, step options on `prompt`), 4, 5, `get_workflow`, 6.3, 8. Phase 7's
+ten-prompt eval was not run.
+
+Follows `docs/plans/agent-tool-v2.md`. Every phase ships alone,
 leaves the tree green, carries its `CHANGELOG.md` line, and rewrites the sentences it changes in
 `docs/mcp-and-workflows.md` and the rules file.
 

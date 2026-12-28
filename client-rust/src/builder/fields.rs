@@ -229,13 +229,13 @@ pub fn plain_field(f: &Value, key: &str, node: &Value, v: Option<&Value>, env: R
     } else if picks {
         let on = f["dependsOn"].as_str().and_then(|k| node["config"].get(k));
         let found = if source.is_empty() {
-            sources::Found { all: list(f, "options").iter().map(|o| chooser::Opt::new(text(o, "value"), text(o, "label"), text(o, "description"))).collect(), none: String::new() }
+            sources::Found { all: list(f, "options").iter().map(|o| chooser::Opt::new(text(o, "value"), text(o, "label"), text(o, "description"))).collect(), ..Default::default() }
         } else {
             sources::options(source, on, &ctx, cx)
         };
         let hint = Some(text(f, "placeholder")).filter(|p| !p.is_empty()).unwrap_or(if f["required"] == true { "Required" } else { "Optional" }).to_string();
         let put = put.clone();
-        chooser::field(format!("{key}-pick"), &as_text(v), found.all, Face { hint, none: found.none, ..Default::default() }, Rc::new(move |v, window, cx| put(v.map(Value::from), window, cx)), &ink, window, cx)
+        chooser::field(format!("{key}-pick"), &as_text(v), found.all, Face { hint, none: found.none, coming: found.coming, ..Default::default() }, Rc::new(move |v, window, cx| put(v.map(Value::from), window, cx)), &ink, window, cx)
     } else {
         match kind {
             "number" => figure(key, v, &says, put.clone(), &ink, window, cx),

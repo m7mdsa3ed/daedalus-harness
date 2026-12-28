@@ -17,6 +17,7 @@ import {
 } from "../library.js";
 import { discoverCommands, discoverMcpServers, discoverSkills } from "../discover.js";
 import {
+  askForRefreshToken,
   authStateOf,
   authStates,
   clientInfoOf,
@@ -60,17 +61,22 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     app.post(`/api/${base}`, async (c) => {
       const parsed = schema.safeParse(await c.req.json());
       if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-      return c.json(await reg.create(parsed.data as never), 201);
+      const created = await reg.create(parsed.data as never);
+      if (base === "skills" && "source" in parsed.data && parsed.data.source === "managed") await deps.sessions.refreshSkillWorkspaces();
+      return c.json(created, 201);
     });
     app.put(`/api/${base}/:id`, async (c) => {
       const parsed = schema.safeParse(await c.req.json());
       if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
       const updated = await reg.update(c.req.param("id"), parsed.data as never);
+      if (updated && base === "skills") await deps.sessions.refreshSkillWorkspaces();
       return updated ? c.json(updated) : c.json({ error: "not found" }, 404);
     });
-    app.delete(`/api/${base}/:id`, async (c) =>
-      (await reg.remove(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404),
-    );
+    app.delete(`/api/${base}/:id`, async (c) => {
+      const removed = await reg.remove(c.req.param("id"));
+      if (removed && base === "skills") await deps.sessions.refreshSkillWorkspaces();
+      return removed ? c.json({ ok: true }) : c.json({ error: "not found" }, 404);
+    });
   }
 
   /* ── A skill's body ──
@@ -347,27 +353,28 @@ function mcpOauthRoutes(app: Hono): void {
 
     const redirectUri = `${redirectBase(c.req.raw)}/oauth/mcp/callback`;
     let row = await mcpOauth.get(id);
+    const stored = await mcpServers.oauthClient(id);
 
     /* Discovery, when this row has never been connected — or when it was
        connected against a different authorization server, which is what a
        changed URL means. */
     if (!row) {
-      const probe = await probeMcpAuth(server.url, Object.fromEntries(server.headers.map((h) => [h.name, h.value])));
+      const probe = await probeMcpAuth(server.url, Object.fromEntries(server.headers.map((h) => [h.name, h.value])), { signIn: true });
       if (probe.kind === "none") {
         /* It answers unauthenticated after all: record that rather than
            starting a flow nothing is waiting for. */
-        mcpServers.update(id, { ...server, auth: "none" });
+        await mcpServers.update(id, { ...server, auth: "none" });
         return c.json({ error: "this server does not ask for OAuth" }, 400);
       }
       if (probe.kind === "unknown") {
         return c.json({ error: `couldn't work out how this server authenticates: ${probe.detail}` }, 502);
       }
-      mcpServers.update(id, { ...server, auth: "oauth" });
+      await mcpServers.update(id, { ...server, auth: "oauth" });
       /* Scopes: everything the resource advertises, which is what the
          reference clients do and the least surprising. A per-row scope field
          is a later refinement. */
       const scope = probe.scopesSupported.length ? probe.scopesSupported.join(" ") : null;
-      if (server.type === "http" && server.oauthClientId) {
+      if (stored) {
         /* A pre-registered client the person created at the authorization
            server's own console — the only door when the AS publishes no
            registration endpoint (Google Workspace MCP servers). Registration
@@ -378,8 +385,7 @@ function mcpOauthRoutes(app: Hono): void {
           resource: probe.resource,
           issuer: probe.issuer,
           metadata: probe.metadata,
-          clientId: server.oauthClientId,
-          clientSecret: server.oauthClientSecret?.trim() || null,
+          ...stored,
           redirectUri,
           scope,
           accessToken: null,
@@ -404,10 +410,17 @@ function mcpOauthRoutes(app: Hono): void {
           lastError: null,
         });
       }
-    } else if (row.redirectUri !== redirectUri && !(server.type === "http" && server.oauthClientId)) {
+    } else if (stored) {
       /* A stored client is registered at the AS's console with the redirect
-         URI the person typed there; a moved base cannot re-register it, so
-         only a dynamically registered client re-registers here. */
+         URI the person typed there, so a moved base cannot re-register it. It
+         is read again on every Connect, or a corrected secret would never be
+         used; tokens of another client go, since this one cannot renew them. */
+      row = (await mcpOauth.patch(id, {
+        ...stored,
+        redirectUri,
+        ...(row.clientId !== stored.clientId ? { accessToken: null, refreshToken: null, expiresAt: null } : {}),
+      }))!;
+    } else if (row.redirectUri !== redirectUri) {
       const client = await registerMcpClient(row.metadata, redirectUri, row.scope);
       row = (await mcpOauth.patch(id, {
         clientId: client.client_id,
@@ -429,6 +442,7 @@ function mcpOauthRoutes(app: Hono): void {
       resource: new URL(row.resource),
       ...(row.scope ? { scope: row.scope } : {}),
     });
+    askForRefreshToken(authorizationUrl, row.issuer);
     parkPendingFlow(state, {
       serverId: id,
       verifier: codeVerifier,

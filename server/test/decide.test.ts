@@ -9,7 +9,14 @@
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { decide, decisionUrl, readDecision, type DecisionWire } from "../src/decide.js";
+import { Hono } from "hono";
+import { sideModelRoutes } from "../src/routes/side-models.js";
+import sharp from "sharp";
+import { putAttachment } from "../src/attachments.js";
+import { factsKey } from "../src/classify/ahead.js";
+import { MAX_PICTURES } from "../src/classify/images.js";
+import { draftFacts, type DraftInput } from "../src/classify/index.js";
+import { decide, decisionUrl, readDecision, readsImages, type DecisionWire } from "../src/decide.js";
 import { HttpError } from "../src/http-error.js";
 import { appSettings, db, profiles as profilesTable } from "../src/db/index.js";
 import { createProfile, deleteProfile } from "../src/profiles.js";
@@ -201,6 +208,94 @@ await test("decide: gemini posts `input` to /v1beta/decisions with x-goog-api-ke
   }
 });
 
+await test("decide: pictures go in the wire's own words, and only to a model that reads them", async () => {
+  const image = { mimeType: "image/jpeg", data: "QUJD" };
+  const withEyes = (wire: DecisionWire) => {
+    const input = base(wire);
+    return { ...input, models: input.models.map((m) => (m.id === "jev" ? { ...m, modalities: ["text", "image"] } : m)) };
+  };
+  const expected = {
+    gemini: { input: [{ type: "text", text: "s" }, { type: "image", data: "QUJD", mime_type: "image/jpeg" }] },
+    "systemone-gateway": { state: ["s", { type: "image_url", image_url: { url: "data:image/jpeg;base64,QUJD" } }] },
+  };
+  reply = { status: 200, body: { answers: { persona: { type: "choice", choice: "a", probabilities: { a: 0.9, none: 0.1 } } } } };
+  for (const [wire, body] of Object.entries(expected) as [DecisionWire, Record<string, unknown>][]) {
+    const profile = await createProfile(withEyes(wire));
+    try {
+      seen.length = 0;
+      await decide(profile, { model: "jev", state: "s", questions, images: [image] });
+      assert.deepEqual(seen[0]?.body, { model: "jev", ...body, questions });
+      seen.length = 0;
+      await decide(profile, { model: "jev", state: "s", questions, images: [] });
+      assert.deepEqual(seen[0]?.body, { model: "jev", [wire === "gemini" ? "input" : "state"]: "s", questions }, "none attached is the plain body");
+    } finally {
+      await deleteProfile(profile.id);
+    }
+  }
+  // A wire with no place for one, and a row that does not say it reads them.
+  for (const input of [withEyes("systemone"), base("gemini")]) {
+    const profile = await createProfile(input);
+    try {
+      seen.length = 0;
+      await assert.rejects(decide(profile, { model: "jev", state: "s", questions, images: [image] }), (e) => e instanceof HttpError && e.status === 400);
+      assert.equal(seen.length, 0, "refused before anything is sent");
+    } finally {
+      await deleteProfile(profile.id);
+    }
+  }
+  assert.equal(readsImages({ wire: "gemini", modalities: ["text", "image"] }), true);
+  assert.equal(readsImages({ wire: "systemone", modalities: ["text", "image"] }), false);
+  assert.equal(readsImages(undefined), false);
+});
+
+await test("draftFacts: the attached pictures are read small, in order, and name the answer they are about", async () => {
+  const profile = await createProfile(base("gemini"));
+  const png = (width: number) => sharp({ create: { width, height: 10, channels: 3, background: "red" } }).png().toBuffer();
+  const attach = async (bytes: Buffer, mimeType: string) => (await putAttachment({ id: crypto.randomUUID(), name: "x", mimeType, bytes })).id;
+  const draft = (attachmentIds: string[]) =>
+    draftFacts({ profile, agentId: "daedalus", project: { id: "p", name: "p" }, personaId: null, text: "fix this", attachmentIds } as unknown as DraftInput);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const [notes, broken] = [await attach(Buffer.from("hello"), "text/plain"), await attach(Buffer.from("nope"), "image/png")];
+    const good = await Promise.all([20, 30, 40, 50].map(async (w) => await attach(await png(w), "image/png")));
+    const widths = async (ids: string[]) =>
+      await Promise.all((await (await draft(ids)).draft.pictures!()).map(async (p) => (await sharp(Buffer.from(p.data, "base64")).metadata()).width));
+    assert.deepEqual(await widths([notes, good[0]!, broken]), [20], "what is not a picture, or not a readable one, is left out");
+    assert.deepEqual(await widths([...good].reverse()), [50, 40, 30].slice(0, MAX_PICTURES), "the first few, as attached");
+    assert.equal((await draft([notes])).draft.image, false);
+    const key = async (ids: string[]) => factsKey((await draft(ids)).key);
+    assert.equal(await key([good[0]!]), await key([good[0]!, notes]), "a text file is not one of the facts");
+    assert.notEqual(await key([good[0]!]), await key([good[1]!]), "another picture is another question");
+  } finally {
+    console.warn = warn;
+    await deleteProfile(profile.id);
+  }
+});
+
+await test("decision images: off until turned on, and a choice says which model reads them", async () => {
+  const app = new Hono();
+  sideModelRoutes(app);
+  const path = "/api/decision/images";
+  const put = (body: unknown) => app.request(path, { method: "PUT", body: JSON.stringify(body) });
+  assert.deepEqual(await (await app.request(path)).json(), { enabled: false });
+  assert.deepEqual(await (await put({ enabled: true })).json(), { enabled: true });
+  for (const body of [{}, { enabled: "yes" }, null]) assert.equal((await put(body)).status, 400);
+  assert.deepEqual(await (await app.request(path)).json(), { enabled: true }, "a refusal stores nothing");
+  await put({ enabled: false });
+  const plain = base("gemini");
+  const profile = await createProfile({ ...plain, models: plain.models.map((m) => ({ ...m, modalities: ["text", "image"] })) });
+  const blind = await createProfile(base("gemini"));
+  try {
+    const candidates = await sideCandidates("decision");
+    assert.equal(candidates.find((c) => c.profileId === profile.id)?.images, true);
+    assert.equal("images" in candidates.find((c) => c.profileId === blind.id)!, false);
+  } finally {
+    await deleteProfile(profile.id);
+    await deleteProfile(blind.id);
+  }
+});
+
 await test("decide: refusals are configuration answers, a 429 is the provider's", async () => {
   const profile = await createProfile(base("systemone"));
   const noWire = await createProfile(base(undefined));
@@ -254,6 +349,20 @@ await test("side-models: each question's thresholds default, store, merge and re
   await assert.rejects(setDecisionThresholds("persona", { margin: Number.NaN }), (e) => e instanceof HttpError && e.status === 400);
   assert.equal((await readDecisionThresholds("persona")).margin, 0.3, "a refusal stores nothing");
   await setDecisionThresholds("persona", DECISION_DEFAULTS.persona);
+});
+
+await test("long commands: the switch and the wait default, store apart, and refuse what is out of range", async () => {
+  const app = new Hono();
+  sideModelRoutes(app);
+  const path = "/api/decision/long-commands";
+  const read = async () => await (await app.request(path)).json();
+  const put = (body: unknown) => app.request(path, { method: "PUT", body: JSON.stringify(body) });
+  assert.deepEqual(await read(), { enabled: true, afterMs: 60_000 });
+  assert.deepEqual(await (await put({ afterMs: 30_000 })).json(), { enabled: true, afterMs: 30_000 });
+  assert.deepEqual(await (await put({ enabled: false })).json(), { enabled: false, afterMs: 30_000 });
+  for (const afterMs of [9_999, 600_001, 30_000.5, "60000"]) assert.equal((await put({ afterMs })).status, 400);
+  assert.deepEqual(await read(), { enabled: false, afterMs: 30_000 }, "a refusal stores nothing");
+  await put({ enabled: true, afterMs: 60_000 });
 });
 
 server.close();

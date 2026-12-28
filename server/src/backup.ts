@@ -138,7 +138,7 @@ const AgentRow = z.object({
   /* Carried for the third time and the same reason: a restored row keeps its
      `seededVersion`, so nothing would ever backfill the door a persona reaches
      this agent through, and every thread's persona would silently do nothing. */
-  personaVia: z.enum(["acp-meta", "air-meta", "env", "acp-system-prompt"]).nullish(),
+  personaVia: z.enum(["acp-meta", "air-meta", "env", "acp-system-prompt", "antigravity-meta"]).nullish(),
   sharedProcess: z.enum(["acp-meta"]).nullish(),
   /* Carried for the same reason as the three above: a restored row keeps its
      `seededVersion`, so nothing would backfill the built-in server its runtime
@@ -217,6 +217,7 @@ const McpServerRow = z.object({
   type: z.enum(["http", "stdio", "builtin"]),
   name: str,
   logoUrl: optStr,
+  group: optStr,
   /* `workflow` is accepted and then dropped on import: the row was retired when
      its three tools moved under the `agents` server, so a bundle written before
      that carries a library entry this install can no longer have. Reading it is
@@ -339,6 +340,8 @@ const ProjectDefaultsRow = z.object({
   classifyModel: z.boolean().default(true),
   /** Absent in a bundle from before it: ask each time, as every thread did. */
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).default({}),
+  /** Absent in a bundle from before it was stored: none. */
+  helperModels: z.array(z.object({ role: z.string(), model: z.string() })).default([]),
 });
 
 /** A space — a named scope above projects (spaces.ts). Carried so a bundle's
@@ -928,7 +931,7 @@ const TaskRow = z.preprocess(
     completedAt: int.nullish(),
     archived: z.boolean().nullable().default(false),
     checklist: z
-      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false), status: z.enum(["pending", "in_progress", "completed"]).optional() }))
+      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false), status: z.enum(["pending", "in_progress", "completed"]).optional(), parentId: str.optional() }))
       .default([]),
     custom: z.record(z.string(), z.unknown()).default({}),
     note: optStr,
@@ -953,7 +956,7 @@ const UsageRow = z.object({
   completedAt: int.nullish(),
 });
 
-const PushTokenRow = z.object({ token: str.min(1), createdAt: int });
+const PushTokenRow = z.object({ token: str.min(1), createdAt: int, live: z.boolean().default(false) });
 
 const NotificationRow = z.object({
   id: str.min(1),

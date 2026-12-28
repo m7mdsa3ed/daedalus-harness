@@ -15,7 +15,8 @@ use super::{
     values::{Ctx, Put, as_text, expression, figure, flag, flip, json as json_box, leaf, link, square, warnings, whole, words},
 };
 use crate::{
-    i,
+    chips::press,
+    coming, i,
     pages::fetch,
     theme::{MONO, mix, px},
     ui::{self, Button, Dim, Glyph, Look, Switch, button, col, icon, row},
@@ -279,7 +280,7 @@ pub fn chip(id: impl Into<ElementId>, words: String, ink: &Ink, take: Option<imp
         .line_height(px(16.))
         .text_color(ink.soft)
         .child(words)
-        .when_some(take, |d, take| d.cursor_pointer().hover(move |s| s.border_color(c.tint).text_color(c.foreground)).tooltip(ui::tip_of("Insert this example")).on_click(move |_, window, cx| take(window, cx)))
+        .when_some(take, |d, take| press::stop(d, &c).role(Role::Button).cursor_pointer().hover(move |s| s.border_color(c.tint).text_color(c.foreground)).tooltip(ui::tip_of("Insert this example")).on_click(move |_, window, cx| take(window, cx)))
 }
 
 pub fn bulb(words: impl Into<SharedString>, ink: &Ink) -> Div {
@@ -352,6 +353,8 @@ pub fn cards(key: &str, name: &str, all: Vec<Card>, now: &str, take: Rc<dyn Fn(S
         .role(Role::RadioGroup)
         .aria_label(SharedString::from(name.to_string()))
         .track_focus(&focus)
+        // The one that is chosen says it otherwise.
+        .when(at.is_none(), |d| d.rounded(px(9.)).focus_visible(move |s| s.shadow(ui::ring_in(&c))))
         .w_full()
         .min_w_0()
         .grid()
@@ -487,7 +490,7 @@ pub fn value(mut e: Edit, window: &mut Window, cx: &mut App) -> AnyElement {
         return simple(
             Box::new(|window, cx| {
                 let found = sources::options(source, on, &ctx, cx);
-                chooser::field(format!("{key}-pick"), &as_text(v), found.all, Face { small: true, none: found.none, ..Default::default() }, Rc::new(move |v, window, cx| inner(v.map(Value::from), window, cx)), &ctx.ink, window, cx)
+                chooser::field(format!("{key}-pick"), &as_text(v), found.all, Face { small: true, none: found.none, coming: found.coming, ..Default::default() }, Rc::new(move |v, window, cx| inner(v.map(Value::from), window, cx)), &ctx.ink, window, cx)
             }),
             window,
             cx,
@@ -759,8 +762,10 @@ pub struct Line {
 pub fn field_line(key: &str, l: Line, ink: &Ink, click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let c = ink.c;
     let on = l.on;
-    row()
-        .id(SharedString::from(key.to_string()))
+    let spoken = [l.name.as_str(), l.says.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
+    press::stop(row().id(SharedString::from(key.to_string())), &c)
+        .role(Role::Button)
+        .aria_label(spoken)
         .relative()
         .w_full()
         .min_w_0()
@@ -850,8 +855,8 @@ fn extra_keys(e: &Edit, obj: &Obj, keys: &[&String], schema: &Value, free: bool,
         if nested && *shut.read(cx) {
             let size = v.as_array().map_or_else(|| some_of(v.as_object().map_or(0, Obj::len), "field"), |a| some_of(a.len(), "item"));
             out.push(
-                row()
-                    .id(SharedString::from(format!("{key}-unfold")))
+                press::stop(row().id(SharedString::from(format!("{key}-unfold"))), &c)
+                    .role(Role::Button)
                     .min_w_0()
                     .h(px(32.))
                     .gap(px(6.))
@@ -1132,7 +1137,7 @@ pub fn tool_words(t: &sources::Tool, ink: &Ink) -> (Vec<Div>, Option<Value>) {
         out.push(div().line_clamp(3).text_size(px(11.5)).line_height(px(16.)).text_color(ink.soft).child(about.to_string()));
     }
     if t.loading {
-        out.push(hint("Loading the tool's schema\u{2026}", ink).text_size(px(11.)));
+        out.push(coming::lines("schema-coming", 2, 260., &ink.c));
     } else if let Some(problem) = t.problem.as_ref().filter(|_| schema.is_none()) {
         out.push(hint(format!("{problem} Add the arguments by hand."), ink).text_size(px(11.)));
     }

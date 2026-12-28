@@ -1,10 +1,11 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.js";
+import type { BuiltinToolOverrides } from "./db/schema.js";
 import { OPENUI_FRAME_HEAD, OPENUI_FRAME_TAIL, OPENUI_GROUP_ORDER, OPENUI_GROUPS } from "./openui-prompt.js";
 import { personaMayUseEnv, usesPersonaFile, type AgentDef } from "./registry.js";
 import { globalRules, projectRules, type Rule } from "./rules.js";
-import type { Plan } from "./plan-board.js";
+import type { Plan, PlanStep } from "./plan-board.js";
 import type { TaskBrief } from "./task-threads.js";
 
 /**
@@ -347,6 +348,39 @@ export interface ThreadBehaviour {
       says the plan tools exist, so the plan trailer is only ever written for a
       thread that can call them. */
   plan?: Plan | null;
+  /** The runtime's own tools that a linked harness server stands in for, on a
+      runtime that cannot be told to switch them off (`replacedTools`). */
+  replaced?: readonly ReplacedTools[] | null;
+}
+
+/** Tools of a runtime's own, and what to call in their place. */
+export interface ReplacedTools {
+  tools: readonly string[];
+  by: string;
+}
+
+/** What a thread's linked servers replace on a runtime whose built-ins stay on
+    (`BuiltinToolOverrides.via` `"acp-permission"`). Nothing for one that closes
+    them itself, and nothing for a server the thread does not have. */
+export function replacedTools(
+  builtin: BuiltinToolOverrides | null | undefined,
+  linked: { websearchViaMcp: boolean; workflowViaMcp: boolean; planViaMcp: boolean },
+): ReplacedTools[] {
+  if (builtin?.via !== "acp-permission") return [];
+  const { webSearch = [], workflow = [], subagent = [], plan = [] } = builtin.tools;
+  return [
+    { on: linked.planViaMcp, tools: plan, by: "plan_set, then plan_step, on the `plan` MCP server" },
+    { on: linked.workflowViaMcp, tools: [...subagent, ...workflow], by: "agent on the `agents` MCP server" },
+    { on: linked.websearchViaMcp, tools: webSearch, by: "web_search on the `web-search` MCP server" },
+  ].flatMap(({ on, tools, by }) => (on && tools.length > 0 ? [{ tools, by }] : []));
+}
+
+/** Names each one: "instead of a todo list of your own" left a model calling the
+    list it had, and the tool's name stopped it (measured on agy 1.6.4). */
+export function replacedToolsInstructions(replaced: readonly ReplacedTools[]): string {
+  return `## Tools that are replaced
+Some of your own tools have a replacement here that the user can see and follow. Do not call yours:
+${replaced.map(({ tools, by }) => `- ${tools.map((t) => `\`${t}\``).join(", ")}: call ${by}.`).join("\n")}`;
 }
 
 /**
@@ -374,15 +408,17 @@ const PLAN_MARK = { pending: " ", in_progress: "~", completed: "x" } as const;
  * (`task`) — a thread started on a task is told to finish it, as before.
  */
 export function planInstructions(plan: Plan, task: TaskBrief | null): string {
+  const line = (t: PlanStep) => `- [${PLAN_MARK[t.status]}] ${t.text} (id ${t.id})`;
   const state = plan.task
     ? `Your plan is on task ${plan.task.key}, "${plan.task.title}" (now in "${plan.task.status}"), ${plan.progress.done} of ${plan.progress.total} todos done${
-        plan.todos.length ? ":\n" + plan.todos.map((t) => `- [${PLAN_MARK[t.status]}] ${t.text} (id ${t.id})`).join("\n") : "."
+        plan.todos.length ? ":\n" + plan.todos.flatMap((t) => [line(t), ...(t.steps ?? []).map((s) => `  ${line(s)}`)]).join("\n") : "."
       }`
     : "You have no plan yet; the first plan_set makes the task card it lives on.";
   const text = `## Your plan
 Your plan and todos are kept on the harness's task board, through the plan MCP server (plan_get, plan_set, plan_step, plan_note) — use them instead of a todo list of your own, and instead of a plan file. ${state}
 - plan_set writes the whole list: do it when the work has several steps, with one item in_progress, and put the reasoning in \`markdown\` (### for subheadings). Rewrite it when it turns out wrong.
-- plan_step moves one item the moment it is done, by id or by its 1-based position. Never stop with an item left in_progress.
+- A todo too big to tick at once takes \`steps\` (one level) in plan_set; a todo sent without them loses them.
+- plan_step moves one item the moment it is done, by id or by its 1-based position (\`sub\` for a step inside it). Never stop with an item left in_progress.
 - plan_note says something on the card: a finding that changes the plan or a blocker, and once, when you finish, a summary of what you did. Close the plan before you finish: every item completed, or blocked with a one-sentence reason in a plan_note.
 - Another thread may be on the same card. Pass plan_set the \`rev\` you last read as expectedRev; a refused write comes back as {applied: false, plan} with nothing written — read it and write again.`;
   return task ? `${text}\n\n${taskInstructions(task)}` : text;
@@ -462,6 +498,7 @@ export function withInstructionTrailers(
   behaviour: ThreadBehaviour,
 ): PersonaSpawn | undefined {
   const trailers: { id: string; text: string }[] = [];
+  if (behaviour.replaced?.length) trailers.push({ id: "replaced", text: replacedToolsInstructions(behaviour.replaced) });
   if (behaviour.plan) trailers.push({ id: "plan", text: planInstructions(behaviour.plan, behaviour.task ?? null) });
   else if (behaviour.task) trailers.push({ id: "task", text: taskInstructions(behaviour.task) });
   if (normalizeUiGroups(behaviour.uiGroups).length > 0) trailers.push({ id: "openui", text: openuiInstructions(behaviour.uiGroups) });

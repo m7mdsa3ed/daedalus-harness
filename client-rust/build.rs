@@ -2,13 +2,13 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../client/build/icon.ico");
+    println!("cargo:rerun-if-changed=../deprecated/client/build/icon.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    std::fs::copy("../client/build/icon.ico", out.join("icon.ico")).unwrap();
+    std::fs::copy("../deprecated/client/build/icon.ico", out.join("icon.ico")).unwrap();
     let numbers = version.split('.').chain(["0"]).collect::<Vec<_>>().join(",");
     let rc = format!(
         r#"1 ICON "icon.ico"

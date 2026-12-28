@@ -4,6 +4,7 @@ mod backdrop;
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod hole;
 
 use std::sync::{
     Arc,

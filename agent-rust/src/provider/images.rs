@@ -10,8 +10,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// The longest side a provider takes. Anthropic refuses the whole request past it.
-const MAX_SIDE: u32 = 8000;
+/// The longest side a provider takes. Anthropic refuses the whole request past
+/// 8000, or past 3000 once it holds more than 20 images. The lower one is kept
+/// from the first image on: its models see no more than 2576, and a limit that
+/// changed at the 21st would send the older images anew and lose the cache.
+const MAX_SIDE: u32 = 3000;
 
 type Fitted = Option<Arc<(String, &'static str)>>;
 
@@ -104,7 +107,7 @@ mod tests {
     #[tokio::test]
     async fn only_an_image_past_the_limit_is_changed() {
         let part = |data: &str, kind: &str| json!({ "type": "file", "mediaType": kind, "data": data });
-        let fits = part(&picture(20, 8000, ImageFormat::Png), "image/png");
+        let fits = part(&picture(20, 3000, ImageFormat::Png), "image/png");
         let broken = part("AAAA", "image/png");
         let mut messages = vec![
             json!({ "role": "user", "content": "words" }),
@@ -117,7 +120,7 @@ mod tests {
         fit(&mut messages).await;
         let content = &messages[1]["content"];
         assert_eq!((&content[1], &content[2]), (&fits, &broken));
-        assert_eq!((size(&content[3]), content[3].text("mediaType")), ((536, 8000), Some("image/jpeg")));
-        assert_eq!((size(&content[4]), content[4].text("mediaType")), ((8000, 5), Some("image/png")));
+        assert_eq!((size(&content[3]), content[3].text("mediaType")), ((201, 3000), Some("image/jpeg")));
+        assert_eq!((size(&content[4]), content[4].text("mediaType")), ((3000, 2), Some("image/png")));
     }
 }

@@ -1172,6 +1172,56 @@ const NINEROUTER_PROVIDER_LABELS: Record<string, string> = {
   "google-vertex": "Google Vertex",
 };
 
+/** What a model id may start with to be sent to a provider, besides the
+    provider's own slug. Copied from the gateway's registry (`alias` and
+    `aliases` in `open-sse/providers/registry`), which no route of it lists; a
+    provider that is not here still answers to its slug. */
+const NINEROUTER_ALIASES: Record<string, string[]> = {
+  antigravity: ["ag"],
+  chatgpt: ["cgt", "chatgpt-plan", "siwc"],
+  claude: ["cc"],
+  "codebuddy-cn": ["cbcn"],
+  "codebuddy-intl": ["cbai"],
+  codex: ["cx"],
+  commandcode: ["cmc"],
+  cursor: ["cu"],
+  github: ["gh"],
+  "google-ai-plan": ["gaip"],
+  "grok-cli": ["gcli", "grok-build", "gb"],
+  kimi: ["kimi-coding", "kmc"],
+  kiro: ["kr"],
+  "minimax-code": ["mm"],
+  "minimax-code-global": ["mmg"],
+  "opencode-go": ["ocg"],
+  "opencode-zen": ["ocz"],
+  qoder: ["qd"],
+  "qoder-cn": ["qdcn"],
+  "vercel-ai-gateway": ["vercel"],
+};
+
+/** The models.dev mark of whoever runs the provider. Only the ones that site
+    has: it answers any other name with a picture that means nothing. */
+const NINEROUTER_LOGOS: Record<string, string> = {
+  antigravity: "google",
+  chatgpt: "openai",
+  claude: "anthropic",
+  codex: "openai",
+  commandcode: "commandcode",
+  deepseek: "deepseek",
+  github: "github-copilot",
+  glm: "zai",
+  "glm-cn": "zhipuai",
+  "google-ai-plan": "google",
+  "grok-cli": "xai",
+  kimi: "moonshotai",
+  minimax: "minimax",
+  "opencode-go": "opencode-go",
+  "opencode-zen": "opencode",
+  openrouter: "openrouter",
+  "vercel-ai-gateway": "vercel",
+  xai: "xai",
+};
+
 /** The provider as words: the name above where one is known, else the slug with
     its hyphens and underscores read as spaces and its first letter raised. The
     rest of the word is left alone — `antigravity` is one word, and
@@ -1467,12 +1517,16 @@ export function foldNineRouterQuota(
        different bars are otherwise two identical sections. */
     const who = `${nineRouterWho(connection)}${suffix}`;
     const provider = typeof connection.provider === "string" ? connection.provider : null;
+    const slug = provider?.trim().toLowerCase() ?? "";
+    const logo = NINEROUTER_LOGOS[slug];
     accounts.push({
       id,
       group,
       name: who,
       provider,
       providerLabel: provider ? nineRouterProviderLabel(provider) : null,
+      logoUrl: logo ? `https://models.dev/logos/${logo}.svg` : null,
+      serves: slug ? [slug, ...(NINEROUTER_ALIASES[slug] ?? [])] : [],
       /* The plan only when the name does not already say it — the same rule the
          group string follows, so a heading and its subtitle cannot repeat. */
       plan: plan && !who.toLowerCase().includes(plan.toLowerCase()) ? plan : null,

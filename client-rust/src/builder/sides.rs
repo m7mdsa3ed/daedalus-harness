@@ -160,6 +160,10 @@ impl Sides {
         }
         self.front(front);
     }
+    /// Give a group more of the room it shares with what is beside it, or less.
+    pub fn grow(&mut self, group: u64, by: f32) {
+        grown(&mut self.root, group, by);
+    }
     pub fn resize(&mut self, path: &[bool], to: f32) {
         let mut node = &mut self.root;
         for step in path {
@@ -183,6 +187,16 @@ fn split(node: &mut Node, target: u64, new: u64, edge: Edge) -> bool {
         Node::Group(_) => false,
         Node::Split { a, b, .. } => split(a, target, new, edge) || split(b, target, new, edge),
     }
+}
+
+fn grown(node: &mut Node, target: u64, by: f32) -> bool {
+    let is = |n: &Node| matches!(n, Node::Group(id) if *id == target);
+    let Node::Split { ratio, a, b, .. } = node else { return false };
+    if is(a) || is(b) {
+        *ratio = (*ratio + if is(a) { by } else { -by }).clamp(0.12, 0.88);
+        return true;
+    }
+    grown(a, target, by) || grown(b, target, by)
 }
 
 /// Take a group out; what was beside it fills the room.
@@ -238,6 +252,23 @@ mod tests {
         s.beside(Some(Panel::State), 0, Edge::Left);
         s.beside(Some(Panel::Runs), group, Edge::Left);
         assert_eq!(shape(&s.root, &s), "((State | Canvas) | Runs)", "one that is alone stays where it is");
+    }
+
+    #[test]
+    fn a_panel_grows_out_of_what_is_beside_it() {
+        let mut s = Sides::new();
+        s.open(Panel::Runs, 0.3, false);
+        let group = s.focused;
+        let ratio = |s: &Sides| if let Node::Split { ratio, .. } = &s.root { *ratio } else { 1. };
+        s.grow(group, 0.1);
+        assert!((ratio(&s) - 0.6).abs() < 0.001, "the canvas is the first of the two and gives it");
+        s.grow(0, 0.5);
+        assert_eq!(ratio(&s), 0.88);
+        s.beside(Some(Panel::Runs), group, Edge::Top);
+        s.open(Panel::State, 0.3, false);
+        s.beside(Some(Panel::State), group, Edge::Bottom);
+        s.grow(group, 0.1);
+        assert_eq!(ratio(&s), 0.88, "only the one it shares its room with");
     }
 
     #[test]

@@ -135,7 +135,10 @@ route on the result (`completed`, `failed`, `cancelled`). No default timeout.
   continues it after (revived under the signal's policy) — one per pair, so two steps on two
   agents keep two conversations; `new` makes one per step; `session` names an existing
   thread, keeps its pair, and never writes into one mid-turn or in a dry run. Threads are made
-  titled `<signal> · <subject>`, no parent. `signal_threads` links them to the run.
+  titled `<signal> · <subject>`, no parent. `signal_threads` links them to the run. They are
+  born **open**, like any other; a thread a person closes stays closed, as the signal's later
+  turns pass `keepClosed` (`docs/thread-tags.md`). A turn in an existing thread (`session`)
+  reopens it if it was closed.
 - **Prompt and data**: `prompt` is the author's; `context` is rendered inside the
   fire-payload wrapper (`signals/fire-payload.ts`) as untrusted data. Publish warns when the prompt reads `event.`/`input.`.
 - **Schema**: an output schema is told to the agent and checked with one repair turn
@@ -193,7 +196,14 @@ a second table. Every insert, read and clear sends the `notifications` invalidat
 the bell, `/inbox` (Signals filter) and the Signals page's Inbox tab (`?source=signal`) move
 without a poll. `PgStore.onNotified` is the push door (`index.ts`): **warn and error from a
 live run are pushed; info and every dry run are not**, and the push carries `path` (the run)
-because there is no thread to open. Retention stays the engine's
+because there is no thread to open. A Notify step with `push` is pushed at info too, and one with
+`fullScreen` always is, with `urgent: "1"` in its data: the Android app then fills a locked phone's
+screen with it (`Notice.java`, `docs/pwa-and-notifications.md`); every other device shows it as usual.
+Deleting a signal deletes its notices, so a signal that ends itself after telling somebody is set to
+`draining`, not deleted and not `paused`, which would hold its run before the step. **Opening a notice shows the message, not the run**: the
+React client routes a signal notice to `/notifications/:id` (`notice-page.tsx`), its title and its
+body drawn, with View run beside it; `sw.ts` maps a push to the same page from its
+`notificationId`, `client-rust` does the same (`signals/notice.rs`, `Notice.java`), and `path` stays the run for a client without that page. Retention stays the engine's
 (`SIGNAL_RETENTION_NOTIFICATIONS_DAYS`) and a deleted signal takes its notices with it. The
 simulator still collects notices in memory and writes nothing.
 
@@ -495,7 +505,7 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
   `jobs/pending`, `asks`, `asks/:id/answer`, `events`, `events/log`,
   `operations/:id/complete`, `resources`, `node-types`, `catalog`, (notifications: the shared `/api/notifications?source=signal`)
   `edits/apply`, `templates`, `templates/:slug/install`, `health`.
-- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|simulations|simulation_create|simulation_run|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
+- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|delete|start|simulate|simulations|simulation_create|simulation_run|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
 - **compat**: `signals`, `signalEvents`, `signalBuilder`, `signalStepScripts`, `signalSections`, `signalScenarioChecks`, `signalSimulationWalk`, `signalScenarioFromRun`, `signalSimulationRuns` (a simulation run kept on `save`, listed and reopened from the Runs panel as a flagged simulation; newest 30 per signal). `/events` sends one `signals`
   invalidate hint; every client key hangs off `signalsKey`.
 - **Client**: sidebar row and New tab destination "Signals"; `/signals?tab=` (Signals, Runs,

@@ -3,6 +3,7 @@
 
 use super::{bits::hint, ink::Ink};
 use crate::{
+    chips::press,
     float::{Item, Menu},
     i,
     theme::{MONO, px},
@@ -283,7 +284,7 @@ pub fn labelled(name: impl Into<SharedString>, control: impl IntoElement) -> Div
 /// Quiet words that do something.
 pub fn quiet(id: impl Into<ElementId>, words: impl Into<SharedString>, ink: &Ink, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let c = ink.c;
-    div().id(id).role(Role::Button).flex_shrink_0().text_size(px(12.)).line_height(px(18.)).text_color(c.muted_fg).cursor_pointer().hover(move |s| s.text_color(c.foreground)).child(words.into()).on_click(move |e, window, cx| {
+    press::stop(div().id(id), &c).role(Role::Button).rounded(px(4.)).flex_shrink_0().text_size(px(12.)).line_height(px(18.)).text_color(c.muted_fg).cursor_pointer().hover(move |s| s.text_color(c.foreground)).child(words.into()).on_click(move |e, window, cx| {
         cx.stop_propagation();
         click(e, window, cx)
     })
@@ -309,10 +310,11 @@ pub fn folded(key: impl Into<SharedString>, start: bool, head: impl FnOnce(bool)
     let state = super::values::kept(format!("{key}-open"), window, cx, |_, _| start);
     let open = *state.read(cx);
     let turn = state.clone();
+    let c = crate::theme::colors(cx);
     col()
         .w_full()
         .min_w_0()
-        .child(div().id(key.clone()).w_full().cursor_pointer().child(head(open)).on_click(move |_, _, cx| {
+        .child(press::stop(div().id(key.clone()), &c).role(Role::Button).aria_expanded(open).rounded(px(6.)).w_full().cursor_pointer().child(head(open)).on_click(move |_, _, cx| {
             cx.stop_propagation();
             turn.update(cx, |open, cx| {
                 *open = !*open;

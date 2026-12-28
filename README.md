@@ -25,9 +25,6 @@ installed (port 4001), else prints `pnpm --dir server serve`. The schema is crea
 server itself on its first boot. Flags: `--local` binds to 127.0.0.1 only, `--port <n>`,
 `--no-start`.
 
-Or with Docker, nothing else installed: `docker compose up -d --build`, then
-`docker compose run --rm server token` for the token — see `docs/docker.md`.
-
 Open the link it prints — it carries the server URL and the access token, which the client
 verifies and then strips from the address bar. From there the app's first-run wizard walks
 through the rest: install and log in an agent (Claude Code, Codex, … — logins run on the server,
@@ -45,7 +42,12 @@ cd client && pnpm electron:dist:win            # package for Windows (nsis + zip
 
 The client stores server URL + token in localStorage (connect screen) — no build-time env.
 
-The Rust client (`client-rust/`) is hosted, packaged and updated as `docs/client-rust-release.md` says.
+**The frontend is now the Rust client in `client-rust/`, and the React client in `client/` is deprecated.** `setup.sh`
+still ships the React one, which gets no new features. `client-rust/README.md` says how to run the Rust client, and
+`docs/client-rust-release.md` how to host, package and update it.
+
+**The Daedalus agent is now the Rust one in `agent-rust/`, and the Node one in `agent/` is deprecated.** `setup.sh`
+still ships the Node one. `agent-rust/README.md` says how to build the Rust agent and point an agent row at it.
 
 ## In-thread controls & metrics
 

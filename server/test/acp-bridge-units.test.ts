@@ -84,6 +84,9 @@ let rewriteInbound: typeof import("../src/acp-bridge.js").rewriteInbound;
 let isSessionNotFound: typeof import("../src/acp-bridge.js").isSessionNotFound;
 let personaRequestFields: typeof import("../src/acp-bridge.js").personaRequestFields;
 let personaGoesInEnv: typeof import("../src/acp-bridge.js").personaGoesInEnv;
+let describePersonaDoor: typeof import("../src/acp-bridge.js").describePersonaDoor;
+let asksForOwnServer: typeof import("../src/acp-bridge.js").asksForOwnServer;
+let ANTIGRAVITY_PERSONA_LEAD: typeof import("../src/acp-bridge.js").ANTIGRAVITY_PERSONA_LEAD;
 try {
   // Imported through a variable so the type checker does not look for a file
   // that only exists while this test runs.
@@ -93,7 +96,7 @@ try {
     isFallbackModelMetadataWarning: typeof isFallbackModelMetadataWarning;
     selectorValue: typeof selectorValue;
   });
-  ({ toWireError, SDK_SESSION_UPDATE_TAGS, SESSION_UPDATE_EXT_METHOD, rewriteInbound, isSessionNotFound, personaRequestFields, personaGoesInEnv } =
+  ({ toWireError, SDK_SESSION_UPDATE_TAGS, SESSION_UPDATE_EXT_METHOD, rewriteInbound, isSessionNotFound, personaRequestFields, personaGoesInEnv, describePersonaDoor, asksForOwnServer, ANTIGRAVITY_PERSONA_LEAD } =
     await import("../src/acp-bridge.js"));
 } finally {
   unlinkSync(scratch);
@@ -138,6 +141,9 @@ test("a plain Error becomes -32603 with its message", () => {
 
 test("a non-Error throw is stringified, never [object Object] by accident", () => {
   assert.deepEqual(toWireError("plain string"), { code: -32603, message: "plain string" });
+  // The error frame an adopted turn is answered with: an object, never an Error.
+  assert.deepEqual(toWireError({ code: -32000, message: "upstream connection lost", data: { status: 502 } }), { code: -32000, message: "upstream connection lost", data: { status: 502 } });
+  assert.deepEqual(toWireError({ type: "overloaded" }), { code: -32603, message: '{"type":"overloaded"}' });
   assert.deepEqual(toWireError(42), { code: -32603, message: "42" });
   assert.deepEqual(toWireError(undefined), { code: -32603, message: "undefined" });
 });
@@ -714,8 +720,48 @@ test("the row decides the door: air-meta and acp-meta never emit systemPrompt, a
   assert.deepEqual(meta.meta, { systemPrompt: { append: persona.prompt } });
 });
 
+// The answer agy 1.6.4 gave at `initialize`.
+const agyCaps: acp.AgentCapabilities = { sessionCapabilities: {}, _meta: { antigravity: { tier: true, systemPrompt: { append: true }, turnUsage: true } } };
+
+test("antigravity-meta appends through agy's own key, led by the line that retires earlier rules", () => {
+  const fields = personaRequestFields(persona, "antigravity-meta", false, agyCaps);
+  assert.deepEqual(fields, { meta: { antigravity: { systemPrompt: { append: `${ANTIGRAVITY_PERSONA_LEAD}\n\n${persona.prompt}` } } } });
+  assert.match(describePersonaDoor(fields, false), /antigravity/);
+  // agy drops a copy of a text it already has, so a revive must send the same one.
+  assert.deepEqual(personaRequestFields(persona, "antigravity-meta", false, agyCaps), fields);
+});
+
+test("antigravity-meta is the row's door whatever else is advertised, and warns when agy did not offer it", () => {
+  const fields = personaRequestFields(persona, "antigravity-meta", false, advertised);
+  assert.equal(fields.systemPrompt, undefined);
+  assert.deepEqual(Object.keys(fields.meta), ["antigravity"]);
+  assert.match(fields.warn ?? "", /antigravity\.systemPrompt\.append/);
+});
+
 test("no persona is no field anywhere", () => {
+  assert.deepEqual(personaRequestFields(undefined, "antigravity-meta", false, agyCaps), { meta: {} });
   assert.deepEqual(personaRequestFields(undefined, "acp-system-prompt", false, advertised), { meta: {} });
+});
+
+// ---- asksForOwnServer: only the harness's own servers skip the question ----
+
+// The request agy 1.6.4 sent, trimmed.
+const mcpAsk = (ServerName: unknown, name = "call_mcp_tool") =>
+  ({ toolCall: { toolCallId: "c", name, kind: "execute", title: "MCP Tool agent", rawInput: { ServerName, ToolName: "agent", Arguments: {} } } }) as never;
+const agyTools = { via: "acp-permission" as const, tools: {}, mcpCall: { name: "call_mcp_tool", server: "ServerName" } };
+const linked = new Set(["agents", "plan"]);
+
+test("a linked harness server is allowed; a user's server, an unlinked one and the harness server ask", () => {
+  assert.equal(asksForOwnServer(mcpAsk("agents"), agyTools, linked), true);
+  for (const server of ["github", "inbox", "harness", "knowledge", "Agents", "", undefined, ["agents"]])
+    assert.equal(asksForOwnServer(mcpAsk(server), agyTools, linked), false, String(server));
+});
+
+test("another tool that names a server in its input asks, and so does every runtime with no such rule", () => {
+  assert.equal(asksForOwnServer(mcpAsk("agents", "run_command"), agyTools, linked), false);
+  for (const builtin of [null, undefined, { via: "acp-meta" as const, tools: {} }, { via: "acp-permission" as const, tools: {} }])
+    assert.equal(asksForOwnServer(mcpAsk("agents"), builtin, linked), false);
+  assert.equal(asksForOwnServer({ toolCall: undefined } as never, agyTools, linked), false);
 });
 
 // ---- personaGoesInEnv: the env fallback is measured, never assumed ----

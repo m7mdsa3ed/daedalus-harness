@@ -428,6 +428,7 @@ const notifyNode: NodeTypeSpec = {
     { key: "body", label: "Body", kind: "textarea" },
     { key: "data", label: "Data", kind: "json" },
     { key: "push", label: "Push to devices", kind: "boolean", help: "Also at info level (warn and error always push)" },
+    { key: "fullScreen", label: "Fill the screen", kind: "boolean", help: "On a locked Android phone, over the lock screen. Always pushed" },
   ],
   async execute(ctx) {
     await ctx.services.once(ctx.effectKey(), async () => {
@@ -439,6 +440,7 @@ const notifyNode: NodeTypeSpec = {
         body: ctx.config.body ? String(ctx.config.body) : "",
         data: ctx.config.data ?? null,
         ...(ctx.config.push === true ? { push: true } : {}),
+        ...(ctx.config.fullScreen === true ? { fullScreen: true } : {}),
       });
       return true;
     });

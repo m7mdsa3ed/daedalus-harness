@@ -127,7 +127,7 @@ async function taskBlock(
   else lines.push("Description: (none)");
   if (task.note?.trim()) lines.push(`Note: ${clip(task.note.trim(), MAX_COMMENT)}`);
   if (task.checklist.length) {
-    lines.push("Checklist:", ...task.checklist.map((item) => `- [${item.done ? "x" : item.status === "in_progress" ? "~" : " "}] ${item.text} (id ${item.id})`));
+    lines.push("Checklist:", ...task.checklist.map((item) => `${item.parentId ? "  " : ""}- [${item.done ? "x" : item.status === "in_progress" ? "~" : " "}] ${item.text} (id ${item.id})`));
   }
   if (children.length) {
     lines.push(`Subtasks${children.length > MAX_RELATED ? ` (first ${MAX_RELATED} of ${children.length}; tasks_get has the rest)` : ""}:`);

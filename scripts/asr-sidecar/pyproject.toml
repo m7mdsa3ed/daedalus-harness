@@ -1,9 +1,27 @@
 [project]
 name = "asr-sidecar"
-version = "0.1.0"
-description = "A local OpenAI-shaped /v1/audio/transcriptions server around Cohere Transcribe 2 (Nano), for testing the harness's transcription lane without a GPU."
-requires-python = ">=3.11,<3.14"
+version = "0.2.0"
+description = "Local speech-to-text models behind one OpenAI-shaped /v1/audio/transcriptions, one process per model."
+requires-python = ">=3.12,<3.14"
+# What every engine needs: the HTTP API and the decoder (PyAV carries its own FFmpeg).
 dependencies = [
+  "av>=19",
+  "numpy>=2",
+  "python-multipart>=0.0.20",
+  "starlette>=0.45",
+  "uvicorn>=0.34",
+]
+
+# One extra per engine, named as in models.json. The harness installs each into an
+# environment of its own, so a light engine never carries another one's torch.
+[project.optional-dependencies]
+tinyasr = [
+  # Pinned: engines/tinyasr.py reads the pack list this version ships.
+  "tinyasr==0.2.0",
+  # Runs upstream's own WebAssembly build for tinylid, which the Python package leaves out.
+  "wasmtime>=51,<52",
+]
+cohere = [
   # The model's code is on transformers' main branch until its next release; pinned
   # to a commit as a tarball (a full git clone of transformers is slow).
   "transformers[audio] @ https://github.com/huggingface/transformers/archive/ed2cd1f4febbf842ab523a646d592fc749d51143.tar.gz",
@@ -11,13 +29,10 @@ dependencies = [
   # The processor imports torchaudio (forced alignment); it must be the CPU
   # build that matches torch, or its native library fails to load.
   "torchaudio>=2.4",
-  "fastapi>=0.115",
-  "uvicorn>=0.30",
-  "python-multipart>=0.0.9",
 ]
 
-# CPU wheels only: the default index ships CUDA builds, gigabytes this host
-# (WSL2, no NVIDIA device) cannot use.
+# CPU wheels only: the default index ships CUDA builds, gigabytes a machine
+# without an NVIDIA device cannot use.
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
 torchaudio = [{ index = "pytorch-cpu" }]

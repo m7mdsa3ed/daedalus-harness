@@ -80,6 +80,8 @@ export interface RunSpec {
   /** Run-level wall clock in seconds that FAILS the run (paused time excluded). Absent = no
       wall clock at all; a run bounded by time says `budgets.wallSec` or this. */
   totalTimeoutSec?: number;
+  /** What the parent is told of while the run goes on, besides its end. */
+  notifyOn?: NotifyOn[];
   /** Set when the run is an `ask_agent`: the pair it went to. */
   ask?: { agent: string; profile: string; agentId: string; profileId: string; description?: string };
   /** An ask's pass-through agent() options, kept so `continue_agent` repeats them. */
@@ -89,6 +91,17 @@ export interface RunSpec {
 }
 
 export type OnRestart = "resume" | "rerun" | "fail";
+
+/** `gate`: the run waits on an approval or a signal. `failure`: a step failed and the run went on. */
+export type NotifyOn = "gate" | "failure";
+
+/** What the caller already knows, handed to a worker that otherwise sees only its prompt. */
+export interface HandedContext {
+  /** Paths inside the project: small ones are inlined, larger ones named. */
+  files?: string[];
+  /** Ids of this thread's runs, whose results are included. */
+  fromRuns?: string[];
+}
 
 export interface ScriptMeta {
   name: string;
@@ -126,7 +139,10 @@ export interface AgentSpec {
   /** JSON Schema: the reply must be one ```json fence matching it. */
   schema?: Record<string, unknown>;
   model?: string;
+  /** A helper role of the thread's own pair, resolved to a model when the step starts. `model` wins. */
+  role?: string;
   effort?: string;
+  context?: HandedContext;
   isolation?: "worktree";
   projectId?: string;
   /** Library slash command whose body leads the prompt. */
@@ -161,6 +177,10 @@ export function keyFields(spec: AgentSpec): unknown[] {
     spec.agent ?? null,
     spec.system ?? null,
     spec.tools ?? null,
+    /* Only when set: a field added for every call would change every key, and a run already
+       journaled would find none of its answers after an upgrade. */
+    ...(spec.role ? [["role", spec.role]] : []),
+    ...(spec.context ? [["context", spec.context]] : []),
   ];
 }
 
@@ -201,7 +221,7 @@ export type JournalPayload =
   | { kind: "run_started"; spec: RunSpec }
   | { kind: "phase"; title: string }
   | { kind: "log"; message: string }
-  | { kind: "step_started"; name: string; phase: string | null; sessionId: string; attempt: number; startedAt: number }
+  | { kind: "step_started"; name: string; phase: string | null; sessionId: string; attempt: number; startedAt: number; model?: string; effort?: string }
   | { kind: "step_retry"; name: string; attempt: number; error: string; backoffSec: number; model?: string }
   | { kind: "step_completed"; name: string; output: unknown; sessionId: string | null; tokens: number; toolUses: number; costUsd?: number }
   | { kind: "step_failed"; name: string; error: string; output?: unknown; sessionId: string | null; tokens: number; toolUses: number }
@@ -262,6 +282,21 @@ export interface StepView {
   tokens: number;
   toolUses: number;
   costUsd: number;
+  /** What it ran on, when that was known at its start. */
+  model?: string;
+  effort?: string;
+  /** Answered from an earlier run's journal: it did not run here. */
+  reused?: boolean;
+  /** What a running step was last seen doing. In memory only, so absent after a restart until it moves. */
+  lastActivity?: StepActivity;
+}
+
+export interface StepActivity {
+  at: number;
+  /** Title of its latest tool call. */
+  tool?: string;
+  /** The end of what it last wrote. */
+  text?: string;
 }
 
 export interface GateView {
@@ -273,6 +308,11 @@ export interface GateView {
   fireAt?: number;
   signal?: string;
   choice?: string | null;
+  /** The phase the script was in when it came to wait here; null before the first `phase()`. */
+  phase?: string | null;
+  /** When it began to wait, and when that was over. */
+  at?: number;
+  endedAt?: number;
 }
 
 export interface RunView {
@@ -360,6 +400,11 @@ export const ENGINE_LIMITS = {
   stepTimeoutSec: { default: null, max: 6 * 60 * 60 },
   totalTimeoutSec: { default: null, max: 24 * 60 * 60 },
   outputBytes: 256 * 1024,
+  /** Characters of a result a notification carries. A one-step answer is the thing asked for and
+      gets more room than a workflow's, which is every step's output at once. */
+  notifyChars: { workflow: 8 * 1024, oneStep: 16 * 1024 },
+  /** `context`: what is inlined into a worker's prompt. */
+  context: { files: 12, fileBytes: 12 * 1024, totalBytes: 48 * 1024, runs: 8, runChars: 8 * 1024 },
 } as const;
 
 // ---- engine <-> gates seam ---------------------------------------------------

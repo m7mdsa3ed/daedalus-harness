@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const root = fileURLToPath(new URL("../..", import.meta.url))
-export const client = join(root, "../client")
+export const client = join(root, "../deprecated/client")
 export const keyFile = process.env.DAEDALUS_UPDATE_KEY ?? join(homedir(), ".config/daedalus/client-rust-update.key")
 export const publicFile = join(root, "update.pub")
 
@@ -58,7 +58,7 @@ export function writeManifest(path, release, lines, key) {
 /** Put what was built in `out` on the update address. */
 export function publish(out, manifest, filesOf) {
   if (!existsSync(join(out, manifest))) fail("Nothing is built. Run this without --publish first.")
-  if (!existsSync(join(client, "dist"))) fail("There is no client/dist. Run `pnpm build` in client/ first.")
+  if (!existsSync(join(client, "dist"))) fail("There is no deprecated/client/dist. Run `pnpm build` in deprecated/client/ first.")
   const read = (dir) => JSON.parse(readFileSync(join(dir, manifest), "utf8"))
   const release = read(out)
   // Kept beside the Electron release, because every client build empties dist/ and publish-release.mjs refills it.

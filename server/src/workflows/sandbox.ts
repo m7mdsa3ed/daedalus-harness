@@ -256,7 +256,7 @@ function checkOptions(options: unknown, what: string, valid: readonly string[]):
 }
 
 const AGENT_OPTIONS = [
-  "label", "title", "phase", "schema", "model", "effort", "isolation", "projectId", "agentType",
+  "label", "title", "phase", "schema", "model", "role", "effort", "context", "isolation", "projectId", "agentType",
   "profile", "agent", "system", "retry", "tools", "timeoutSec", "onRestart", "resumeSession",
   "concurrencyKey", "priority",
 ] as const;
@@ -420,6 +420,7 @@ async function execute(opts: RunScriptOptions, shared: Shared, nestedGroup: stri
     const title = str(o.title, what("title"));
     const phaseOpt = str(o.phase, what("phase"));
     const model = str(o.model, what("model"));
+    const role = str(o.role, what("role"));
     const effort = str(o.effort, what("effort"));
     const projectId = str(o.projectId, what("projectId"));
     const agentType = str(o.agentType, what("agentType"));
@@ -450,6 +451,17 @@ async function execute(opts: RunScriptOptions, shared: Shared, nestedGroup: stri
       tools = { ...(allow ? { allow } : {}), ...(deny ? { deny } : {}) };
     }
 
+    let context: AgentSpec["context"];
+    if (o.context !== undefined && o.context !== null) {
+      const c = checkOptions(o.context, what("context"), ["files", "fromRuns"]);
+      const files = strList(c.files, "agent(…, {context.files})");
+      const fromRuns = strList(c.fromRuns, "agent(…, {context.fromRuns})");
+      const caps = ENGINE_LIMITS.context;
+      if ((files?.length ?? 0) > caps.files) throw new ScriptError(`agent(…, {context.files}): at most ${caps.files} files`);
+      if ((fromRuns?.length ?? 0) > caps.runs) throw new ScriptError(`agent(…, {context.fromRuns}): at most ${caps.runs} runs`);
+      if (files?.length || fromRuns?.length) context = { ...(files?.length ? { files } : {}), ...(fromRuns?.length ? { fromRuns } : {}) };
+    }
+
     shared.agents.n += 1;
     const index = shared.agents.n;
     /* Claude Code's `opts.phase` names the group this one agent belongs to,
@@ -463,7 +475,9 @@ async function execute(opts: RunScriptOptions, shared: Shared, nestedGroup: stri
       phase,
       ...(o.schema ? { schema: cloneJson(o.schema, what("schema")) as Record<string, unknown> } : {}),
       ...(model ? { model } : {}),
+      ...(role ? { role } : {}),
       ...(effort ? { effort } : {}),
+      ...(context ? { context } : {}),
       ...(o.isolation ? { isolation: "worktree" as const } : {}),
       ...(projectId ? { projectId } : {}),
       ...(agentType ? { agentType: agentType.trim() } : {}),
@@ -916,10 +930,9 @@ async function execute(opts: RunScriptOptions, shared: Shared, nestedGroup: stri
   parse = realmParse;
   sandbox.args = intoRealm(cloneJson(opts.args, "args"));
 
-  const wrapped = `(async () => {\n${stripMetaExport(opts.source)}\n})()`;
   let script: vm.Script;
   try {
-    script = new vm.Script(wrapped, { filename: "workflow.js" });
+    script = new vm.Script(wrap(opts.source), { filename: "workflow.js" });
   } catch (error) {
     throw new ScriptError(`the script does not parse: ${describeError(error)}`);
   }
@@ -940,6 +953,17 @@ async function execute(opts: RunScriptOptions, shared: Shared, nestedGroup: stri
   }
   return { result: jsonSafe(result) };
 }
+
+/** Throws the parse error a run of this source would end on, before there is a run. */
+export function checkSyntax(source: string): void {
+  try {
+    new vm.Script(wrap(source), { filename: "workflow.js" });
+  } catch (error) {
+    throw new ScriptError(`the script does not parse: ${describeError(error)}`);
+  }
+}
+
+const wrap = (source: string): string => `(async () => {\n${stripMetaExport(source)}\n})()`;
 
 /** `export const meta = …` → `const meta = …`. The only rewrite: the source is
     otherwise the author's, so a stack trace still points where they look. */

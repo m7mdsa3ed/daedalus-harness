@@ -37,6 +37,9 @@ export type HelperDef<Input = unknown> = {
   output?: Record<string, unknown>;
   /** Where the model comes from when the caller names none. */
   model: (ctx: HelperContext) => Promise<HelperTarget>;
+  /** `model` is a setting, so it is read again for every message. Absent, a
+      conversation keeps the pair it was opened on. */
+  modelPerTurn?: boolean;
   /** The model kinds a caller's pick may name; absent is chat only. Checked
       before the call (`assertModelKind`), never substituted. */
   kinds?: readonly ModelKind[];

@@ -3,5 +3,10 @@
 <resources>
     <color name="splash_ground">#f0f0f0</color>
     <color name="splash_mark">#171717</color>
+    <!-- The full screen (Urgent.java): a card on that ground, a quiet button, and the second line. -->
+    <color name="urgent_card">#ffffff</color>
+    <color name="urgent_line">#1f000000</color>
+    <color name="urgent_soft">#17000000</color>
+    <color name="urgent_muted">#595959</color>
     <color name="icon_ground">#0f172a</color>
 </resources>

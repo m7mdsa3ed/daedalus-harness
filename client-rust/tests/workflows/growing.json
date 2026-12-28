@@ -1,0 +1,294 @@
+{
+ "live": false,
+ "page": null,
+ "events": [
+  {
+   "at": 1000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "title": "find",
+    "description": "Do find",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "find",
+       "index": 0,
+       "plan": [
+        {
+         "name": null,
+         "steps": [
+          "find"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1500,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "state": {
+     "state": "idle",
+     "stopReason": "error"
+    }
+   }
+  },
+  {
+   "at": 1600,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0b",
+    "title": "find",
+    "description": "Do find",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "find",
+       "index": 0,
+       "plan": [
+        {
+         "name": "one",
+         "steps": [
+          "find"
+         ]
+        },
+        {
+         "name": "two",
+         "steps": [
+          "fix-a",
+          "fix-b"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1700,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s1",
+    "title": "fix-b",
+    "description": "Do fix-b",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "fix-b",
+       "index": 2,
+       "plan": [
+        {
+         "name": "one",
+         "steps": [
+          "find"
+         ]
+        },
+        {
+         "name": "two",
+         "steps": [
+          "fix-a",
+          "fix-b"
+         ]
+        }
+       ],
+       "titles": {
+        "fix-a": "Fix the first"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1800,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s2",
+    "title": "extra",
+    "description": "Do extra",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "extra",
+       "index": 3,
+       "plan": "not one"
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0b",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  },
+  {
+   "at": 2100,
+   "sessionId": "s1",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "[1]"
+    }
+   }
+  },
+  {
+   "at": 2200,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s1",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  },
+  {
+   "at": 2300,
+   "sessionId": "s2",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "{\"summary\": \"All  of it\"}"
+    }
+   }
+  },
+  {
+   "at": 2400,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s2",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn",
+     "usage": {
+      "totalTokens": 700,
+      "inputTokens": 600,
+      "outputTokens": 100
+     }
+    }
+   }
+  },
+  {
+   "at": 2500,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "That was all."
+    }
+   }
+  },
+  {
+   "at": 2600,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "p",
+    "title": "helper",
+    "description": "A worker of no run",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    }
+   }
+  },
+  {
+   "at": 2700,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "p",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  },
+  {
+   "at": 3000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "o1",
+    "title": "only",
+    "description": "Do only",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "workflow": {
+       "runId": "second",
+       "name": "Another",
+       "step": "only"
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 3100,
+   "update": {
+    "sessionUpdate": "_daedalus/workflow_state",
+    "runId": "second",
+    "paused": true
+   }
+  },
+  {
+   "at": 3200,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "o1",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  }
+ ]
+}

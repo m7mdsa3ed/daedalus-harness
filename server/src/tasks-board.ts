@@ -64,6 +64,8 @@ const ChecklistSchema = z
          which wins (`normalizeChecklist`). */
       done: z.boolean().optional(),
       status: z.enum(CHECKLIST_STATUSES).optional(),
+      /* Omitted keeps what the item had; null lifts a sub-step to the top. */
+      parentId: z.string().min(1).max(64).nullable().optional(),
     }),
   )
   .max(100);
@@ -279,11 +281,21 @@ async function assertSprint(sprintId: string, boardId: string): Promise<void> {
 
 /** `status` wins when it is sent (the plan tools, and a board that has learned
     the third state); a sender that only knows the checkbox sets `done`. Either
-    way both are stored, and `done` is always `status === "completed"`. */
-function normalizeChecklist(items: z.infer<typeof ChecklistSchema>): ChecklistItem[] {
+    way both are stored, and `done` is always `status === "completed"`.
+
+    A sub-step keeps its `parentId` from `previous` when the sender says none,
+    so a client that does not know sub-steps cannot flatten them by saving. One
+    whose parent is gone, or is itself a sub-step, becomes a top-level item. */
+function normalizeChecklist(items: z.infer<typeof ChecklistSchema>, previous: ChecklistItem[] = []): ChecklistItem[] {
+  const held = new Map(previous.map((item) => [item.id, item.parentId]));
+  const tops = new Set<string>();
   return items.map((item) => {
+    const id = item.id ?? randomUUID();
     const status = item.status ?? (item.done ? "completed" : "pending");
-    return { id: item.id ?? randomUUID(), text: item.text, done: status === "completed", status };
+    const under = item.parentId === undefined ? held.get(id) : item.parentId;
+    const parentId = under && tops.has(under) ? under : undefined;
+    if (!parentId) tops.add(id);
+    return { id, text: item.text, done: status === "completed", status, ...(parentId ? { parentId } : {}) };
   });
 }
 
@@ -449,7 +461,7 @@ export async function updateTask(id: string, input: UpdateTaskInput, actor?: str
   if (input.startAt !== undefined) patch.startAt = input.startAt;
   if (input.dueAt !== undefined) patch.dueAt = input.dueAt;
   if (input.archived !== undefined) patch.archived = input.archived;
-  if (input.checklist !== undefined) patch.checklist = normalizeChecklist(input.checklist);
+  if (input.checklist !== undefined) patch.checklist = normalizeChecklist(input.checklist, existing.checklist);
   if (input.custom !== undefined) patch.custom = { ...existing.custom, ...input.custom };
   if (input.note !== undefined) patch.note = input.note;
   if (input.order !== undefined) patch.order = input.order;

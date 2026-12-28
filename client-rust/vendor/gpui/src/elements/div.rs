@@ -24,7 +24,7 @@ use crate::{
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
     Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    TooltipId, TouchDragEvent, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -42,6 +42,7 @@ use std::{
 };
 
 use super::ImageCacheProvider;
+use super::hover_ease::{Eased, HoverEase, eases};
 
 #[cfg(feature = "stacker")]
 type StackSafe<T> = stacksafe::StackSafe<T>;
@@ -1605,6 +1606,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Not in upstream: something lies over the top of this box as far down as this, so
+    /// what a key gives the focus to is brought out from under it too.
+    fn covered_above(mut self, by: Pixels) -> Self {
+        self.interactivity().covered_above = by;
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn anchor_scroll(mut self, scroll_anchor: Option<ScrollAnchor>) -> Self {
         self.interactivity().scroll_anchor = scroll_anchor;
@@ -2246,6 +2254,7 @@ pub struct Interactivity {
     /// How far it can go sideways, as of this frame's prepaint.
     pub(crate) scroll_max_x: Cell<Pixels>,
     pub(crate) fades_sides: bool,
+    pub(crate) covered_above: Pixels,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
@@ -2256,6 +2265,8 @@ pub struct Interactivity {
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
+    /// Not in upstream: where an element without an id keeps how far its hover styles have come.
+    pub(crate) hover_key: Option<GlobalElementId>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
     pub(crate) group_active_style: Option<GroupStyle>,
     pub(crate) drag_over_styles: Vec<(
@@ -2305,6 +2316,28 @@ pub struct Interactivity {
     pub(crate) debug_selector: Option<String>,
 }
 
+/// Not in upstream: how far something has to go to lie between `start` and `end`, with room for the ring
+/// round it. What is longer than that is only moved when none of it is in sight.
+fn least_move(from: Pixels, to: Pixels, start: Pixels, end: Pixels) -> Pixels {
+    const RING: Pixels = px(4.);
+    let spare = (end - start) - (to - from);
+    if spare <= px(0.) {
+        return if to <= start || from >= end {
+            start - from
+        } else {
+            px(0.)
+        };
+    }
+    let air = RING.min(spare / 2.);
+    if from - air < start {
+        start - from + air
+    } else if to + air > end {
+        end - to - air
+    } else {
+        px(0.)
+    }
+}
+
 impl Interactivity {
     /// Layout this element according to this interactivity state's configured styles
     pub fn request_layout(
@@ -2331,6 +2364,17 @@ impl Interactivity {
                 }
             },
         );
+
+        if global_id.is_none()
+            && cx.hover_eases()
+            && (self.hover_style.as_ref().is_some_and(|by| eases(by))
+                || self
+                    .group_hover_style
+                    .as_ref()
+                    .is_some_and(|by| eases(&by.style)))
+        {
+            self.hover_key = Some(window.unnamed_hover());
+        }
 
         window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
@@ -2452,7 +2496,7 @@ impl Interactivity {
                     .set_active_descendant(global_id.accesskit_node_id());
             }
         }
-        window.with_optional_element_state::<InteractiveElementState, _>(
+        let result = window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
             |element_state, window| {
                 let mut element_state =
@@ -2510,17 +2554,73 @@ impl Interactivity {
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let fade = self.side_fade(bounds, &style, window);
+                            // What was found beside this box is not its to move.
+                            let beside = window.found_focus.take();
                             let result = window.with_side_fade(fade, |window| {
                                 window.with_element_opacity(style.opacity, |window| {
                                     f(&style, scroll_offset, hitbox, window, cx)
                                 })
                             });
+                            self.bring_focus_into_view(bounds, &style, window);
+                            window.found_focus = window.found_focus.take().or(beside);
                             (result, element_state)
                         },
                     )
                 })
             },
-        )
+        );
+        self.note_focus(bounds, window);
+        result
+    }
+
+    /// Not in upstream: say where the element is that a key has just given the focus to, for the boxes
+    /// around it that scroll. A mark that takes up no room is not looked for, and neither is the box
+    /// around an element that has the same handle.
+    fn note_focus(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        if window.found_focus.is_some() || bounds.is_empty() {
+            return;
+        }
+        let Some((wanted, _)) = window.reveal_focus else {
+            return;
+        };
+        if self
+            .tracked_focus_handle
+            .as_ref()
+            .is_none_or(|handle| handle.id != wanted)
+        {
+            return;
+        }
+        window.reveal_focus = None;
+        window.found_focus = Some(bounds);
+        // A [`crate::List`] answers this. What is taller than its room would jump to one of its ends.
+        if bounds.size.height < window.content_mask().bounds.size.height {
+            window.request_autoscroll(bounds);
+        }
+    }
+
+    /// Not in upstream: scroll by as little as shows what a key has just given the focus to, when it is
+    /// somewhere in this box. The boxes around this one are told where it goes.
+    fn bring_focus_into_view(&self, bounds: Bounds<Pixels>, style: &Style, window: &mut Window) {
+        let (Some(found), Some(offset)) = (window.found_focus, self.scroll_offset.as_ref()) else {
+            return;
+        };
+        let was = *offset.borrow();
+        let mut to = was;
+        if style.overflow.y == Overflow::Scroll {
+            let top = bounds.top() + self.covered_above.min(bounds.size.height);
+            to.y += least_move(found.top(), found.bottom(), top, bounds.bottom());
+        }
+        if style.overflow.x == Overflow::Scroll {
+            to.x += least_move(found.left(), found.right(), bounds.left(), bounds.right());
+        }
+        // The far end is seen to when this is laid out again.
+        to = point(to.x.min(px(0.)), to.y.min(px(0.)));
+        if to == was {
+            return;
+        }
+        *offset.borrow_mut() = to;
+        window.found_focus = Some(Bounds::new(found.origin + (to - was), found.size));
+        window.request_animation_frame();
     }
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
@@ -2731,6 +2831,18 @@ impl Interactivity {
                                                     area,
                                                     hitbox.clone(),
                                                 );
+                                            }
+
+                                            // Not in upstream: see `Window::insert_click_target`. A
+                                            // text box has no click listener, a press puts the caret in it.
+                                            let written_in = self.tracked_focus_handle.is_some()
+                                                && !self.mouse_down_listeners.is_empty()
+                                                && style.mouse_cursor
+                                                    == Some(crate::CursorStyle::IBeam);
+                                            if !self.click_listeners.is_empty() || written_in {
+                                                let element = global_id
+                                                    .map_or(0, |id| id.accesskit_node_id().0);
+                                                window.insert_click_target(hitbox, element);
                                             }
 
                                             self.paint_mouse_listeners(
@@ -3496,11 +3608,24 @@ impl Interactivity {
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
+            let landed_on = hitbox.id;
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble
+                    && event.phase == TouchPhase::Started
+                    && landed_on.should_handle_scroll(window)
+                {
+                    window.wake_for_touch(current_view);
+                }
+            });
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let mut delta = event.delta.pixel_delta(line_height);
+                    // Not in upstream. Less than a pixel is its top.
+                    if overflow.y == Overflow::Scroll && old_scroll_offset.y <= px(-1.) {
+                        window.passed_scrolled = true;
+                    }
 
                     if restrict_scroll_to_axis
                         && event.delta.precise()
@@ -3562,11 +3687,76 @@ impl Interactivity {
         })
     }
 
+    /// Not in upstream: lay the hover styles over `style`, as far as they have come (`hover_ease`).
+    fn refine_hovered(
+        &self,
+        style: &mut Style,
+        hitbox: Option<&Hitbox>,
+        element_state: Option<&mut InteractiveElementState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let points = !cx.has_active_drag() && !window.last_input_was_touch();
+        let noted = element_state.as_ref().map(|state| {
+            state
+                .hover_state
+                .as_ref()
+                .map(|hover| *hover.borrow())
+                .unwrap_or_default()
+        });
+        // Before it is painted, an element without an id does not know whether it is pointed at.
+        let group = self.group_hover_style.as_ref().and_then(|group_hover| {
+            match GroupHitboxes::get(&group_hover.group, cx) {
+                Some(group_hitbox_id) => Some(points && group_hitbox_id.is_hovered(window)),
+                None => noted
+                    .map(|noted| points && noted.group)
+                    .or(hitbox.map(|_| false)),
+            }
+        });
+        let element = match hitbox {
+            Some(hitbox) => Some(points && hitbox.is_hovered(window)),
+            None => noted.map(|noted| points && noted.element),
+        };
+        let hovered = [group, element];
+
+        let now = window.animation_clock(cx);
+        let eased = if !cx.hover_eases() {
+            None
+        } else if let Some(element_state) = element_state {
+            Some(element_state.hover_ease.go(hovered, now))
+        } else {
+            self.hover_key.as_ref().map(|key| {
+                window.with_element_state(key, |ease: Option<HoverEase>, _| {
+                    let mut ease = ease.unwrap_or_default();
+                    (ease.go(hovered, now), ease)
+                })
+            })
+        };
+
+        let styles = [
+            self.group_hover_style.as_ref().map(|group| &group.style),
+            self.hover_style.as_ref(),
+        ];
+        let mut moving = false;
+        for (n, by) in styles.into_iter().enumerate() {
+            let Some(by) = by else { continue };
+            let shown = match eased {
+                Some(eased) if eases(by) => eased[n],
+                _ => Eased::at_once(hovered[n] == Some(true)),
+            };
+            moving |= !shown.resting();
+            shown.refine(style, by, || window.text_style().color);
+        }
+        if moving && hitbox.is_some() {
+            window.request_animation_frame();
+        }
+    }
+
     /// Called from internal methods that have already called with_element_state.
     fn compute_style_internal(
         &self,
         hitbox: Option<&Hitbox>,
-        element_state: Option<&mut InteractiveElementState>,
+        mut element_state: Option<&mut InteractiveElementState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Style {
@@ -3594,45 +3784,14 @@ impl Interactivity {
             }
         }
 
-        if !cx.has_active_drag() {
-            if let Some(group_hover) = self.group_hover_style.as_ref() {
-                let is_group_hovered =
-                    if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
-                        !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
-                    } else if let Some(element_state) = element_state.as_ref() {
-                        !window.last_input_was_touch()
-                            && element_state
-                                .hover_state
-                                .as_ref()
-                                .map(|state| state.borrow().group)
-                                .unwrap_or(false)
-                    } else {
-                        false
-                    };
-
-                if is_group_hovered {
-                    style.refine(&group_hover.style);
-                }
-            }
-
-            if let Some(hover_style) = self.hover_style.as_ref() {
-                let is_hovered = if let Some(hitbox) = hitbox {
-                    !window.last_input_was_touch() && hitbox.is_hovered(window)
-                } else if let Some(element_state) = element_state.as_ref() {
-                    !window.last_input_was_touch()
-                        && element_state
-                            .hover_state
-                            .as_ref()
-                            .map(|state| state.borrow().element)
-                            .unwrap_or(false)
-                } else {
-                    false
-                };
-
-                if is_hovered {
-                    style.refine(hover_style);
-                }
-            }
+        if self.hover_style.is_some() || self.group_hover_style.is_some() {
+            self.refine_hovered(
+                &mut style,
+                hitbox,
+                element_state.as_deref_mut(),
+                window,
+                cx,
+            );
         }
 
         if let Some(hitbox) = hitbox {
@@ -3770,6 +3929,7 @@ pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
+    hover_ease: HoverEase,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     /// Set to the window's [`focus_generation`](crate::Window::focus_generation)
@@ -3908,8 +4068,13 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
+        let long_press_tooltip_active = long_press_tooltip_active.clone();
         move |_: &MouseDownEvent, _phase, window: &mut Window, _cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
+            // Not in upstream: a finger that is held also clicks with the right button, and what it
+            // was shown stays if nobody takes that.
+            if !long_press_tooltip_active.get()
+                && !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window))
+            {
                 clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
             }
         }
@@ -3935,6 +4100,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
                         cx,
                     ) {
                         long_press_tooltip_active.set(true);
+                        window.long_press_tooltip = true;
                         window.prevent_default();
                         cx.stop_propagation();
                     }
@@ -5970,6 +6136,73 @@ mod tests {
             .unwrap();
 
         assert_eq!(scroll_handle.max_offset().y, px(0.));
+    }
+
+    #[test]
+    fn what_has_the_focus_moves_no_further_than_it_has_to() {
+        let by = |from: f32, to: f32| least_move(px(from), px(to), px(100.), px(200.));
+        assert_eq!([by(120., 160.), by(180., 220.), by(80., 120.)], [px(0.), px(-24.), px(24.)]);
+        // Longer than its room, it is let be while some of it is in sight.
+        assert_eq!([by(50., 400.), by(210., 400.)], [px(0.), px(-110.)]);
+        // As good as its room, the ring gets what is left.
+        assert_eq!(by(105., 201.), px(-3.));
+    }
+
+    #[gpui::test]
+    fn a_key_brings_what_it_gives_the_focus_to_into_sight(cx: &mut TestAppContext) {
+        struct Long {
+            scroll_handle: ScrollHandle,
+            stops: Vec<FocusHandle>,
+        }
+
+        impl Render for Long {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .id("long")
+                        .h(px(100.))
+                        .w(px(100.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .children(
+                            self.stops
+                                .iter()
+                                .map(|stop| div().flex_none().h(px(40.)).w_full().track_focus(stop)),
+                        ),
+                )
+            }
+        }
+
+        let scroll_handle = ScrollHandle::new();
+        let stops: Vec<FocusHandle> =
+            cx.update(|cx| (0..10).map(|_| cx.focus_handle().tab_stop(true)).collect());
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let (scroll_handle, stops) = (scroll_handle.clone(), stops.clone());
+                move |_, _| Long {
+                    scroll_handle,
+                    stops,
+                }
+            })
+            .into();
+        let mut after = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, cx| {
+                act(window, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            scroll_handle.offset().y
+        };
+        assert_eq!(after(&|_, _| {}), px(0.));
+        // The fourth ends at 160.
+        for _ in 0..3 {
+            after(&|window, cx| window.focus_next(cx));
+        }
+        assert_eq!(after(&|window, cx| window.focus_next(cx)), px(-64.));
+        // One that a pointer pressed is not moved, and neither is one that has been seen once.
+        assert_eq!(after(&|window, cx| window.focus(&stops[0], cx)), px(-64.));
+        assert_eq!(after(&|window, _| window.refresh()), px(-64.));
+        assert_eq!(after(&|window, cx| window.focus_next(cx)), px(-36.));
     }
 
     #[gpui::test]

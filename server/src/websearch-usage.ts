@@ -28,8 +28,9 @@ function toolOf(update: Extract<acp.SessionUpdate, { sessionUpdate: "tool_call" 
   const meta = asRecord(update._meta);
   const claude = stringOf(asRecord(meta?.claudeCode)?.toolName)?.toLowerCase();
   const title = update.title.trim().toLowerCase();
-  const server = stringOf(input?.server)?.toLowerCase();
-  const tool = stringOf(input?.tool)?.toLowerCase();
+  // Codex's spelling, then Antigravity's.
+  const server = (stringOf(input?.server) ?? stringOf(input?.ServerName))?.toLowerCase();
+  const tool = (stringOf(input?.tool) ?? stringOf(input?.ToolName))?.toLowerCase();
   const identity = server === "web-search" && tool
     ? `mcp.${server}.${tool}`
     : (claude ?? title);

@@ -1,0 +1,78 @@
+{
+ "runs": [
+  {
+   "id": "w1",
+   "name": "audit",
+   "finished": false,
+   "phases": [
+    {
+     "name": "Look",
+     "steps": [
+      {
+       "key": "subagent:wf:w1:1",
+       "name": "find-bugs (1)",
+       "state": "completed",
+       "now": "Read",
+       "result": "Two of them",
+       "tokens": 900,
+       "said": null
+      },
+      {
+       "key": "subagent:wf:w1:2",
+       "name": "find-bugs (2)",
+       "state": "running",
+       "now": "Looking for unwrap",
+       "result": null,
+       "tokens": 300,
+       "said": null
+      }
+     ]
+    },
+    {
+     "name": "Report",
+     "steps": [
+      {
+       "key": "subagent:wf:w1:3",
+       "name": "Write up",
+       "state": "running",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      },
+      {
+       "key": "subagent:wf:w1:4",
+       "name": "agent 4",
+       "state": "failed",
+       "now": null,
+       "result": "Out of budget",
+       "tokens": 0,
+       "said": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "w2",
+   "name": "again",
+   "finished": true,
+   "phases": [
+    {
+     "name": null,
+     "steps": [
+      {
+       "key": "subagent:wf:w2:1",
+       "name": "One of them",
+       "state": "cancelled",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

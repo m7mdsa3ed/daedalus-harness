@@ -11,8 +11,8 @@
  *
  * **An answer is only ever handed to the send it is about.** Entries are keyed by
  * the draft id *and* a fingerprint of every fact the pipeline read — the typed
- * text, the pair, the project, the draft's model and persona, the hand-picks, an
- * image. A send whose facts differ in any of them gets a fresh read, never a
+ * text, the pair, the project, the draft's model and persona, the hand-picks, the
+ * images. A send whose facts differ in any of them gets a fresh read, never a
  * stale pick. Like a prewarm, nothing here creates a row, and a draft that is
  * never sent costs one decision call the TTL forgets.
  */
@@ -28,7 +28,8 @@ export interface AheadFacts {
   draftPersonaId: string | null;
   handPicked?: readonly string[];
   text: string;
-  image: boolean;
+  /** Each attached picture by its content, since the model may be shown them. */
+  images: readonly string[];
 }
 
 export const factsKey = (facts: AheadFacts): string =>
@@ -42,7 +43,7 @@ export const factsKey = (facts: AheadFacts): string =>
         facts.draftPersonaId || null,
         facts.handPicked ? [...facts.handPicked].sort() : null,
         facts.text.trim(),
-        facts.image,
+        facts.images,
       ]),
     )
     .digest("hex");

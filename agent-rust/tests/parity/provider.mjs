@@ -25,7 +25,7 @@ import { createServer } from "node:http";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function openaiFrames(a) {
+export function openaiFrames(a) {
   const frame = (delta, finish = null, extra = {}) => ({
     id: "chatcmpl-1",
     object: "chat.completion.chunk",

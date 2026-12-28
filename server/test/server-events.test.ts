@@ -105,6 +105,7 @@ const idle = (over: Partial<ThreadStatus> = {}): ThreadStatus => ({
   backgroundActive: false,
   waiting: false,
   held: false,
+  queued: 0,
   exited: false,
   lastActivityAt: 1,
   ...over,
@@ -215,6 +216,7 @@ const { SessionManager } = await import("../src/sessions.js");
 const { seedAgents } = await import("../src/registry.js");
 const { createProfile } = await import("../src/profiles.js");
 const { createProject } = await import("../src/projects.js");
+const { countQueued } = await import("../src/queue.js");
 
 const profile: Profile = await createProfile({ name: "test", agents: { stub: {} }, baseUrl: "", apiKey: "k", models: [], defaultModel: "", smallModel: "", logoUrl: "" } as never);
 const project = await createProject({ name: "ws", cwd, description: null } as never);
@@ -255,6 +257,7 @@ await test("hello on connect names the thread, the same reading the row has", as
     backgroundActive: row.backgroundActive,
     waiting: row.waiting,
     held: row.held,
+    queued: row.queued,
     exited: row.exited,
     lastActivityAt: row.lastActivityAt,
   });
@@ -300,6 +303,88 @@ await test("a subscriber is not a peer: the row says 0 and the push still fires"
   await manager.whenTurnSettled(thread.id, turnId);
   await waitFor(() => statusesOf(ws, thread.id).at(-1)?.waiting === false, "waiting to clear");
   assert.ok(hintsOf(ws).filter((k) => k === "pending").length > hintsBefore, "pending was hinted");
+});
+
+await test("what waits in the queue is counted, and a drain takes it back to none", async () => {
+  await manager.prompt(thread.id, "ask");
+  await waitFor(() => (manager.get(thread.id)?.bridge?.pending.size ?? 0) > 0, "the permission");
+  const first = await manager.queueAdd(thread.id, "one");
+  await manager.queueAdd(thread.id, "two");
+  await waitFor(() => statusesOf(ws, thread.id).at(-1)?.queued === 2, "two queued");
+  assert.equal(manager.list().find((s) => s.id === thread.id)?.queued, 2);
+  assert.equal((await countQueued()).get(thread.id), 2, "what a boot would seed");
+
+  // A held steer is a message too; a held setting change is not.
+  const bridge = manager.get(thread.id)!.bridge!;
+  const held = bridge.heldSteers;
+  bridge.heldSteers = () => [
+    { id: "s", text: "steer", createdAt: 1, steer: true },
+    { id: "c", text: "model", createdAt: 1, steer: true, setting: true },
+  ];
+  assert.equal(manager.threadStatus(thread.id)?.queued, 3);
+  bridge.heldSteers = held;
+
+  assert.ok("itemId" in first);
+  await manager.queueRemove(thread.id, first.itemId);
+  await waitFor(() => statusesOf(ws, thread.id).at(-1)?.queued === 1, "one queued");
+  const [requestId] = bridge.pending.keys();
+  manager.answerPending(thread.id, requestId, "allow");
+  await waitFor(() => {
+    const last = statusesOf(ws, thread.id).at(-1);
+    return last?.queued === 0 && !last.promptActive;
+  }, "the queue to drain");
+});
+
+await test("a device that attaches later is told where the agent is in a browser", async () => {
+  /** A peer's socket: `send` says when it is written, which the replay waits for. */
+  class PeerSocket extends EventEmitter {
+    readyState: number = WebSocket.OPEN;
+    got: Record<string, any>[] = [];
+    send(line: string, done?: (error?: Error) => void): void {
+      this.got.push(JSON.parse(line));
+      done?.();
+    }
+    close(): void {
+      this.readyState = WebSocket.CLOSED;
+      this.emit("close");
+    }
+    last(ev: string) {
+      return this.got.filter((e) => e.ev === ev).at(-1);
+    }
+  }
+  const attach = async (browserHost = false) => {
+    const peer = new PeerSocket();
+    assert.equal(await manager.attach(thread.id, peer as unknown as WebSocket, 0, true, false, browserHost), null);
+    return peer;
+  };
+  const browser = { sessionId: thread.id, projectId: "p", tabId: "T7", on: "server" as const, since: 5 };
+  manager.setBrowser(thread.id, browser);
+  const late = await attach();
+  assert.deepEqual(late.last("caught_up")?.browser, browser);
+  assert.equal(manager.hasBrowserHost(thread.id), false, "a phone cannot host one");
+  const desktop = await attach(true);
+  assert.equal(manager.hasBrowserHost(thread.id), true);
+  desktop.close();
+  assert.equal(manager.hasBrowserHost(thread.id), false);
+
+  // The same over HTTP, which is how a thread at rest is opened.
+  const answer = manager.snapshot(thread.id);
+  assert.ok("body" in answer);
+  let text = "";
+  for await (const part of answer.body) text += part;
+  assert.deepEqual(JSON.parse(text).caughtUp.browser, browser);
+
+  // A child's is its parent's to show, and only the one who is in it can leave it.
+  const child = await manager.create(profile, "stub", project);
+  child.parentSessionId = thread.id;
+  manager.setBrowser(child.id, { ...browser, sessionId: child.id, tabId: "T8" });
+  assert.equal(late.last("browser_tab")?.browser.tabId, "T8");
+  manager.setBrowser(thread.id, null);
+  assert.equal(thread.browser?.tabId, "T8");
+  manager.setBrowser(child.id, null);
+  assert.equal(late.last("browser_tab")?.browser, null);
+  assert.equal(thread.browser, null);
+  late.close();
 });
 
 await test("trashing a thread says thread_gone", async () => {

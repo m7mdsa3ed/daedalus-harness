@@ -165,7 +165,7 @@ export const FEATURES = [
       without this name simply has no page to configure them on. */
   "searchProviders",
   /** The transcription side lane: `kind: "transcription"` / wire
-      `openai-transcriptions` on a profile's models, the lane's choice on
+      `openai-transcriptions` or `gemini-interactions` on a profile's models, the lane's choice on
       `GET/PUT/DELETE /api/transcription`, and its call `POST /api/transcribe`
       (raw audio body, `?language=`, `?profileId=&model=` for a candidate)
       plus `POST /api/transcribe/check`. A client without it keeps the
@@ -266,6 +266,9 @@ export const FEATURES = [
       `plan_note`) and `ChecklistItem.status` (`in_progress`) on a task. Without
       this name a task's checklist is two-state and a thread has no plan to draw. */
   "planBoard",
+  /** Sub-steps, one level: `ChecklistItem.parentId` on a task and
+      `todos[].steps` on a thread's plan (`plan_step` takes `sub`). */
+  "planSubsteps",
   /** A settable journal retention window: `GET/PUT
       /api/settings/journal-retention` (days, -1 disables the sweep) and the
       Settings › Retention section. Without this name the sweep still runs on
@@ -312,10 +315,61 @@ export const FEATURES = [
       registers with, when `fcm.android` is configured. Absent, it registers
       nothing and says so in Settings. */
   "androidPush",
+  /** `liveCard` on `GET /api/push/config` and `live: true` on `POST /api/push/register`: this phone is sent the live card
+      (`live-card.ts`), what is at work now, for One UI's Now Bar. Without this
+      name the key is ignored and only alerts come. */
+  "liveCard",
   /** Performance tests on a connected device (`perf-tests.ts`): a device opts in
       with `/events?perf=1&device=`, is sent `perf_run`, and answers on
       `/api/perf/runs/:id/report`. Without this name the setting is not drawn. */
   "perfTests",
+  /** `/events` says `catalog` when a project, profile or agent row is written and
+      `agentOptions` when what an agent offers may have changed, and an options
+      answer lists the models its sweep did not reach (`unswept`). Without this
+      name a client re-reads those lists on its own clock. */
+  "catalogEvents",
+  /** `ProjectDefaults.helperModels` is stored: the roles a new thread in the
+      project starts with. Without this name the key is dropped on the way in. */
+  "projectHelperModels",
+  /** `queued` on a session row and on `/events` statuses: how many messages wait
+      in the thread's queue, held steers included. Absent reads as none. */
+  "threadQueued",
+  /** A command that has held its turn for a minute is put to the decision model,
+      and a yes is said as the live `background_suggestion` thread event, or as a
+      notification when nobody watches. `GET/PUT /api/decision/long-commands`
+      (`{enabled, afterMs}`) is its switch and how long that minute is; without this name the setting is not drawn. */
+  "longCommandAdvice",
+  /** `GET/PUT /api/decision/images` (`{enabled}`, off by default): a first
+      message's images are made small and shown to a decision model whose row and
+      wire both read them, and one with few words or none is then asked about.
+      A decision choice says `images: true` when its model is such a one, and
+      `fetch-models` answers the decision models OpenRouter and Google list,
+      with their kind, wire and modalities. */
+  "decisionImages",
+  /** `group` on an added MCP server: the heading it is listed under. Absent on a
+      save keeps the stored one, "" clears it. Without this name it is dropped. */
+  "mcpGroups",
+  /** Speaking with the assistant live: model kind `realtime` (wires `gemini-live`,
+      `openai-realtime`), the lane's choice on `GET/PUT/DELETE /api/assistant-live`,
+      its voice on `GET/PUT /api/assistant-live/voice`, and the `/assistant-live`
+      socket (`helpers/assistant-live.ts`). Without this name, or with no model on
+      the lane, the assistant records, transcribes and answers in text. */
+  "assistantLive",
+  /** `POST /api/sessions/:id/message` and `/stop`: a thread is spoken to and
+      stopped with no socket on it. */
+  "threadMessage",
+  /** Where a thread's agent is in a browser is state: `caught_up.browser` and the
+      absolute `browser_tab` event, on a child's parent too. With it, a `/ws`
+      socket may say `browserHost=1`: this device can host the project's browser,
+      and the `/cdp` relay asks a thread's own such peer for a claim instead of
+      waiting on a desktop app that does not have the thread open. A viewer socket
+      is told `desktop` when an app holds the browser. */
+  "threadBrowser",
+  /** Speech-to-text models that run on the server itself: the virtual profile
+      `builtin:local-speech` among the transcription lane's candidates, started by
+      the first recording. `GET /api/local-speech` says what each is doing, and
+      `POST /api/local-speech/:id/start` and `/stop` do it by hand. */
+  "localSpeech",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

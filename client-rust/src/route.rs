@@ -12,6 +12,8 @@ pub enum Route {
     Board(Option<String>),
     Signals(Option<String>),
     Inbox,
+    /// What one signal sent, without the run around it.
+    Notice(String),
     Graph,
     Report(String),
     /// A project's files, with the one that is open.
@@ -51,6 +53,7 @@ impl Route {
             ["signals", rest @ ..] => Self::Signals(Some(if query.is_empty() { rest.join("/") } else { format!("{}?{query}", rest.join("/")) })),
             // The second is what the server's own notifications say.
             ["notifications"] | ["inbox"] => Self::Inbox,
+            ["notifications", id] => Self::Notice(own(id)),
             ["graph"] => Self::Graph,
             ["reports", key] => Self::Report(own(key)),
             ["files", id] => Self::Files(own(id), None),
@@ -75,6 +78,7 @@ impl Route {
             Self::Signals(Some(tab)) if tab.starts_with('?') => format!("/signals{tab}"),
             Self::Signals(Some(id)) => format!("/signals/{id}"),
             Self::Inbox => "/notifications".into(),
+            Self::Notice(id) => format!("/notifications/{id}"),
             Self::Graph => "/graph".into(),
             Self::Report(key) => format!("/reports/{key}"),
             Self::Files(id, None) => format!("/files/{id}"),
@@ -97,7 +101,7 @@ impl Route {
             Self::Project(_) => i!("folder"),
             Self::Board(_) => i!("square-kanban"),
             Self::Signals(_) => i!("radio-tower"),
-            Self::Inbox => i!("bell"),
+            Self::Inbox | Self::Notice(_) => i!("bell"),
             Self::Graph => i!("network"),
             Self::Report(_) => i!("file-text"),
             Self::Files(..) => i!("folder-tree"),
@@ -125,6 +129,7 @@ impl Route {
             Self::Board(_) => two("Tasks", "Workspace"),
             Self::Signals(place) => crate::signals::label(place.as_deref(), store),
             Self::Inbox => two("Inbox", "Notifications"),
+            Self::Notice(_) => two("Notification", "Inbox"),
             Self::Graph => two("Thread graph", "Running threads"),
             Self::Report(_) => two("Report", ""),
             Self::Files(id, file) => (file.as_deref().and_then(|f| f.rsplit('/').next()).unwrap_or("Files").into(), project(id)),
@@ -160,7 +165,7 @@ mod tests {
 
     #[test]
     fn paths_round_trip() {
-        for path in ["/", "/t/abc", "/settings/agents", "/settings/mcp/x/tools", "/projects/p", "/board", "/board/b", "/board/b?task=t", "/signals", "/signals?tab=runs", "/signals/s?run=r", "/signals/s?ask=a%20b", "/signals/s/settings", "/signals/s/runs/r", "/notifications", "/graph", "/files/p/src/a.rs", "/terminal/p", "/terminal/p/s", "/browser/p", "/t/abc/calls", "/t/abc/turns/x"] {
+        for path in ["/", "/t/abc", "/settings/agents", "/settings/mcp/x/tools", "/projects/p", "/board", "/board/b", "/board/b?task=t", "/signals", "/signals?tab=runs", "/signals/s?run=r", "/signals/s?ask=a%20b", "/signals/s/settings", "/signals/s/runs/r", "/notifications", "/notifications/n", "/graph", "/files/p/src/a.rs", "/terminal/p", "/terminal/p/s", "/browser/p", "/t/abc/calls", "/t/abc/turns/x"] {
             assert_eq!(Route::parse(path).path(), path);
         }
         assert_eq!(Route::parse("/settings").path(), "/settings/general");

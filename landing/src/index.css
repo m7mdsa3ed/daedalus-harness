@@ -1,14 +1,14 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/archivo/wdth.css";
 @import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:is(.dark *));
 
-/* The harness clients' Default theme: the names and values are those of
-   client/src/index.css and client/src/styles/themes.css. Change them there
-   first, then here. Only `--tile` and `--tile-strong` belong to this page. */
+/* Controls and neutral grounds use the harness clients' Default theme, by the
+   names in client/src/index.css. The look is the page's own: Archivo set wide,
+   and flat fields of colour, the same in light and dark. */
 @theme inline {
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -38,9 +38,15 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-sea: #1450f5;
+  --color-sun: #ffcd2e;
+  --color-pine: #0a5a47;
+  --color-sky: #b9d9ff;
+  --color-coral: #ff7d5c;
+  --color-night: #0b1118;
   --color-tile: var(--tile);
   --color-tile-strong: var(--tile-strong);
-  --font-sans: "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, Menlo, monospace;
   --default-transition-duration: 120ms;
   --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
@@ -107,7 +113,7 @@
   html {
     @apply font-sans;
     scroll-behavior: smooth;
-    scroll-padding-top: 4.5rem;
+    scroll-padding-top: 4rem;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -115,42 +121,93 @@
 }
 
 @layer components {
-  .display {
-    font-size: clamp(2.25rem, 4.2vw, 3.75rem);
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: -0.035em;
-    text-wrap: balance;
+  .headline {
+    font-size: clamp(2.6rem, min(6.1vw, 11.5svh), 7.25rem);
+    font-stretch: 118%;
+    font-weight: 750;
+    line-height: 0.95;
+    letter-spacing: -0.045em;
   }
-  .tile-title {
-    font-size: 1.5rem;
-    font-weight: 600;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-    text-wrap: balance;
+  .title {
+    font-size: clamp(2.1rem, min(4.7vw, 9svh), 5.25rem);
+    font-stretch: 118%;
+    font-weight: 750;
+    line-height: 0.97;
+    letter-spacing: -0.04em;
+  }
+  .name {
+    font-size: clamp(1.5rem, 2.6vw, 2.5rem);
+    font-stretch: 112%;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+  }
+  .lead {
+    font-size: clamp(1.0625rem, 1.35vw, 1.375rem);
+    line-height: 1.45;
+  }
+
+  /* One screen of the page, under the header. It holds still while the next one
+     slides over it, where the screen is tall enough to show it whole. */
+  .chapter {
+    position: relative;
+    display: flex;
+    overflow: hidden;
+    min-height: 36rem;
+    height: calc(100svh - 4rem);
+  }
+  @media (height >= 40rem) {
+    .chapter {
+      position: sticky;
+      top: 4rem;
+    }
   }
 }
 
-/* A part rises as it enters. `data-in` is set once by useReveal. */
-[data-reveal] {
-  opacity: 0;
-  transform: translateY(24px);
-  transition:
-    opacity 600ms var(--ease-emphasized) var(--reveal-delay, 0ms),
-    transform 600ms var(--ease-emphasized) var(--reveal-delay, 0ms);
-}
-[data-reveal][data-in] {
-  opacity: 1;
-  transform: none;
+[data-reveal="turn"] {
+  rotate: var(--turn, 0deg);
 }
 
+/* Everything below only adds arrival: without it the page is complete. A part
+   enters once, when useReveal sets `data-in`; `--n` is its place in a group. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-reveal="up"] {
+    opacity: 0;
+    translate: 0 36px;
+    transition:
+      opacity 600ms var(--ease-emphasized) calc(var(--n, 0) * 80ms),
+      translate 900ms var(--ease-emphasized) calc(var(--n, 0) * 80ms);
+  }
+  [data-reveal="up"][data-in] {
+    opacity: 1;
+    translate: none;
+  }
+  /* A device comes up onto its field. */
+  [data-reveal="stand"] {
+    opacity: 0;
+    translate: 0 18%;
+    scale: 0.94;
+    transition:
+      opacity 500ms ease 120ms,
+      translate 1200ms var(--ease-emphasized) 120ms,
+      scale 1200ms var(--ease-emphasized) 120ms;
+  }
+  [data-reveal="stand"][data-in] {
+    opacity: 1;
+    translate: none;
+    scale: 1;
+  }
+  /* The ring makes a quarter turn, and its way in comes to where it belongs. */
+  [data-reveal="turn"] {
+    rotate: calc(var(--turn, 0deg) - 90deg);
+    transition: rotate 1600ms cubic-bezier(0.65, 0, 0.2, 1);
+  }
+  [data-reveal="turn"][data-in] {
+    rotate: var(--turn, 0deg);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
-  }
-  [data-reveal] {
-    opacity: 1;
-    transform: none;
-    transition: none;
   }
 }

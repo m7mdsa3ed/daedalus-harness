@@ -16,25 +16,30 @@ import {
   _setHostClaimWaitForTest,
   actionFor,
   attachCdpRelay,
+  onThreadBrowser,
   openRelayCount,
   parseCdpRelayPath,
   relaySessions,
   type CdpRelayDeps,
 } from "../src/browser-cdp.js";
 import type { BrowserServerMessage } from "../src/browser-protocol.js";
+import type { ThreadBrowser } from "../src/protocol.js";
 import { attachBrowserHost, closeBrowserHosts, isClaimWaiting, isClaimed, recheckClaims, setClaimGate } from "../src/browser-hosts.js";
 import { locateChrome } from "../src/browser-status.js";
 import {
   AGENT_VIEWPORT,
   IDLE_MS,
+  _resumeForTest,
   _setLauncherForTest,
   _setNowForTest,
+  agentOpenedTab,
   attachBrowserViewer,
   getOrLaunch,
   isBrowserRunning,
   killProjectBrowsers,
   listTabs,
   runExclusive,
+  shutdownBrowsers,
   sweepBrowsers,
   type BrowserLauncher,
 } from "../src/browsers.js";
@@ -180,11 +185,11 @@ interface Client {
 let nextId = 0;
 /** Every loopback server a test opened, closed in \`after\` so the run exits. */
 const servers: http.Server[] = [];
-async function relayClient(projectId: string, sessionId: string, deps: CdpRelayDeps): Promise<Client> {
+async function relayClient(projectId: string, sessionId: string, deps: CdpRelayDeps, parentId: string | null = null): Promise<Client> {
   const server = http.createServer();
   servers.push(server);
   const wss = new WebSocketServer({ server });
-  wss.on("connection", (ws) => attachCdpRelay(ws, { projectId, sessionId }, deps));
+  wss.on("connection", (ws) => attachCdpRelay(ws, { projectId, sessionId, parentId }, deps));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const frames: Client["frames"] = [];
@@ -225,11 +230,17 @@ class ViewerSocket extends EventEmitter {
   readyState = 1;
   bufferedAmount = 0;
   json: BrowserServerMessage[] = [];
+  closedWith: number | null = null;
   send(data: string | Uint8Array) {
     if (typeof data === "string") this.json.push(JSON.parse(data) as BrowserServerMessage);
   }
-  close() {
+  /** The newest message of this type. */
+  last<T extends BrowserServerMessage["type"]>(type: T) {
+    return this.json.filter((m): m is Extract<BrowserServerMessage, { type: T }> => m.type === type).at(-1);
+  }
+  close(code?: number) {
     if (this.readyState !== 1) return;
+    this.closedWith = code ?? null;
     this.readyState = 3;
     this.emit("close");
   }
@@ -413,6 +424,137 @@ test("relayed input waits behind the panel's input on the same tab", async () =>
   assert.deepEqual(order, ["panel", "agent"]);
   client.ws.close();
   await client.closed;
+});
+
+/** Drive tab T1 of `projectId` once, as an agent of `sessionId`. */
+async function drive(client: Client, session = "S1") {
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 20, button: "left" }, session);
+}
+
+test("where a thread's agent is stays known after it began, and goes with the browser", async () => {
+  const said: [string, ThreadBrowser | null][] = [];
+  onThreadBrowser((id, browser) => said.push([id, browser]));
+  try {
+    const client = await relayClient("p-state", "thread-state", deps());
+    await drive(client);
+    await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 2 }, "S1");
+    assert.equal(said.length, 1, "said when it changes, not for every action");
+    const [id, first] = said[0]!;
+    assert.equal(id, "thread-state");
+    assert.deepEqual({ ...first, since: 0 }, { sessionId: "thread-state", projectId: "p-state", tabId: "T1", on: "server", since: 0 });
+
+    client.ws.close();
+    await client.closed;
+    assert.equal(said.length, 1, "the agent's connection going is not the tab going");
+
+    await killProjectBrowsers("p-state");
+    assert.deepEqual(said.at(-1), ["thread-state", null]);
+
+    // The same browser again is not a new beginning for a device that has shown it.
+    const again = await relayClient("p-state", "thread-state", deps());
+    await drive(again);
+    assert.equal(said.at(-1)?.[1]?.since, first?.since);
+    again.ws.close();
+    await again.closed;
+  } finally {
+    onThreadBrowser(() => {});
+  }
+});
+
+test("a panel opened later starts on the agent's tab, on its parent's thread too, not on the first one", async () => {
+  const host = await getOrLaunch("p-late-panel");
+  // A tab somebody else has in front of the browser.
+  const other = { ...host.tabs.get("T1")!, id: "T0", viewport: null };
+  host.tabs = new Map([["T0", other], ...host.tabs]);
+  host.front = "T0";
+  const client = await relayClient("p-late-panel", "child", deps(), "parent");
+  await drive(client);
+  for (const [sessionId, tab] of [["child", "T1"], ["parent", "T1"], ["stranger", "T0"]] as const) {
+    const viewer = new ViewerSocket();
+    await attachBrowserViewer("p-late-panel", sessionId, viewer as never);
+    assert.equal(viewer.last("front")?.tabId, tab, sessionId);
+    viewer.close();
+  }
+  client.ws.close();
+  await client.closed;
+});
+
+test("a tab an agent asked for is the agent's, whichever of its two notices comes first", async () => {
+  const host = await getOrLaunch("p-opened");
+  agentOpenedTab("p-opened", "T1", "thread-o");
+  assert.deepEqual(host.tabs.get("T1")?.openedBy, { kind: "agent", sessionId: "thread-o" });
+  assert.deepEqual(listTabs("p-opened").tabs[0]?.openedBy, { kind: "agent", sessionId: "thread-o" });
+});
+
+test("a restart sends panels away with a code they come back from, and starts no new Chrome", async () => {
+  const viewer = new ViewerSocket();
+  await attachBrowserViewer("p-restart", null, viewer as never);
+  try {
+    await shutdownBrowsers();
+    assert.equal(viewer.closedWith, 1012);
+    const early = new ViewerSocket();
+    await attachBrowserViewer("p-restart", null, early as never);
+    assert.equal(early.closedWith, 1012, "and so is one that is back too soon");
+    assert.ok(!isBrowserRunning("p-restart"));
+  } finally {
+    _resumeForTest();
+  }
+});
+
+test("a panel of the server's says when a desktop app has the agents", async () => {
+  const viewer = new ViewerSocket();
+  await attachBrowserViewer("p-moved", null, viewer as never);
+  assert.equal(viewer.last("desktop"), undefined);
+  const host = await desktopHost("p-moved");
+  assert.equal(viewer.last("desktop")?.held, true);
+  const late = new ViewerSocket();
+  await attachBrowserViewer("p-moved", null, late as never);
+  assert.equal(late.last("desktop")?.held, true);
+  await host.stop();
+  for (let i = 0; i < 50 && viewer.last("desktop")?.held; i++) await sleep(10);
+  assert.equal(viewer.last("desktop")?.held, false);
+  viewer.close();
+  late.close();
+});
+
+test("an agent whose desktop app goes is somewhere new on the server, and may be asked for again", async () => {
+  const said: (ThreadBrowser | null)[] = [];
+  onThreadBrowser((_, browser) => said.push(browser));
+  try {
+    let there = true;
+    const d = deps({ awaitHost: () => there });
+    const client = await relayClient("p-gone", "thread-gone", d);
+    const first = client.call("Browser.getVersion");
+    const host = await desktopHost("p-gone");
+    await first;
+    await drive(client, "DS1");
+    assert.deepEqual([said.at(-1)?.on, said.at(-1)?.tabId], ["desktop", "DT1"]);
+    const since = said.at(-1)!.since;
+
+    await sleep(5);
+    there = false;
+    await host.stop();
+    assert.equal((await client.closed).code, 1001);
+    assert.equal(said.at(-1), null, "its pages went with it");
+    const next = await relayClient("p-gone", "thread-gone", d);
+    await drive(next);
+    assert.deepEqual([said.at(-1)?.on, said.at(-1)?.tabId], ["server", "T1"]);
+    assert.notEqual(said.at(-1)!.since, since, "another browser is a new beginning");
+    next.ws.close();
+    await next.closed;
+
+    there = true;
+    const back = await relayClient("p-gone", "thread-gone", d);
+    const reply = back.call("Browser.getVersion");
+    const second = await desktopHost("p-gone");
+    assert.deepEqual((await reply).result, { desktop: true }, "it is asked again, and answers");
+    await second.stop();
+    await back.closed;
+  } finally {
+    onThreadBrowser(() => {});
+  }
 });
 
 test("an open relay keeps the browser off the idle sweep; closing it lets the sweep run", async () => {

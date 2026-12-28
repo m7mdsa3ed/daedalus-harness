@@ -1,3 +1,4 @@
+import type { ModelKind, ModelWire } from "./db/index.js";
 import { searchModelsDev } from "./models-dev.js";
 
 /**
@@ -21,6 +22,18 @@ import { searchModelsDev } from "./models-dev.js";
 export interface ProviderModel {
   id: string;
   label?: string;
+  /** What the endpoint itself says of a model that is not a chat model. */
+  facts?: ListedFacts;
+}
+
+/** A model that is not a chat model as its provider lists it, in the shape a
+    profile keeps. */
+interface ListedFacts {
+  kind: ModelKind;
+  wire: ModelWire;
+  modalities: string[];
+  contextWindow?: number;
+  pricing?: { input: number; output: number };
 }
 
 /** A fetch result ready for the profile's `models[]`: the provider's id with
@@ -34,6 +47,9 @@ export interface ProviderModelCandidate {
   maxOutputTokens?: number;
   pricing?: { input: number; output: number };
   modalities?: string[];
+  /** Absent = a chat model, as on a profile's own row. */
+  kind?: ModelKind;
+  wire?: ModelWire;
   /** "providerId/modelId" in models.dev when the metadata came from there. */
   devRef?: string;
   /** Optional user-facing icon URL, carried through the fetch/enrich flow even
@@ -57,6 +73,98 @@ function endpointUrls(base: string, path: string): string[] {
 }
 
 const candidateUrls = (base: string): string[] => endpointUrls(base, "models");
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v) => typeof v === "string") : []);
+const positive = (value: unknown): number | undefined => (typeof value === "number" && value > 0 ? value : undefined);
+
+/** OpenRouter's listing, where a decision model is one that answers in
+    `decisions`, on the gateway wire. Its prices are dollars per token. */
+function openRouterDecision(record: Record<string, unknown>): ListedFacts | undefined {
+  const architecture = record.architecture as { input_modalities?: unknown; output_modalities?: unknown } | undefined;
+  if (!strings(architecture?.output_modalities).includes("decisions")) return undefined;
+  const pricing = record.pricing as { prompt?: unknown; completion?: unknown } | undefined;
+  const perMillion = (value: unknown) => Math.round(Number(value) * 1e12) / 1e6;
+  const [input, output] = [perMillion(pricing?.prompt), perMillion(pricing?.completion)];
+  const contextWindow = positive(record.context_length);
+  return {
+    kind: "decision",
+    wire: "systemone-gateway",
+    modalities: strings(architecture?.input_modalities),
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(input >= 0 && output >= 0 ? { pricing: { input, output } } : {}),
+  };
+}
+
+/** OpenAI lists ids and nothing else, so its speech-to-speech models are known by
+    their name. The ones beside them that translate or transcribe are not. */
+const openAiRealtime = (id: string): ListedFacts | undefined =>
+  /^gpt-realtime(?!.*(whisper|translate|transcribe))/.test(id) ? { kind: "realtime", wire: "openai-realtime", modalities: ["audio", "text"] } : undefined;
+
+const isOpenRouter = (base: string): boolean => URL.canParse(base) && new URL(base).hostname === "openrouter.ai";
+
+/** Google's own API, whose list needs its own header and version. The
+    OpenAI-compatible root under it is an ordinary endpoint. */
+function googleRoot(base: string): string | null {
+  const url = URL.canParse(base) ? new URL(base) : null;
+  return url?.hostname === "generativelanguage.googleapis.com" && !url.pathname.includes("/openai") ? url.origin : null;
+}
+
+/** What a Google model is called for here, by what its list says it can do. The
+    list has no word for transcription, so those are known by their name, and so
+    are the live models that only transcribe or translate. It does
+    not say what a model reads either; Google's guides do. */
+function googleFacts(id: string, methods: string[]): Pick<ListedFacts, "kind" | "wire" | "modalities"> | undefined {
+  if (methods.includes("createDecision")) return { kind: "decision", wire: "gemini", modalities: ["text", "image"] };
+  if (id.includes("transcribe") && methods.includes("generateContent"))
+    return { kind: "transcription", wire: "gemini-interactions", modalities: ["audio"] };
+  if (methods.includes("bidiGenerateContent") && !/transcribe|translate/.test(id))
+    return { kind: "realtime", wire: "gemini-live", modalities: ["audio", "text"] };
+  return undefined;
+}
+
+/** The decision, transcription and live models Google lists. Only those: nothing here
+    speaks the native API to its chat models, so they would be rows no thread
+    could run on. */
+export function parseGoogleModels(body: unknown): ProviderModel[] {
+  const list = (body as { models?: unknown } | null)?.models;
+  return (Array.isArray(list) ? list : []).flatMap((entry: Record<string, unknown> | null) => {
+    const id = typeof entry?.name === "string" ? entry.name.replace(/^models\//, "") : "";
+    const facts = googleFacts(id, strings(entry?.supportedGenerationMethods));
+    if (!id || !facts) return [];
+    const contextWindow = positive(entry?.inputTokenLimit);
+    return [{
+      id,
+      ...(typeof entry?.displayName === "string" && entry.displayName ? { label: entry.displayName } : {}),
+      facts: { ...facts, ...(contextWindow ? { contextWindow } : {}) },
+    }];
+  });
+}
+
+async function fetchGoogleModels(root: string, apiKey: string): Promise<ProviderModel[]> {
+  const url = `${root}/v1beta/models?pageSize=1000`;
+  const res = await fetch(url, {
+    headers: apiKey ? { "x-goog-api-key": apiKey } : {},
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`the provider didn't answer with a model list (${url} → ${res.status})`);
+  const models = parseGoogleModels(await res.json());
+  if (!models.length) throw new Error(`the provider lists no decision, transcription or live models (${url})`);
+  return models;
+}
+
+/** OpenRouter leaves its decision models out of `/models` unless they are asked
+    for by name. A failure costs these models and not the list that was already
+    answered. */
+async function fetchListedDecisions(url: string, headers: Record<string, string>): Promise<ProviderModel[]> {
+  try {
+    const res = await fetch(`${url}?output_modalities=decisions`, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(String(res.status));
+    return parseProviderModels(await res.json()).filter((model) => model.facts);
+  } catch (err) {
+    console.warn(`[models] ${url}: could not list its decision models: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+}
 
 /** The list endpoint's body, in whatever dialect the endpoint speaks: OpenAI's
     `{data: [...]}`, Anthropic's `{data: [{id, display_name}]}`, Ollama's
@@ -84,7 +192,8 @@ export function parseProviderModels(body: unknown): ProviderModel[] {
       continue;
     }
     const label = String(record?.display_name ?? record?.name ?? "").trim();
-    out.push({ id, ...(label && label !== id ? { label } : {}) });
+    const facts = openRouterDecision(record as Record<string, unknown>) ?? openAiRealtime(id);
+    out.push({ id, ...(label && label !== id ? { label } : {}), ...(facts ? { facts } : {}) });
   }
   return out;
 }
@@ -98,14 +207,20 @@ export function parseProviderModels(body: unknown): ProviderModel[] {
  * and endpoints outside those two simply ignore the one that isn't theirs.
  */
 export async function fetchProviderModels(baseUrl: string, apiKey: string): Promise<ProviderModel[]> {
+  const google = googleRoot(baseUrl);
+  if (google) return await fetchGoogleModels(google, apiKey);
   const attempts: string[] = [];
+  /* OpenRouter reads the version header as a request for Anthropic's list: one
+     page of 20, under ids its other endpoints do not take. */
+  const openRouter = isOpenRouter(baseUrl);
+  const headers: Record<string, string> = {
+    ...(apiKey ? { authorization: `Bearer ${apiKey}`, "x-api-key": apiKey } : {}),
+    ...(openRouter ? {} : { "anthropic-version": "2023-06-01" }),
+  };
   for (const url of candidateUrls(baseUrl)) {
     try {
       const res = await fetch(url, {
-        headers: {
-          ...(apiKey ? { authorization: `Bearer ${apiKey}`, "x-api-key": apiKey } : {}),
-          "anthropic-version": "2023-06-01",
-        },
+        headers,
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
@@ -113,7 +228,11 @@ export async function fetchProviderModels(baseUrl: string, apiKey: string): Prom
         continue;
       }
       const models = parseProviderModels(await res.json());
-      if (models.length) return models;
+      if (models.length) {
+        const known = new Set(models.map((model) => model.id));
+        const decisions = openRouter ? await fetchListedDecisions(url, headers) : [];
+        return [...models, ...decisions.filter((model) => !known.has(model.id))];
+      }
       attempts.push(`${url} → no models in the response`);
     } catch (err) {
       attempts.push(`${url} → ${err instanceof Error ? err.message : String(err)}`);
@@ -239,7 +358,9 @@ export async function enrichProviderModels(models: ProviderModel[]): Promise<Pro
       } catch {
         // models.dev is unreachable or malformed — the bare candidate stands.
       }
-      return candidate;
+      /* What the provider says of a model that is not a chat model wins:
+         models.dev has no word for one, and calls it a chat model. */
+      return model.facts ? { ...candidate, reasoningEfforts: [], ...model.facts } : candidate;
     }),
   );
 }

@@ -11,12 +11,17 @@ use crate::{
     ui::{self, Glyph, Input, col, icon, row},
 };
 use gpui_kit::{
+    base::FocusTrapElement as _,
     component::input::{self, InputEvent, InputState},
     prelude::FluentBuilder as _,
     *,
 };
 use std::{cell::Cell, rc::Rc};
 use web_time::Instant;
+
+// The Tab key in a panel. Bound for its own context, which is nearer than the window's: what is not wanted here
+// goes on to that one, and the trap keeps it inside.
+actions!(floating, [NextLine, PreviousLine]);
 
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -214,6 +219,33 @@ impl Entry {
     fn stop(&self) -> Option<&Item> {
         self.line().filter(|i| !i.disabled)
     }
+    /// Whether the arrows come to it while this is typed.
+    fn lands(&self, needle: &str) -> bool {
+        match self {
+            Entry::Choice { names, .. } => needle.is_empty() && !names.is_empty(),
+            Entry::Marks(marks, _) => needle.is_empty() && marks.iter().any(|m| m.2),
+            _ => self.stop().is_some_and(|i| i.found_by(needle)),
+        }
+    }
+}
+
+/// The choice beside the one that is on, round from one end to the other.
+fn beside(on: Option<usize>, count: usize, by: isize) -> usize {
+    match on.filter(|n| *n < count) {
+        Some(n) => (n as isize + by).rem_euclid(count as isize) as usize,
+        None if by < 0 => count.saturating_sub(1),
+        None => 0,
+    }
+}
+
+/// The mark this many away among those that can be taken. By nothing, it is the one the keys are on.
+fn mark_from(marks: &[(Glyph, SharedString, bool)], at: usize, by: isize) -> usize {
+    let on = |n: usize| marks.get(n).is_some_and(|m| m.2);
+    if by == 0 {
+        return if on(at) { at } else { marks.iter().position(|m| m.2).unwrap_or(0) };
+    }
+    let start = mark_from(marks, at, 0);
+    (1..=marks.len()).map(|step| beside(Some(start), marks.len(), by * step as isize)).find(|n| on(*n)).unwrap_or(start)
 }
 
 impl gpui_kit::prelude::FluentBuilder for Item {}
@@ -227,6 +259,7 @@ pub struct Menu {
     panel: bool,
     opened: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     closed: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    escaped: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     answer: Option<Answer>,
 }
 
@@ -265,6 +298,11 @@ impl Menu {
     /// Run once, when the menu goes away.
     pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.closed = Some(Rc::new(f));
+        self
+    }
+    /// Run ahead of that when it is Escape that sends it away: what was being written in it is not wanted.
+    pub fn on_escape(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.escaped = Some(Rc::new(f));
         self
     }
     pub fn section(mut self, name: impl Into<SharedString>) -> Self {
@@ -349,6 +387,8 @@ struct Page {
     /// The lines that were followed to get here.
     path: Vec<SharedString>,
     cursor: Option<usize>,
+    /// Which mark of a row of them the arrows are on.
+    mark: usize,
     query: Option<Entity<InputState>>,
     scroll: ScrollHandle,
     glider: Glider,
@@ -359,13 +399,16 @@ struct Page {
 
 impl Page {
     fn new(path: Vec<SharedString>, fresh: bool) -> Self {
-        Self { path, cursor: None, query: None, scroll: ScrollHandle::new(), glider: Glider::default(), born: Instant::now(), fresh }
+        Self { path, cursor: None, mark: 0, query: None, scroll: ScrollHandle::new(), glider: Glider::default(), born: Instant::now(), fresh }
     }
 }
 
 struct Open {
     kind: Kind,
     from: Bounds<Pixels>,
+    /// Where that control is now, for one that says so. It may move under an open panel: a phone's keyboard goes
+    /// away as the panel takes the caret, and the message box comes down after it.
+    seat: Option<ui::Seat>,
     corner: From,
     /// The control's own corners, which the panel's come from.
     round: f32,
@@ -389,6 +432,8 @@ struct Open {
     leaving: Option<Page>,
     typed: (String, Instant),
     back: Option<FocusHandle>,
+    /// It has yet to give the keys to something in it.
+    seeks: bool,
 }
 
 pub struct Floating {
@@ -410,6 +455,7 @@ impl Global for Host {}
 
 pub fn init(cx: &mut App) -> Entity<Floating> {
     let sheets = crate::sheet::init(cx);
+    cx.bind_keys([KeyBinding::new("tab", NextLine, Some("Floating")), KeyBinding::new("shift-tab", PreviousLine, Some("Floating"))]);
     let host = cx.new(|cx| Floating { open: None, sheets, focus: cx.focus_handle() });
     cx.set_global(Host(host.clone()));
     host
@@ -426,9 +472,33 @@ pub fn menu(from: Bounds<Pixels>, corner: From, round: f32, build: Build, window
     with(window, cx, |host, window, cx| host.show(Kind::Menu(build), from, corner, round, window, cx));
 }
 
+/// The same out of a control that says where it is, which the menu then stays with.
+pub fn menu_on(seat: ui::Seat, corner: From, round: f32, build: Build, window: &mut Window, cx: &mut App) {
+    with(window, cx, |host, window, cx| {
+        host.show(Kind::Menu(build), seat.get(), corner, round, window, cx);
+        if let Some(open) = &mut host.open {
+            open.seat = Some(seat);
+        }
+    });
+}
+
 /// Open a menu where the pointer is.
 pub fn menu_at(at: Point<Pixels>, build: Build, window: &mut Window, cx: &mut App) {
     menu(Bounds::new(at, size(px(2.), px(2.))), From::TopLeft, 8., build, window, cx);
+}
+
+/// Open a menu under something the keyboard is on: a row, or whatever stands at these bounds.
+pub fn menu_by_key(bounds: Bounds<Pixels>, build: Build, window: &mut Window, cx: &mut App) {
+    // A message may be taller than the window, and its foot out of sight.
+    let foot = bounds.bottom().clamp(Pixels::ZERO, crate::platform::room(window).height);
+    menu_at(point(bounds.left() + px(12.), foot), build, window, cx);
+}
+
+/// The keys that open the menu of what the keyboard is on.
+pub fn menu_key(stroke: &Keystroke) -> bool {
+    let m = stroke.modifiers;
+    let named = if m.shift { stroke.key == "f10" } else { matches!(stroke.key.as_str(), "menu" | "contextmenu") };
+    named && !(m.control || m.alt || m.platform)
 }
 
 /// A panel in the middle of the window. It grows out of whatever was open, or out of the pointer.
@@ -476,6 +546,12 @@ pub fn close(window: &mut Window, cx: &mut App) {
     with(window, cx, |host, window, cx| host.shut(window, cx));
 }
 
+/// What Escape does: back to the page of the menu that led here, or away.
+#[cfg(target_family = "wasm")]
+pub fn escape(window: &mut Window, cx: &mut App) {
+    with(window, cx, |host, window, cx| host.escape(window, cx));
+}
+
 /// Whether anything is open over the page. What the pointer rests on says nothing over one.
 pub fn busy() -> bool {
     HELD.get().is_some()
@@ -493,22 +569,35 @@ pub fn holds(from: Bounds<Pixels>) -> bool {
     HELD.get().is_some_and(|held| held.origin == from.origin)
 }
 
-/// A right click opens a menu on it.
+/// A right click opens a menu on it, and so does a finger that is held: GPUI makes the one out of the other.
+/// The keys for it (`menu_key`) do the same while it, or something in it, has the keyboard.
 pub trait Contextual: InteractiveElement + Sized {
-    fn context(self, build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static) -> Self {
-        let build: Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu> = Rc::new(build);
-        self.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+    fn context(self, build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static) -> Self;
+}
+
+/// `seat` is where the element says it is drawn.
+fn contextual<E: InteractiveElement>(el: E, seat: ui::Seat, build: Build) -> E {
+    let by_key = build.clone();
+    el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        menu_at(event.position, with_marked(&build, window, cx), window, cx)
+    })
+    .on_key_down(move |event, window, cx| {
+        if menu_key(&event.keystroke) {
             cx.stop_propagation();
-            // Words that are marked are what a right click on them is about, whatever they stand in.
-            let marked = gpui_kit::base::TextSelection::selected_text(window, cx);
-            let build = build.clone();
-            let whole: Build = Rc::new(move |menu, window, cx| {
-                let menu = if marked.trim().is_empty() { menu } else { menu.item(copies("Copy selection", marked.clone())).separator() };
-                build(menu, window, cx)
-            });
-            menu_at(event.position, whole, window, cx)
-        })
-    }
+            menu_by_key(seat.get(), with_marked(&by_key, window, cx), window, cx)
+        }
+    })
+}
+
+/// Words that are marked are what a right click on them is about, whatever they stand in.
+fn with_marked(build: &Build, window: &mut Window, cx: &mut App) -> Build {
+    let marked = gpui_kit::base::TextSelection::selected_text(window, cx);
+    let build = build.clone();
+    Rc::new(move |menu, window, cx| {
+        let menu = if marked.trim().is_empty() { menu } else { menu.item(copies("Copy selection", marked.clone())).separator() };
+        build(menu, window, cx)
+    })
 }
 
 /// A row that puts something on the clipboard.
@@ -546,21 +635,53 @@ pub fn edits(focus: FocusHandle) -> impl Fn(Menu, &mut Window, &mut App) -> Menu
             .item(act("Select all", None, "secondary-a", || Box::new(input::SelectAll)))
     }
 }
-impl<E: InteractiveElement> Contextual for E {}
+impl<E: InteractiveElement + ParentElement> Contextual for E {
+    fn context(self, build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static) -> Self {
+        let seat = ui::Seat::default();
+        let seen = seat.clone();
+        contextual(self, seat, Rc::new(build)).child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+    }
+}
+
+impl Contextual for ui::Button {
+    fn context(self, build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static) -> Self {
+        let seat = ui::Seat::default();
+        contextual(self.seated(seat.clone()), seat, Rc::new(build))
+    }
+}
 
 const PAD: f32 = 6.;
 const EDGE: f32 = 8.;
 const GAP: f32 = 8.;
 
+/// How high a menu of this height stands, and whether that is up from its control. `from` is the control's top and
+/// height, and `seen` the part of the window nothing lies over: a phone's status bar is above it, its keyboard below.
+/// A panel stands clear of its control, any other menu starts over it.
+fn level(from: (f32, f32), height: f32, seen: (f32, f32), panel: bool, down: bool) -> (f32, bool) {
+    let (below, over) = if panel { (from.0 + from.1 + GAP, from.0 - GAP - height) } else { (from.0, from.0 + from.1 - height) };
+    let least = seen.0 + EDGE;
+    // Only the end it grows towards is asked: a control may itself stand closer to the bar than a menu does.
+    let y = if down { if below + height <= seen.1 - EDGE { below } else { over } } else if over >= least { over } else { below };
+    (y.clamp(least, (seen.1 - height - EDGE).max(least)), y == over && y != below)
+}
+
 impl Floating {
     fn show(&mut self, kind: Kind, from: Bounds<Pixels>, corner: From, round: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.farewell(window, cx);
+        // The keys over words a finger has picked would lie over this.
+        gpui_kit::base::TextSelection::close_edit_menu(window, cx);
         let last = self.open.take();
         // Whoever had the caret before any of this gets it back after all of it.
-        let back = last.as_ref().and_then(|o| o.back.clone()).or_else(|| window.focused(cx).filter(|f| *f != self.focus));
+        // One on its way out has given it back already, and it may have gone on from there.
+        let now = window.focused(cx).filter(|f| !self.focus.contains(f, window));
+        let back = last.as_ref().filter(|o| !o.closing).and_then(|o| o.back.clone()).or(now);
+        // A finger has no use for the keys, and a caret would bring its keyboard over the dialog.
+        let seeks = !matches!(kind, Kind::Menu(_)) && !ui::finger(window);
         let mut open = Open {
+            seeks,
             kind,
             from,
+            seat: None,
             corner,
             round,
             outline: Outline::new(from),
@@ -584,7 +705,7 @@ impl Floating {
             open.veil.to = 1.;
             // A dialog a menu asked for goes back to where that menu came from.
             if matches!(open.kind, Kind::Dialog { .. }) {
-                (open.from, open.round) = (last.from, last.round);
+                (open.from, open.round, open.seat) = (last.from, last.round, last.seat);
             }
         }
         HELD.set(Some(open.from));
@@ -616,10 +737,23 @@ impl Floating {
         open.veil.to = 0.;
         let back = open.back.clone();
         let held = self.focus.contains_focused(window, cx);
-        if let Some(back) = back.filter(|_| held) {
-            window.focus(&back, cx);
+        if held {
+            // Kept by something that is not there any more, the keys would reach nobody: free, Tab starts over.
+            match back.filter(|back| back.is_rendered(window)) {
+                Some(back) => window.focus(&back, cx),
+                None => window.blur(cx),
+            }
         }
         cx.notify();
+    }
+
+    /// Give the keys to the first field of what has just opened, or else to the key it is about. What is in it
+    /// may still be on its way, so it is asked again until the panel `rests`.
+    fn seek(&mut self, rests: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let own = self.focus.clone();
+        let Some(open) = self.open.as_mut().filter(|o| o.seeks && !o.closing) else { return };
+        // Whoever opened it, or the reader, has put them somewhere.
+        open.seeks = own.is_focused(window) && !lead(&own, window, cx) && !rests;
     }
 
     fn page(&self, window: &mut Window, cx: &mut App) -> Option<(Menu, Option<Item>)> {
@@ -638,10 +772,16 @@ impl Floating {
         self.open.as_ref().and_then(|o| o.page.query.as_ref()).map(|q| q.read(cx).value().trim().to_lowercase()).unwrap_or_default()
     }
 
+    /// A box among the lines of a menu has the caret, so what is typed is for it.
+    fn writing(&self, window: &Window, cx: &App) -> bool {
+        let among = self.open.as_ref().is_some_and(|o| matches!(o.kind, Kind::Menu(_)) && o.page.query.is_none());
+        among && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
+    }
+
     /// The lines that can be landed on, in order.
     fn stops(&self, menu: &Menu, cx: &App) -> Vec<usize> {
         let needle = self.needle(cx);
-        menu.entries.iter().enumerate().filter(|(_, e)| e.stop().is_some_and(|i| i.found_by(&needle))).map(|(n, _)| n).collect()
+        menu.entries.iter().enumerate().filter(|(_, e)| e.lands(&needle)).map(|(n, _)| n).collect()
     }
 
     /// Another page of the same panel is on show.
@@ -708,6 +848,17 @@ impl Floating {
         true
     }
 
+    /// Back to the page that led here, or away.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.out_of_page(window, cx) {
+            return;
+        }
+        if let Some(escaped) = self.page(window, cx).and_then(|(menu, _)| menu.escaped) {
+            window.defer(cx, move |window, cx| escaped(window, cx));
+        }
+        self.shut(window, cx);
+    }
+
     fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((menu, _)) = self.page(window, cx) else { return };
         let stops = self.stops(&menu, cx);
@@ -715,6 +866,9 @@ impl Floating {
         if stops.is_empty() {
             return;
         }
+        // Out of a box among the lines and onto them. The one that narrows them has the caret meanwhile.
+        let keys = open.page.query.as_ref().map_or_else(|| self.focus.clone(), |query| query.focus_handle(cx));
+        window.focus(&keys, cx);
         let now = open.page.cursor.and_then(|c| stops.iter().position(|s| *s == c));
         let last = stops.len() as isize - 1;
         let next = match (now, by) {
@@ -726,6 +880,56 @@ impl Floating {
         open.page.cursor = Some(stops[next as usize]);
         open.page.scroll.scroll_to_item(stops[next as usize]);
         cx.notify();
+    }
+
+    /// What the Tab key does in a menu: through the controls that something in it draws for itself, and then along
+    /// the lines. False where there is no menu, and the key goes from control to control.
+    fn tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.open.as_ref().is_some_and(|o| matches!(o.kind, Kind::Menu(_))) {
+            return false;
+        }
+        let Some((menu, _)) = self.page(window, cx) else { return false };
+        let stops = self.stops(&menu, cx);
+        let Some(open) = &self.open else { return false };
+        let (cursor, keys) = (open.page.cursor, open.page.query.as_ref().map_or_else(|| self.focus.clone(), |query| query.focus_handle(cx)));
+        let from = window.focused(cx);
+        let among = from.as_ref().is_some_and(|f| *f != keys && *f != self.focus);
+        // Past the last line it comes to the controls again.
+        if among || by > 0 && cursor.is_none_or(|c| stops.last() == Some(&c)) {
+            if by > 0 { window.focus_next(cx) } else { window.focus_prev(cx) }
+            let now = window.focused(cx);
+            if now != from && now.is_some_and(|f| f != keys && f != self.focus && self.focus.contains(&f, window)) {
+                if let Some(open) = &mut self.open {
+                    open.page.cursor = None;
+                }
+                cx.notify();
+                return true;
+            }
+            window.focus(from.as_ref().unwrap_or(&keys), cx);
+        }
+        self.walk(by, window, cx);
+        true
+    }
+
+    /// Left and right on a line of choices or of marks. False where the line has neither.
+    fn across(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((menu, _)) = self.page(window, cx) else { return false };
+        let Some(open) = &mut self.open else { return false };
+        match open.page.cursor.and_then(|at| menu.entries.get(at)) {
+            Some(Entry::Choice { names, on, pick, .. }) if !names.is_empty() => {
+                let (pick, to, host) = (pick.clone(), beside(*on, names.len(), by), cx.entity());
+                window.defer(cx, move |window, cx| {
+                    pick(to, window, cx);
+                    host.update(cx, |_, cx| cx.notify());
+                });
+            }
+            Some(Entry::Marks(marks, _)) => {
+                open.page.mark = mark_from(marks, open.page.mark, by);
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Do what the line says. The host is let go of first, because what it does may open something.
@@ -751,6 +955,17 @@ impl Floating {
                     click(event, window, cx);
                 }
             }
+            Some(Entry::Choice { names, on, pick, .. }) if !names.is_empty() => {
+                pick(beside(*on, names.len(), 1), window, cx);
+                host.update(cx, |_, cx| cx.notify());
+            }
+            Some(Entry::Marks(marks, pick)) => {
+                let n = mark_from(marks, host.read(cx).open.as_ref().map_or(0, |o| o.page.mark), 0);
+                if marks.get(n).is_some_and(|m| m.2) {
+                    close(window, cx);
+                    pick(n, window, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -758,6 +973,8 @@ impl Floating {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let submit = match self.open.as_ref().map(|o| &o.kind) {
             Some(Kind::Dialog { submit, .. }) => submit.clone(),
+            // In a box among the lines it is being done, whatever line the pointer was last on.
+            Some(Kind::Menu(_)) if self.writing(window, cx) => return self.shut(window, cx),
             Some(Kind::Menu(_)) => {
                 let Some((menu, _)) = self.page(window, cx) else { return };
                 // What is typed picks the first it finds.
@@ -784,25 +1001,28 @@ impl Floating {
         }
         match event.keystroke.key.as_str() {
             // A view that has the caret answers this itself. Without it, nothing else would.
-            "escape" => {
-                if !self.out_of_page(window, cx) {
-                    self.shut(window, cx);
-                }
-            }
+            "escape" => self.escape(window, cx),
+            // A control in it that has the keys is what they are for. A box to write in says Enter as an action.
+            "enter" | "space" if !self.focus.is_focused(window) => return,
+            // Held down since before this opened, it would take whatever has just come under it.
+            "enter" | "space" if event.is_held => {}
             "enter" => self.enter(window, cx),
             _ if !menu => return,
-            // What is typed into a search box is for the box.
-            key if self.open.as_ref().is_some_and(|o| o.page.query.is_some()) && !matches!(key, "down" | "up" | "tab") => return,
+            // What is typed into a box is for the box.
+            key if (self.writing(window, cx) || self.open.as_ref().is_some_and(|o| o.page.query.is_some())) && !matches!(key, "down" | "up") => return,
             "space" => self.enter(window, cx),
-            "down" | "tab" if !m.shift => self.walk(1, window, cx),
-            "up" | "tab" => self.walk(-1, window, cx),
+            "down" => self.walk(1, window, cx),
+            "up" => self.walk(-1, window, cx),
             "home" => self.walk(isize::MIN, window, cx),
             "end" => self.walk(isize::MAX, window, cx),
             "left" => {
-                self.out_of_page(window, cx);
+                if !self.across(-1, window, cx) {
+                    self.out_of_page(window, cx);
+                }
             }
             "right" => {
-                if let Some((menu, _)) = self.page(window, cx)
+                if !self.across(1, window, cx)
+                    && let Some((menu, _)) = self.page(window, cx)
                     && let Some(at) = self.open.as_ref().and_then(|o| o.page.cursor)
                     && matches!(menu.entries.get(at), Some(Entry::Page(..)))
                 {
@@ -914,6 +1134,7 @@ impl Floating {
     fn menu(&mut self, c: &Colors, view: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<(f32, bool, AnyElement)> {
         let (menu, head) = self.page(window, cx)?;
         let needle = self.needle(cx);
+        let bar = crate::platform::covered(window).0;
         let open = self.open.as_ref()?;
         let age = open.page.born.elapsed().as_secs_f32();
         if age < 0.6 && open.page.fresh && !motion::calm() {
@@ -923,9 +1144,9 @@ impl Floating {
         let panel = menu.panel;
         // A settings panel stands clear of the line it came from, which goes on saying what is set.
         let room = if panel {
-            let clear = f32::from(open.from.top()).max(view - f32::from(open.from.bottom())) - GAP - EDGE;
+            let clear = (f32::from(open.from.top()) - bar).max(view - f32::from(open.from.bottom())) - GAP - EDGE;
             clear - crate::theme::scale() * (if head.is_some() { 36. } else { 0. } + if query.is_some() { 42. } else { 0. }) - 2.
-        } else { (view * 0.62).min(440. * crate::theme::scale()) };
+        } else { ((view - bar) * 0.62).min(440. * crate::theme::scale()) };
         let danger = open.page.cursor.and_then(|at| menu.entries.get(at)).and_then(Entry::line).is_some_and(|i| i.danger);
         // Every entry keeps its place in the list, so an index means the same thing to the arrows,
         // the pointer and the scroll.
@@ -966,22 +1187,21 @@ impl Floating {
                     let pick = pick.clone();
                     let wide = names.iter().map(|n| n.len()).sum::<usize>() > 14;
                     let title = row().gap(px(10.)).flex_1().when_some(*glyph, |d, g| d.child(icon(g, 16., c.muted_fg))).child(div().text_size(px(13.5)).child(label.clone()));
-                    let track = ui::segmented(("choice", n), names.clone(), on.unwrap_or(usize::MAX), move |n, window, cx| pick(n, window, cx));
-                    let base = div().px(px(10.)).py(px(4.));
+                    let track = ui::segmented(("choice", n), names.clone(), on.unwrap_or(usize::MAX), move |n, window, cx| pick(n, window, cx)).skip();
+                    let base = div().relative().px(px(10.)).py(px(4.)).when(open.page.cursor == Some(n), |d| d.child(glider.mark(n)));
                     if wide { base.child(col().gap(px(6.)).child(title).child(track.fill())).into_any_element() } else { base.child(row().min_h(px(26.)).gap(px(10.)).child(title).child(track)).into_any_element() }
                 }
-                Entry::Marks(marks, pick) if needle.is_empty() => row()
-                    .px(px(4.))
-                    .py(px(2.))
-                    .gap(px(4.))
-                    .children(marks.iter().enumerate().map(|(n, (glyph, name, on))| {
+                Entry::Marks(marks, pick) if needle.is_empty() => {
+                    let under = (open.page.cursor == Some(n)).then(|| mark_from(marks, open.page.mark, 0));
+                    let keys = marks.iter().enumerate().map(|(n, (glyph, name, on))| {
                         let pick = pick.clone();
-                        ui::key(("mark", n), glyph, name.clone()).disabled(!on).on_click(move |_, window, cx| {
+                        ui::key(("mark", n), glyph, name.clone()).disabled(!on).skip().held(under == Some(n)).on_click(move |_, window, cx| {
                             close(window, cx);
                             pick(n, window, cx)
                         })
-                    }))
-                    .into_any_element(),
+                    });
+                    row().px(px(4.)).py(px(2.)).gap(px(4.)).children(keys).into_any_element()
+                }
                 Entry::Body(draw) if needle.is_empty() => div().w_full().flex_shrink_0().child(draw(window, cx)).into_any_element(),
                 _ => div().into_any_element(),
             };
@@ -1058,6 +1278,31 @@ impl Floating {
     }
 }
 
+/// Put the keys on the first field in this box, or else on the key it is about. Says whether there was either.
+fn lead(within: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+    let (mut main, mut grave) = (None, None);
+    let mut seen: Vec<FocusHandle> = Vec::new();
+    // GPUI hands out the stops of the Tab key one after the other, and only the last of them is told.
+    loop {
+        window.focus_next(cx);
+        let Some(now) = window.focused(cx).filter(|f| f != within && within.contains(f, window) && !seen.contains(f)) else { break };
+        let stack = window.context_stack();
+        if stack.iter().any(|c| c.contains("Input")) {
+            return true;
+        }
+        let own = |name: &str| stack.last().is_some_and(|c| c.contains(name));
+        if own(ui::MAIN) {
+            main.get_or_insert(now.clone());
+        } else if own(ui::GRAVE) {
+            grave.get_or_insert(now.clone());
+        }
+        seen.push(now);
+    }
+    let found = main.or(grave);
+    window.focus(found.as_ref().unwrap_or(within), cx);
+    found.is_some()
+}
+
 /// The page a path leads to and the line that led there, built afresh so it says what is true now.
 fn resolve(build: &Build, path: &[SharedString], window: &mut Window, cx: &mut App) -> (Menu, Option<Item>) {
     let mut menu = build(Menu::default(), window, cx);
@@ -1088,9 +1333,20 @@ impl Floating {
         let c = colors(cx);
         let view = crate::platform::room(window);
         let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        // The page goes on under a phone's status bar. What opens over it does not.
+        let bar = crate::platform::covered(window).0;
         let scale = crate::theme::scale();
+        if let Some(open) = &mut self.open
+            && let Some(seat) = &open.seat
+        {
+            // Only its place: what it says, and so its width, may change with what is picked here.
+            open.from.origin = seat.get().origin;
+        }
         let kind = self.open.as_ref().map(|o| o.kind.clone());
         let own_keys = matches!(kind, Some(Kind::View { .. }));
+        let lines = matches!(kind, Some(Kind::Menu(_)));
+        // A dialog that Enter does nothing for leaves it to the box that is written in.
+        let enters = lines || matches!(kind, Some(Kind::Dialog { submit: Some(_), .. }));
         let mut panel = false;
         let (width, dialog, body) = match kind {
             None => return div(),
@@ -1101,8 +1357,8 @@ impl Floating {
                 }
                 None => return div(),
             },
-            Some(Kind::Dialog { width, draw, .. }) => (width, true, div().id("dialog").role(Role::Dialog).w_full().max_h(gpui_kit::px(vh - 48.)).overflow_y_scroll().p(px(20.)).child(draw(window, cx)).into_any_element()),
-            Some(Kind::View { width, view, hung, .. }) => (width, !hung, div().w_full().max_h(gpui_kit::px(vh - 48.)).child(view).into_any_element()),
+            Some(Kind::Dialog { width, draw, .. }) => (width, true, div().id("dialog").role(Role::Dialog).w_full().max_h(gpui_kit::px(vh - bar - 48.)).overflow_y_scroll().p(px(20.)).child(draw(window, cx)).into_any_element()),
+            Some(Kind::View { width, view, hung, .. }) => (width, !hung, div().w_full().max_h(gpui_kit::px(vh - bar - 48.)).child(view).into_any_element()),
         };
         // The page that was turned away from, drawn once more where it stood.
         let gone = match self.open.as_mut().and_then(|o| o.leaving.take().filter(|_| !o.closing && !o.slide.resting() && !motion::calm())) {
@@ -1122,28 +1378,31 @@ impl Floating {
         let host = div()
             .id("float")
             .key_context("Floating")
-            .track_focus(&self.focus)
-            // A box that is being typed in answers these itself unless it is asked first.
             .on_key_down(cx.listener(Self::key))
-            .when(!own_keys, |d| {
+            .on_action(cx.listener(|this, _: &NextLine, window, cx| if !this.tab(1, window, cx) { cx.propagate() }))
+            .on_action(cx.listener(|this, _: &PreviousLine, window, cx| if !this.tab(-1, window, cx) { cx.propagate() }))
+            // A box that is being typed in answers these itself unless it is asked first.
+            .when(lines, |d| {
                 d.capture_action(cx.listener(|this, _: &input::MoveUp, window, cx| {
-                        this.walk(-1, window, cx);
-                        cx.stop_propagation();
-                    }))
-                    .capture_action(cx.listener(|this, _: &input::MoveDown, window, cx| {
-                        this.walk(1, window, cx);
-                        cx.stop_propagation();
-                    }))
-                    .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
-                        if !this.out_of_page(window, cx) {
-                            this.shut(window, cx);
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
-                        this.enter(window, cx);
-                        cx.stop_propagation();
-                    }))
+                    this.walk(-1, window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &input::MoveDown, window, cx| {
+                    this.walk(1, window, cx);
+                    cx.stop_propagation();
+                }))
+            })
+            .when(!own_keys, |d| {
+                d.capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                    this.escape(window, cx);
+                    cx.stop_propagation();
+                }))
+            })
+            .when(enters, |d| {
+                d.capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                    this.enter(window, cx);
+                    cx.stop_propagation();
+                }))
             });
         let Some(open) = &mut self.open else { return div() };
         let width = (width * scale).min(vw - EDGE * 2.);
@@ -1153,16 +1412,15 @@ impl Floating {
             let end = if open.closing {
                 from
             } else if dialog {
-                [(vw - width) / 2., if own_keys { (vh * 0.12).min(vh - height - EDGE).max(EDGE) } else { ((vh - height) * 0.42).max(24.) }, width, height]
+                [(vw - width) / 2., bar + if own_keys { ((vh - bar) * 0.12).min(vh - bar - height - EDGE).max(EDGE) } else { ((vh - bar - height) * 0.42).max(24.) }, width, height]
             } else {
                 let room = |at: f32, size: f32, whole: f32| at >= EDGE && at + size <= whole - EDGE;
                 let (left, right) = (from[0], from[0] + from[2] - width);
                 let x = if matches!(open.corner, From::TopLeft | From::BottomLeft) { if room(left, width, vw) { left } else { right } } else if room(right, width, vw) { right } else { left };
-                let (top, bottom) = if panel { (from[1] + from[3] + GAP, from[1] - GAP - height) } else { (from[1], from[1] + from[3] - height) };
                 let down = matches!(open.corner, From::TopLeft | From::TopRight);
-                let y = if down { if room(top, height, vh) { top } else { bottom } } else if room(bottom, height, vh) { bottom } else { top };
-                (open.above, open.right) = (y == bottom && y != top, x == right && x != left);
-                [x.clamp(EDGE, (vw - width - EDGE).max(EDGE)), y.clamp(EDGE, (vh - height - EDGE).max(EDGE)), width, height]
+                let (y, above) = level((from[1], from[3]), height, (bar, vh), panel, down);
+                (open.above, open.right) = (above, x == right && x != left);
+                [x.clamp(EDGE, (vw - width - EDGE).max(EDGE)), y, width, height]
             };
             open.outline.go(motion::whole(end, window), seconds, if open.closing { SHUT } else { OPEN });
             open.radius.to = if open.closing { open.round } else if dialog { 20. } else if panel { 18. } else { 16. };
@@ -1183,14 +1441,25 @@ impl Floating {
             self.open = None;
             return div();
         }
+        if open.seeks && !open.closing {
+            // What is in it can be found once it has been drawn.
+            let host = cx.entity();
+            window.defer(cx, move |window, cx| host.update(cx, |host, cx| host.seek(still, window, cx)));
+        }
         let raw = gpui_kit::px;
         let [x, y, w, h] = open.outline.at();
         let (veil, ink, slide, closing) = (open.veil.at.clamp(0., 1.), open.ink.at.clamp(0., 1.), open.slide.at, open.closing);
         let (above, right, dim) = (open.above, open.right, open.dim.at.clamp(0., 1.));
         let turned = (1. - slide.abs()).clamp(0., 1.);
         let known = open.height.clone();
+        let (seat, from) = (open.seat.clone().filter(|_| !closing), open.from.origin);
         let measure = canvas(
             move |bounds, window, _| {
+                // The page has been laid out by now, and its control may have gone on since this was drawn.
+                if let Some(now) = seat.as_ref().map(|seat| seat.get()).filter(|now| now.origin != from) {
+                    HELD.set(Some(now));
+                    window.request_animation_frame();
+                }
                 let height = f32::from(bounds.size.height);
                 if known.get().is_none_or(|h| (h - height).abs() > 0.4) {
                     known.set(Some(height));
@@ -1260,7 +1529,9 @@ impl Floating {
                             .opacity(ink * (turned * 1.4).min(1.))
                             .child(measure.absolute().inset_0())
                             .child(body),
-                    ),
+                    )
+                    // The Tab key goes round in it for as long as it is open.
+                    .focus_trap("float", &self.focus),
             )
     }
 }
@@ -1272,6 +1543,21 @@ mod tests {
 
     fn shape(menu: &Menu) -> String {
         menu.entries.iter().map(|e| match e { Entry::Label(_) => 'l', Entry::Rule => '-', Entry::Section(_) => 's', Entry::Note { .. } => 'n', Entry::Item(_) => 'i', Entry::Page(..) => 'p', Entry::Choice { .. } => 'c', Entry::Marks(..) => 'm', Entry::Body(_) => 'b' }).collect()
+    }
+
+    #[test]
+    fn a_menu_keeps_clear_of_the_status_bar_and_of_the_keyboard() {
+        let seen = (40., 800.);
+        // Under its control where there is room, and up from it where there is not.
+        assert_eq!(level((60., 36.), 300., seen, false, true), (60., false));
+        assert_eq!(level((700., 36.), 300., seen, false, true), (436., true));
+        assert_eq!(level((700., 36.), 300., seen, true, false), (392., true));
+        // As tall as what is over its control, a panel stops below the bar.
+        assert_eq!(level((700., 36.), 644., seen, true, false), (48., true));
+        // The keys at the top of a phone's page are closer to the bar than a menu may be. It still hangs down from them.
+        assert_eq!(level((46., 36.), 300., seen, false, true), (48., false));
+        // Taller than all there is: its top is what can be read.
+        assert_eq!(level((400., 36.), 900., seen, false, true).0, 48.);
     }
 
     #[test]
@@ -1293,6 +1579,191 @@ mod tests {
         let menu = menu.item(Item::new("Locked").disabled(true));
         let lands: Vec<usize> = menu.entries.iter().enumerate().filter(|(_, e)| e.stop().is_some()).map(|(n, _)| n).collect();
         assert_eq!(lands, [1, 3]);
+    }
+
+    #[test]
+    fn choices_go_round_and_marks_pass_over_what_cannot_be_taken() {
+        assert_eq!((beside(Some(2), 3, 1), beside(Some(0), 3, -1), beside(None, 3, 1), beside(None, 3, -1)), (0, 2, 0, 2));
+        let marks = [false, true, false, true].map(|on| (i!("x"), SharedString::default(), on));
+        assert_eq!([(0, 0), (1, 1), (3, 1), (1, -1)].map(|(at, by)| mark_from(&marks, at, by)), [1, 3, 1, 3]);
+    }
+
+    #[test]
+    fn the_menu_key_is_spelled_three_ways() {
+        let opens = |keys: &'static str| menu_key(&Keystroke::parse(keys).unwrap());
+        assert!(opens("shift-f10") && opens("menu") && opens("contextmenu"));
+        assert!(!opens("f10") && !opens("ctrl-shift-f10") && !opens("shift-menu"));
+    }
+
+    type Said = Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A page with one key on it, and what opens over it.
+    struct Stage {
+        host: Entity<Floating>,
+        said: Said,
+    }
+
+    impl Render for Stage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let said = self.said.clone();
+            let row = div().w(px(200.)).context(|menu, _, _| menu.item(Item::new("Rename")));
+            div().size_full().child(row.child(ui::button("behind", "Behind").on_click(move |_, _, _| said.borrow_mut().push("behind".into())))).child(self.host.clone())
+        }
+    }
+
+    fn stage(cx: &mut gpui_kit::TestAppContext) -> (Said, &mut gpui_kit::VisualTestContext) {
+        let host = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            init(cx)
+        });
+        let said = Said::default();
+        let own = said.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let page = cx.new(|_| Stage { host, said: own });
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        (said, cx)
+    }
+
+    /// A page whose key stands as far down as it is told.
+    struct Sinking {
+        host: Entity<Floating>,
+        down: Rc<Cell<f32>>,
+    }
+
+    impl Render for Sinking {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let key = ui::button("opens", "Opens").menu(|menu, _, _| menu.item(Item::new("Rename")));
+            div().size_full().child(div().h(gpui_kit::px(self.down.get()))).child(row().child(key)).child(self.host.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_goes_with_its_control_when_that_moves(cx: &mut gpui_kit::TestAppContext) {
+        let host = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            init(cx)
+        });
+        let down = Rc::new(Cell::new(40.));
+        let (own, told) = (host.clone(), down.clone());
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let page = cx.new(|_| Sinking { host: own, down: told });
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        press(cx, "enter");
+        let top = |cx: &mut gpui_kit::VisualTestContext| host.read_with(cx, |host, _| host.open.as_ref().map(|open| f32::from(open.from.top())));
+        assert_eq!(top(cx), Some(40.));
+        down.set(300.);
+        // One frame moves the key, and the next one the menu.
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(top(cx), Some(300.));
+        assert_eq!(HELD.get().map(|held| f32::from(held.top())), Some(300.));
+    }
+
+    /// Each key goes down and comes up again, which is when a control is clicked.
+    fn press(cx: &mut gpui_kit::VisualTestContext, keys: &'static str) {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_dialog_opens_on_its_key_keeps_the_tab_key_and_gives_the_keyboard_back(cx: &mut gpui_kit::TestAppContext) {
+        let (said, cx) = stage(cx);
+        let (no, yes, enter) = (said.clone(), said.clone(), said.clone());
+        cx.update(|window, cx| {
+            let submit: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, _| enter.borrow_mut().push("submit".into()));
+            dialog(400., Some(submit), move |_, _| {
+                let (no, yes) = (no.clone(), yes.clone());
+                row().child(ui::button("no", "No").on_click(move |_, _, _| no.borrow_mut().push("no".into()))).child(ui::button("yes", "Yes").look(ui::Look::Primary).on_click(move |_, _, _| yes.borrow_mut().push("yes".into()))).into_any_element()
+            }, window, cx)
+        });
+        cx.run_until_parked();
+        // Enter is the key's that has the keyboard, and never the dialog's as well.
+        press(cx, "enter tab enter tab enter shift-tab enter");
+        assert_eq!(*said.borrow(), ["yes", "no", "yes", "no"]);
+        press(cx, "escape enter");
+        assert_eq!(said.borrow().last().map(String::as_str), Some("behind"));
+        assert_eq!(said.borrow().len(), 5);
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_and_the_arrows_go_along_the_lines_of_a_menu(cx: &mut gpui_kit::TestAppContext) {
+        let (said, cx) = stage(cx);
+        let own = said.clone();
+        let build: Build = Rc::new(move |menu, _, _| {
+            let (one, two, sort) = (own.clone(), own.clone(), own.clone());
+            menu.item(Item::new("One").on_click(move |_, _, _| one.borrow_mut().push("one".into())))
+                .choice(None, "Sort", vec!["A".into(), "B".into()], Some(0), move |n, _, _| sort.borrow_mut().push(format!("sort {n}")))
+                .item(Item::new("Two").on_click(move |_, _, _| two.borrow_mut().push("two".into())))
+        });
+        cx.update(|window, cx| menu_at(point(px(20.), px(20.)), build, window, cx));
+        cx.run_until_parked();
+        press(cx, "tab down right enter tab shift-tab tab enter");
+        assert_eq!(*said.borrow(), ["sort 1", "sort 1", "two"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_key_opens_the_menu_of_the_row_the_keyboard_is_in(cx: &mut gpui_kit::TestAppContext) {
+        let (said, cx) = stage(cx);
+        assert!(!busy());
+        press(cx, "shift-f10");
+        assert!(busy());
+        press(cx, "escape");
+        assert!(!busy());
+        press(cx, "enter");
+        assert_eq!(*said.borrow(), ["behind"]);
+    }
+
+    struct Held {
+        clicks: Rc<Cell<usize>>,
+        menu: bool,
+    }
+
+    impl Render for Held {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().id("held").size_full().on_click(move |_, _, _| clicks.set(clicks.get() + 1)).when(self.menu, |d| d.tooltip(ui::tip_of("Its whole name")).context(|menu, _, _| menu.item(Item::new("Rename"))))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_held_finger_opens_the_menu_and_does_not_press_what_it_is_on(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::init(cx);
+            crate::theme::apply(None, cx);
+            init(cx);
+        });
+        for menu in [false, true] {
+            let clicks = Rc::new(Cell::new(0));
+            let (_, cx) = cx.add_window_view(|_, _| Held { clicks: clicks.clone(), menu });
+            let at = point(gpui_kit::px(50.), gpui_kit::px(50.));
+            let touch = |phase| TouchEvent { id: TouchId(1), phase, position: at, predicted_position: None, force: None };
+            cx.simulate_event(touch(TouchPhase::Started));
+            cx.executor().advance_clock(std::time::Duration::from_millis(501));
+            cx.run_until_parked();
+            assert_eq!(busy(), menu);
+            cx.simulate_event(touch(TouchPhase::Ended));
+            assert_eq!(clicks.get(), usize::from(!menu));
+        }
     }
 
     #[test]

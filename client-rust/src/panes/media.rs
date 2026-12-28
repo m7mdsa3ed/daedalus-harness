@@ -3,16 +3,18 @@
 
 use super::{code_pane, name, web::link};
 use crate::{
-    i,
+    i, steps,
     theme::{Colors, MONO, colors, px},
     tools::{self, ToolRef},
     ui::{self, col, icon, row},
+    zoom,
 };
 use gpui_kit::*;
 use serde_json::Value;
 
 /// A picture that came inside the answer, kept decoded with the row that shows it.
-pub fn picture(id: &str, block: &Value, tall: f32, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// It is as large as it fits, and a click looks at it closely.
+pub fn picture(id: &str, title: &'static str, block: &Value, tall: f32, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     use base64::Engine as _;
     let data = block["data"].as_str()?;
     let kind = block["mimeType"].as_str().or(block["mime_type"].as_str())?;
@@ -21,7 +23,20 @@ pub fn picture(id: &str, block: &Value, tall: f32, window: &mut Window, cx: &mut
     });
     let image = held.read(cx).clone()?;
     let c = colors(cx);
-    Some(row().w_full().child(img(image).max_h(px(tall)).max_w_full().rounded(px(9.)).border_1().border_color(c.border).object_fit(ObjectFit::Contain)).into_any_element())
+    let place = row().debug_selector(|| format!("picture-{id}")).w_full();
+    let source = ImageSource::Image(image);
+    let Some(whole) = zoom::measured(&source, window, cx) else { return Some(place.into_any_element()) };
+    let ring = ui::ring(&c);
+    let drawn = img(source.clone()).absolute().inset_0().size_full().rounded(px(9.)).border_1().border_color(c.border).object_fit(ObjectFit::Contain);
+    let pressed = steps::reach(div().id(name(id, "look")).role(Role::Button).aria_label(format!("{title}, open it")).rounded(px(9.)).cursor_pointer(), &c)
+        // The picture would lie over a ring inside its edges.
+        .focus_visible(move |s| s.shadow(ring))
+        .child(drawn)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            zoom::open(title.into(), source.clone(), None, window, cx);
+        });
+    Some(place.child(ui::frame(whole, tall, pressed)).into_any_element())
 }
 
 fn line(glyph: ui::Glyph, words: String, c: &Colors) -> AnyElement {
@@ -32,7 +47,7 @@ fn block(id: &str, block: &Value, window: &mut Window, cx: &mut App) -> Option<A
     let c = colors(cx);
     let kind = block["mimeType"].as_str().unwrap_or_default();
     match block["type"].as_str()? {
-        "image" => Some(picture(id, block, 256., window, cx).unwrap_or_else(|| line(i!("image-off"), format!("Image \u{b7} {kind}"), &c))),
+        "image" => Some(picture(id, "Picture", block, 256., window, cx).unwrap_or_else(|| line(i!("image-off"), format!("Image \u{b7} {kind}"), &c))),
         "audio" => Some(line(i!("file"), format!("Audio \u{b7} {kind} \u{b7} {}", ui::bytes(block["data"].as_str().map_or(0, str::len) as u64 * 3 / 4)), &c)),
         "resource_link" => {
             let uri = block["uri"].as_str()?;

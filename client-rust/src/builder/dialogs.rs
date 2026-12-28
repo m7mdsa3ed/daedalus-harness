@@ -8,6 +8,7 @@ use super::{
     state::Builder,
 };
 use crate::{
+    chips::press,
     dock, float, i,
     route::Route,
     store::{Tone, store},
@@ -107,8 +108,9 @@ impl Render for Publish {
             .child(paper(&self.note, &ink))
             .child(row().child(button("write-note", "Write with AI").look(Look::Outline).glyph(i!("sparkles")).busy(self.writing).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))))
             .child(
-                row()
-                    .id("migrate")
+                press::stop(row().id("migrate"), &ink.c)
+                    .role(Role::CheckBox)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .items_start()
                     .gap(px(8.))
                     .cursor_pointer()
@@ -194,7 +196,7 @@ impl Render for Delete {
                 .gap(px(8.))
                 .child(div().pt(px(2.)).child(icon(i!("triangle-alert"), 15., c.warning)))
                 .child(div().min_w_0().text_size(px(13.)).line_height(px(19.)).child(s))
-                .when_some(goes, |d, id| d.cursor_pointer().hover(|s| s.underline()).on_click(move |_, window, cx| {
+                .when_some(goes, |d, id| press::stop(d, &c).role(Role::Link).cursor_pointer().hover(|s| s.underline()).on_click(move |_, window, cx| {
                     float::close(window, cx);
                     let route = Route::Signals(Some(id.clone()));
                     window.defer(cx, move |window, cx| dock::navigate(route, false, window, cx))

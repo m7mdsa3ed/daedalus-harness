@@ -45,7 +45,11 @@ same recording is sent to.
    `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM's audio server answer.
    Cohere — hosted or self-hosted — is a profile with that base URL and a model id; no Cohere
    code path exists. A vendor with its own request shape (Deepgram, ElevenLabs) is a later wire
-   value, never a guess from the base URL.
+   value, never a guess from the base URL. Google was the first: `gemini-interactions` is its native
+   `/v1beta/interactions`, for `gemini-transcribe-1` (recorded audio; the `-live` models only
+   stream over a socket). The recording goes inline as it was made, since Gemini reads webm, and
+   every request says `store: false`, because Google otherwise keeps it (55 days on a paid key, one
+   on a free one). Measured 2026-12-27 with a 3.8 s clip: 0.7-0.9 s.
 3. **The browser recogniser is what no lane answer means.** With no transcription model on any
    visible profile the lane resolves to nothing and the note is Web Speech, exactly as today.
    With one, the lane's pair answers. The client hook keeps one shape whichever it is.
@@ -76,8 +80,8 @@ same recording is sent to.
 - `MODEL_KINDS` += `"transcription"`, `MODEL_WIRES` += `"openai-transcriptions"`
   (`server/src/db/schema.ts`; both are JSON inside `profiles.models`, so **no `db:push`**), and
   the client's `ModelKind`/`ModelWire` mirror them (`client/src/lib/settings.ts`).
-- `side-models.ts`: `SideLane` += `"transcription"`, `LANES.transcription` with the one wire
-  (`TRANSCRIPTION_WIRE`, read off `transcription.ts` so the lane and the call cannot disagree).
+- `side-models.ts`: `SideLane` += `"transcription"`, `LANES.transcription` with its wires
+  (`TRANSCRIPTION_WIRES`, read off `transcription.ts` so the lane and the call cannot disagree).
   The lane's choice answers on `GET/PUT/DELETE /api/transcription` (`routes/side-models.ts`),
   the same three doors as `/api/fim` and `/api/decision`.
 
@@ -144,6 +148,33 @@ language?, signal? })`:
     device-local. It is a preference, not an off switch: where the browser has no Web Speech the
     switch is disabled and says so, and `dictationEngine()` never honours it into `none` while a
     model can answer (checked in `dictation.check.mjs`).
+
+## Local speech (2026-12-28)
+
+_Replaces the hand-started sidecar of the two sections below, which are kept as the record of how it began._
+
+The models of `scripts/asr-sidecar` are started by the server (`server/src/local-speech.ts`) and
+offered as the virtual profile `builtin:local-speech`.
+
+- **One process per model, not one server with all of them.** A model's memory comes back only when
+  its process ends, and the engines' packages do not have to agree: TinyASR runs in ~230 MB with no
+  torch near it. `models.json` is the one list, read by both sides.
+- **The first recording starts it; idle time stops it** (5 min). Another model's start stops an idle
+  one, so switching does not cost the memory of both. A caller that gives up does not stop a start.
+- **A recording waits 80 s at most** for a model that is not up, then is refused with how far it is
+  (503), because a proxy in front gives up around 100 s. The client holds the clip, and the start goes on.
+- **The profile is virtual** like a Default: no agents and no base URL, so no thread and none of the
+  clients' "first profile with an address" picks can land on it. It is not in `GET /api/profiles`; the
+  lane's candidates carry its name. It comes after every model a person set up, and is absent without
+  `uv`, which is when the browser's own recogniser still answers an install with nothing chosen.
+- **The child is given no secret of the server's** (an allow-list of its environment), listens on
+  loopback behind a token of its own, and ends when its stdin closes, so a killed server leaves nothing.
+  Recordings are in a folder of the process's and go with it; words are never logged.
+- **TinyASR needs a language and its Python package has no detector.** Upstream's WebAssembly build
+  exports `tinylid`, so that build runs under wasmtime, pinned by checksum. A language other than
+  Arabic and English is taken only at 0.6 or more: every wrong guess in the test clips was under it.
+- **Cohere Nano is kept in 8 bits, per channel**: 1 GB of its own instead of 2, and 2.5 times as fast.
+  Per tensor was worse, and the layers have to be converted one at a time or the peak is 3.4 GB.
 
 ## Testing Cohere Transcribe 2 Nano locally
 

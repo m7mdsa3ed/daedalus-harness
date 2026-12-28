@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { startMcp } from "./mcp-http-server.mjs";
 
-const helpers = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "agent", "test", "helpers");
+const helpers = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "deprecated", "agent", "test", "helpers");
 const call = (id, name, input) => ({ id, name, input });
 const fresh = async (c, cwd, extra = {}) => (await c.say("session/new", { cwd, mcpServers: [], ...extra })).sessionId;
 /** Press the person's button once the call says its command can be moved. */
@@ -67,7 +67,6 @@ export const SCENARIOS = [
   },
   {
     name: "malformed",
-    counts: false,
     script: [
       { calls: [{ id: "d1", name: "bash", raw: '{"command": "exit 3",}' }, { id: "d2", name: "bash", raw: "" }, { id: "d3", name: "write_todos", raw: '"x"' }] },
       { calls: [{ id: "f1", name: "bash", raw: '{"command": "echo a' }] },
@@ -247,7 +246,6 @@ export const SCENARIOS = [
   },
   {
     name: "goal",
-    counts: false,
     script: [
       { text: "started" },
       { calls: [call("g1", "get_goal", {})] },
@@ -284,7 +282,6 @@ export const SCENARIOS = [
   },
   {
     name: "subagents",
-    counts: false,
     env: { DAEDALUS_AGENT_MODEL_ROLES: '[{"id":"scout","label":"Scout","description":"Looks","model":"small-1"},{"id":"idle","label":"Idle"}]' },
     files: { "a.txt": "x\n" },
     script: [
@@ -318,7 +315,6 @@ export const SCENARIOS = [
   },
   {
     name: "mcp",
-    counts: false,
     env: { DAEDALUS_AGENT_MODEL_WINDOWS: '{"m1":[100000,4000,["text","image"]]}' },
     // Whether the progress is seen before the answer it runs ahead of.
     compare: (seen) => {
@@ -350,7 +346,6 @@ export const SCENARIOS = [
   },
   ...["http", "sse"].map((type) => ({
     name: `mcp-${type}`,
-    counts: false,
     script: [
       { calls: [call("s1", "search_tools", { query: "select:net/*" })] },
       { calls: [call("n1", "mcp__net__echo", { text: "hi" }), call("n2", "mcp__net__ask", {}), call("n3", "mcp__net__fail", {})] },
@@ -370,7 +365,6 @@ export const SCENARIOS = [
   })),
   {
     name: "background",
-    counts: false,
     env: { DAEDALUS_AGENT_BACKGROUND_WAKE: "0" },
     script: [
       { calls: [call("b1", "bash", { command: "sleep 0.4; echo first; sleep 0.8; echo second" })] },
@@ -394,7 +388,6 @@ export const SCENARIOS = [
   {
     name: "wake",
     idle: true,
-    counts: false,
     script: [
       { calls: [call("b1", "bash", { command: "sleep 0.7; echo woke" })] },
       { text: "waiting" },
@@ -412,7 +405,6 @@ export const SCENARIOS = [
   {
     name: "kill-shell",
     idle: true,
-    counts: false,
     env: { DAEDALUS_AGENT_BACKGROUND_WAKE: "0" },
     script: [{ calls: [call("b1", "bash", { command: "sleep 0.3; echo up; sleep 30" })] }, { text: "ok" }, { text: "gone" }],
     run: async (c, { cwd }) => {
@@ -547,7 +539,6 @@ export const SCENARIOS = [
   },
   {
     name: "tall-image",
-    counts: false,
     env: { DAEDALUS_AGENT_MODEL_WINDOWS: '{"m1":[100000,4000,["text","image"]]}' },
     script: [{ text: "seen" }, { text: "seen again" }],
     // Each runtime has its own PNG encoder: the size is what has to be the same.
@@ -562,31 +553,32 @@ export const SCENARIOS = [
           sizes.push(part.image_url.url);
         }
       }
-      const wanted = ["data:image/png 16x8000", "data:image/png 16x8000", "data:image/png 16x8000", "data:image/png 16x8000"];
+      const wanted = ["data:image/png 16x3000", "data:image/png 16x3000", "data:image/png 16x3000", "data:image/png 16x3000"];
       if (JSON.stringify(sizes) !== JSON.stringify(wanted)) throw new Error(`the provider was sent ${sizes}`);
       return seen;
     },
     run: async (c, { cwd }) => {
       const id = await fresh(c, cwd);
       const image = (height, width = 16) => ({ type: "image", data: png(width, height), mimeType: "image/png" });
-      await c.prompt(id, [{ type: "text", text: "look" }, image(8000), image(16000, 32)]);
+      await c.prompt(id, [{ type: "text", text: "look" }, image(3000), image(6000, 32)]);
       // The history still holds the picture as it came.
       await c.prompt(id, "and again");
     },
   },
   {
     name: "repl",
-    counts: false,
     env: { DAEDALUS_AGENT_CODE_MODE: "1" },
     files: { "a.txt": "one\ntwo\n" },
     script: [
       { calls: [call("w1", "repl", { code: 'const t = await read_file({ path: "a.txt" }); console.log("n", 1); const [a, b] = await Promise.all([bash({ command: "echo A" }), glob({ pattern: "*.txt" })]); return { t, a, b };' })] },
       { calls: [call("w2", "repl", { code: 'throw new Error("boom");' }), call("w3", "repl", { code: "return await nope({});" })] },
       { calls: [call("w4", "repl", { code: "return 1 +;" }), call("w5", "repl", { code: 'try { await read_file({ path: "zz" }); } catch (e) { return e.message; }' })] },
+      // Its image is on the row of the call the script made, and goes to the model.
+      { calls: [call("w6", "repl", { code: "return await mcp__full__pic({});" })] },
       { text: "ok" },
     ],
     run: async (c, { cwd }) => {
-      const id = await fresh(c, cwd);
+      const id = await fresh(c, cwd, { mcpServers: [mcp] });
       await c.prompt(id, "go");
     },
   },

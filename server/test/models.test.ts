@@ -137,6 +137,22 @@ await test("searchModelsDev matches names too, and misses stay misses", async ()
   assert.deepEqual(await searchModelsDev("no-such-model-anywhere"), []);
 });
 
+await test("searchModelsDev smartly matches gateway prefixes, suffixes, separators, and provider tokens", async () => {
+  const prefixed = await searchModelsDev("vendor/smart-2");
+  assert.equal(prefixed[0]?.id, "smart-2");
+  const dated = await searchModelsDev("smart-2-20250514");
+  assert.equal(dated[0]?.id, "smart-2");
+  const tagged = await searchModelsDev("smart-2:free");
+  assert.equal(tagged[0]?.id, "smart-2");
+  const spaced = await searchModelsDev("smart 2 pro");
+  assert.equal(spaced[0]?.id, "smart-2-pro");
+  const compacted = await searchModelsDev("smart2");
+  assert.equal(compacted[0]?.id, "smart-2");
+  const withProvider = await searchModelsDev("Provider A clever");
+  assert.equal(withProvider[0]?.providerId, "provA");
+  assert.equal(withProvider[0]?.id, "clever-1");
+});
+
 await test("modelsDevProviders lists providers by name", async () => {
   assert.deepEqual(await modelsDevProviders(), [
     { id: "provA", name: "Provider A" },
@@ -218,6 +234,78 @@ await test("fetchProviderModels throws with every attempt when nothing answers",
     fetchProviderModels("https://api.example.com", "bad-key"),
     (err: Error) => err.message.includes("401") && err.message.includes("500"),
   );
+});
+
+await test("fetchProviderModels asks OpenRouter for its decision models and says how each is called", async () => {
+  canned.clear();
+  const list = "https://openrouter.ai/api/v1/models";
+  const chat = { id: "v/smart-2", architecture: { input_modalities: ["text"], output_modalities: ["text"] } };
+  const decider = {
+    id: "v/decider",
+    name: "V: Decider",
+    context_length: 65536,
+    architecture: { input_modalities: ["text", "image"], output_modalities: ["decisions"] },
+    pricing: { prompt: "0.000000042", completion: "0" },
+  };
+  canned.set(list, { status: 200, body: { data: [chat] } });
+  canned.set(`${list}?output_modalities=decisions`, { status: 200, body: { data: [decider, chat] } });
+  const stub = globalThis.fetch;
+  const versions: (string | null)[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).startsWith(list)) versions.push(new Headers(init?.headers).get("anthropic-version"));
+    return await stub(input, init);
+  }) as typeof fetch;
+  const fetched = await fetchProviderModels("https://openrouter.ai/api/v1", "k");
+  globalThis.fetch = stub;
+  assert.deepEqual(versions, [null, null], "with it OpenRouter answers one page of Anthropic's list");
+  const [first, second, ...rest] = await enrichProviderModels(fetched);
+  assert.equal(rest.length, 0, "a chat model that comes back twice is listed once");
+  assert.equal(first!.kind, undefined);
+  assert.deepEqual(second, {
+    id: "v/decider",
+    label: "V: Decider",
+    reasoningEfforts: [],
+    kind: "decision",
+    wire: "systemone-gateway",
+    modalities: ["text", "image"],
+    contextWindow: 65536,
+    pricing: { input: 0.042, output: 0 },
+  });
+  // The second list is extra: without it the first still answers.
+  canned.set(`${list}?output_modalities=decisions`, { status: 500 });
+  const warn = console.warn;
+  console.warn = () => {};
+  assert.deepEqual((await fetchProviderModels("https://openrouter.ai/api/v1", "k")).map((m) => m.id), ["v/smart-2"]);
+  console.warn = warn;
+});
+
+await test("fetchProviderModels lists Google's decision, transcription and live models from its native API", async () => {
+  canned.clear();
+  canned.set("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
+    status: 200,
+    body: {
+      models: [
+        { name: "models/gemini-chat", displayName: "Chat", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-decision-2", displayName: "Gemini Decision 2", inputTokenLimit: 262144, supportedGenerationMethods: ["createDecision"] },
+        { name: "models/gemini-transcribe-1", displayName: "Gemini Transcribe 1", inputTokenLimit: 1048576, supportedGenerationMethods: ["generateContent", "countTokens"] },
+        { name: "models/gemini-transcribe-live-1", displayName: "Gemini Transcribe Live 1", supportedGenerationMethods: ["bidiGenerateContent"] },
+        { name: "models/gemini-4-live", displayName: "Gemini 4 Live", inputTokenLimit: 131072, supportedGenerationMethods: ["bidiGenerateContent"] },
+        { name: "models/gemini-4-live-translate", displayName: "Gemini 4 Live Translate", supportedGenerationMethods: ["bidiGenerateContent"] },
+      ],
+    },
+  });
+  for (const root of ["https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta/"]) {
+    assert.deepEqual(await enrichProviderModels(await fetchProviderModels(root, "k")), [
+      { id: "gemini-decision-2", label: "Gemini Decision 2", reasoningEfforts: [], kind: "decision", wire: "gemini", modalities: ["text", "image"], contextWindow: 262144 },
+      { id: "gemini-transcribe-1", label: "Gemini Transcribe 1", reasoningEfforts: [], kind: "transcription", wire: "gemini-interactions", modalities: ["audio"], contextWindow: 1048576 },
+      { id: "gemini-4-live", label: "Gemini 4 Live", reasoningEfforts: [], kind: "realtime", wire: "gemini-live", modalities: ["audio", "text"], contextWindow: 131072 },
+    ]);
+  }
+});
+
+await test("an OpenAI list's speech-to-speech models are known by name, and their neighbours are not", () => {
+  const ids = ["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime-translate", "gpt-realtime-whisper", "gpt-6-sol"];
+  assert.deepEqual(parseProviderModels({ data: ids.map((id) => ({ id })) }).filter((m) => m.facts?.kind === "realtime").map((m) => m.id), ids.slice(0, 2));
 });
 
 // --- the model test: does a turn on this row actually start? ---

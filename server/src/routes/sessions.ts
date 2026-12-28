@@ -4,13 +4,14 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { deliverToThread } from "../deliver.js";
 import { callHelper } from "../helpers/call.js";
 import { getAgent, profileHasAgent } from "../registry.js";
 import { defaultProfileFor, getProfile, profileSupports, resolveProfileAgent } from "../profiles.js";
 import { mcpServers, personas } from "../library.js";
 import { ahead, draftFacts } from "../classify/index.js";
 import { classifyFirstMessage, INLINE_TIMEOUT_MS, type Classification } from "../classify/pipeline.js";
-import { getProject } from "../projects.js";
+import { getProject, HelperModelsSchema } from "../projects.js";
 import { getTask } from "../tasks-board.js";
 import { archiveFilterOf, listAgentSessions } from "../session-list.js";
 import { listCalls } from "../model-calls/index.js";
@@ -43,7 +44,6 @@ function clampInt(raw: string | undefined, fallback: number, min: number, max: n
 /* The thread's role → model assignment (`docs/model-roles.md`): a role id and a
    profile model id (`""` = the session model). Shared by the create route and
    the config route, which both carry it as a spawn input. */
-const helperModelsSchema = z.array(z.object({ role: z.string(), model: z.string() }));
 
 /** Threads: list, create, respawn/revive, stderr, delete/restore. */
 /** What `POST /api/sessions` answers: the thread, and — when the create carried
@@ -159,6 +159,24 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     return c.json({ ok: true });
   });
 
+  /* Say something to a thread's agent, or stop its turn, with no socket on it:
+     the harness's own callers (`harness-tools.ts`). A running turn is joined at
+     its next step and an idle thread is woken. */
+  app.post("/api/sessions/:id/message", async (c) => {
+    const body = z.object({ text: z.string().trim().min(1).max(64_000) }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "text is required" }, 400);
+    if (!(await deliverToThread(sessions, c.req.param("id"), body.data.text))) return c.json({ error: "thread not found" }, 404);
+    return c.json({ sent: true });
+  });
+
+  app.post("/api/sessions/:id/stop", async (c) => {
+    const session = sessions.get(c.req.param("id"));
+    if (!session || session.deletedAt !== null) return c.json({ error: "thread not found" }, 404);
+    if (!session.bridge?.promptActive) return c.json({ stopped: false });
+    await session.bridge.cancel();
+    return c.json({ stopped: true });
+  });
+
   app.patch("/api/sessions/:id/links", async (c) => {
     const parsed = z.object({
       key: z.enum(["mcpServerIds", "skillIds", "commandIds"]),
@@ -202,7 +220,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     /* The draft's role → model assignment (`docs/model-roles.md`): a spawn input
        like model and effort, so it is written on the row at create. Absent reads
        as no helpers; a malformed one is refused rather than silently dropped. */
-    const parsedHelpers = helperModelsSchema.safeParse(rawHelperModels ?? []);
+    const parsedHelpers = HelperModelsSchema.safeParse(rawHelperModels ?? []);
     if (!parsedHelpers.success) {
       return c.json({ error: "helperModels must be an array of { role, model }" }, 400);
     }
@@ -594,7 +612,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     };
     /* The thread's role → model map, patched like model and effort: spawn-time,
        so it stages and costs a respawn. Absent means unchanged. */
-    const parsedHelpers = helperModels === undefined ? null : helperModelsSchema.safeParse(helperModels);
+    const parsedHelpers = helperModels === undefined ? null : HelperModelsSchema.safeParse(helperModels);
     if (parsedHelpers && !parsedHelpers.success) {
       return c.json({ error: "helperModels must be an array of { role, model }" }, 400);
     }

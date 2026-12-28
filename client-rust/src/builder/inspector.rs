@@ -14,6 +14,7 @@ use super::{
     values::{Ctx, number_of},
 };
 use crate::{
+    chips::press,
     i,
     pages::fetch,
     platform::{storage_get, storage_set},
@@ -123,7 +124,7 @@ impl Guide {
         let c = ink.c;
         let state = window.use_keyed_state(SharedString::from("step-guide-open"), cx, |_, _| storage_get(GUIDE).as_deref() != Some("0"));
         let open = *state.read(cx);
-        let head = row().id(SharedString::from(format!("{key}-guide"))).w_full().gap(px(8.)).px(px(12.)).py(px(8.)).cursor_pointer().child(form::arrow(open, 14., ink)).child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child("How to use")).on_click(move |_, _, cx| {
+        let head = press::stop(row().id(SharedString::from(format!("{key}-guide"))), &c).role(Role::Button).aria_expanded(open).w_full().gap(px(8.)).px(px(12.)).py(px(8.)).cursor_pointer().child(form::arrow(open, 14., ink)).child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child("How to use")).on_click(move |_, _, cx| {
             storage_set(GUIDE, Some(if open { "0" } else { "1" }));
             super::values::flip(&state, !open, cx)
         });
@@ -223,7 +224,7 @@ impl Inspector {
                 .child(
                     col().flex_1().min_w_0().child(name).child(
                         row().min_w_0().gap(px(6.)).font_family(MONO).text_size(px(11.)).text_color(c.muted_fg).child(div().min_w_0().truncate().child(text(&node, "type").to_string())).child("\u{b7}").child(
-                            div().id("step-id").min_w_0().truncate().cursor_pointer().hover(move |s| s.text_color(c.foreground)).tooltip(ui::tip_of(format!("Copy id (used as nodes.{id} in expressions)"))).child(id.clone()).on_click(cx.listener(move |t, _, _, cx| {
+                            press::stop(div().id("step-id"), &c).role(Role::Button).rounded(px(4.)).min_w_0().truncate().cursor_pointer().hover(move |s| s.text_color(c.foreground)).tooltip(ui::tip_of(format!("Copy id (used as nodes.{id} in expressions)"))).child(id.clone()).on_click(cx.listener(move |t, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                                 t.builder.update(cx, |b, cx| b.say(Tone::Success, "Step id copied", "", cx))
                             })),
@@ -334,9 +335,25 @@ impl Inspector {
             ("fail", "Fail the run", "The run stops with the error."),
             ("continue", "Follow the error port", "The step gets an error exit: link it to what should happen instead."),
             ("ignore", "Report it and go on", "The run goes on by the step's first exit as if it had completed; its output is { error, failed: true }."),
-        ]
-        .map(|(v, label, about)| {
-            let (to, picked) = (step.clone(), on == v);
+        ];
+        let set_on = {
+            let to = step.clone();
+            move |v: &'static str, cx: &mut App| {
+                to.edit(
+                    |n| {
+                        set(n, "onError", (v != "fail").then(|| json!(v)));
+                        if v == "fail" {
+                            set(n, "errorInfo", None);
+                        }
+                    },
+                    cx,
+                )
+            }
+        };
+        let (each, by_key) = (ways.map(|w| w.0), set_on.clone());
+        let group = press::choices(col().id("on-error"), each.iter().position(|v| on == *v), each.len(), &c, move |n, _, cx| by_key(each[n], cx)).role(Role::RadioGroup).aria_label("On error").rounded(px(6.)).gap(px(8.));
+        let ways = ways.map(|(v, label, about)| {
+            let (set_on, picked) = (set_on.clone(), on == v);
             row()
                 .id(v)
                 .role(Role::RadioButton)
@@ -345,20 +362,10 @@ impl Inspector {
                 .cursor_pointer()
                 .child(radio(picked, ink).mt(px(2.)))
                 .child(col().min_w_0().gap(px(1.)).child(div().text_size(px(13.)).line_height(px(18.)).child(label)).child(hint(about, ink)))
-                .on_click(move |_, _, cx| {
-                    to.edit(
-                        |n| {
-                            set(n, "onError", (v != "fail").then(|| json!(v)));
-                            if v == "fail" {
-                                set(n, "errorInfo", None);
-                            }
-                        },
-                        cx,
-                    )
-                })
+                .on_click(move |_, _, cx| set_on(v, cx))
         });
         let stuck = on == "ignore" && ports.iter().all(|p| p.error || p.id == "error");
-        let mut body = section("Errors & retries", 0, ink).child(col().px(px(4.)).gap(px(8.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("On error")).children(ways).when(stuck, |d| d.child(div().text_size(px(12.)).text_color(c.destructive).child("This step has no exit to go on by: publishing will refuse it."))));
+        let mut body = section("Errors & retries", 0, ink).child(col().px(px(4.)).gap(px(8.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("On error")).child(group.children(ways)).when(stuck, |d| d.child(div().text_size(px(12.)).text_color(c.destructive).child("This step has no exit to go on by: publishing will refuse it."))));
         if on != "fail" {
             let ctx = Ctx { builder: self.builder.clone(), env: step.env("", cx), ink: *ink, own: Some(id.to_string()), wide: self.wide.get() - 32. };
             let free = json!({"type": "object", "additionalProperties": true});

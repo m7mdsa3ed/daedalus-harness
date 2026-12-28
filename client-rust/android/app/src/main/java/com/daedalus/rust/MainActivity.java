@@ -1,6 +1,10 @@
 package com.daedalus.rust;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -11,6 +15,10 @@ import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
@@ -46,6 +54,46 @@ public class MainActivity extends BridgeActivity {
     private int keyboardMoves;
     private float keyboardHeight;
     private boolean keyboardClosed = true;
+
+    /** What the page wants recorded, while Android asks the reader. */
+    private int filmBits;
+    private boolean filmSound;
+    private long filmMost;
+    private boolean filmAsked;
+
+    private final ActivityResultLauncher<Intent> askScreen = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), answer -> {
+        filmAsked = false;
+        if (answer.getResultCode() != Activity.RESULT_OK || answer.getData() == null) {
+            tellFilm("refused", null, false);
+            return;
+        }
+        Screen.clear(this);
+        Screen.start(this, answer.getData(), filmBits, filmSound, filmMost, new Screen.Heard() {
+            @Override
+            public void began() {
+                tellFilm("began", null, false);
+            }
+
+            @Override
+            public void ended(File film, boolean full) {
+                tellFilm("ended", film == null ? null : Bridge.CAPACITOR_FILE_START + film.getPath(), full);
+            }
+
+            @Override
+            public void failed(String why) {
+                tellFilm("failed", why, false);
+            }
+        });
+    });
+
+    private final ActivityResultLauncher<String> askMicrophone = registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+        if (granted) {
+            askForScreen();
+            return;
+        }
+        filmAsked = false;
+        tellFilm("failed", "Microphone access was refused. Turn it off under Recording settings, or allow it in Android's settings.", false);
+    });
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -84,6 +132,15 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         getBridge().getWebView().addJavascriptInterface(new Phone(), "DaedalusPhone");
         if (FOLLOWS_KEYBOARD) followKeyboard();
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                // The page says `leave` when it has nothing to go back from. One that is not up yet says nothing.
+                getBridge().getWebView().evaluateJavascript("globalThis.daedalusBack?.() ?? false", heard -> {
+                    if (!"true".equals(heard)) moveTaskToBack(true);
+                });
+            }
+        });
     }
 
     /**
@@ -133,10 +190,37 @@ public class MainActivity extends BridgeActivity {
         page.evaluateJavascript(String.format(Locale.ROOT, "globalThis.daedalusKeyboard?.(%.2f,%b)", height, closed), null);
     }
 
+    private void film(int bits, boolean sound, long most) {
+        if (filmAsked || Screen.busy()) {
+            tellFilm("failed", "The screen is being recorded already.", false);
+            return;
+        }
+        filmAsked = true;
+        filmBits = bits;
+        filmSound = sound;
+        filmMost = most;
+        if (sound && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askMicrophone.launch(Manifest.permission.RECORD_AUDIO);
+        else askForScreen();
+    }
+
+    private void askForScreen() {
+        askScreen.launch(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent());
+    }
+
+    /** How the recording the page asked for stands. `said` is where its film is, or what went wrong. */
+    private void tellFilm(String what, String said, boolean full) {
+        if (isDestroyed() || getBridge() == null) return;
+        getBridge().getWebView().evaluateJavascript("globalThis.daedalusCapture?.(" + JSONObject.quote(what) + "," + (said == null ? "null" : JSONObject.quote(said)) + "," + full + ")", null);
+    }
+
     /** Also called with the intent the app was started with. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Screen.STOP.equals(intent.getAction())) {
+            Screen.halt();
+            return;
+        }
         String path = intent.getStringExtra(Notices.PATH);
         // Brought back from the list of recent apps, it comes with the tap of the last time.
         if (path == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
@@ -173,6 +257,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        // Its page is gone, and with it whoever would watch it.
+        Screen.halt();
         updates.close();
         super.onDestroy();
     }
@@ -217,6 +303,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void leave() {
+            runOnUiThread(() -> moveTaskToBack(true));
+        }
+
+        @JavascriptInterface
         public String update() {
             return updates.state();
         }
@@ -252,6 +343,26 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean fillsScreen() {
+            return Notices.fills(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void askFillsScreen() {
+            runOnUiThread(() -> Notices.askFills(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public boolean coversScreen() {
+            return Notices.covers(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void askCoversScreen() {
+            runOnUiThread(() -> Notices.askCovers(MainActivity.this));
+        }
+
+        @JavascriptInterface
         public void wantNotices(String kinds) {
             Notices.want(MainActivity.this, kinds);
         }
@@ -261,9 +372,37 @@ public class MainActivity extends BridgeActivity {
             Notices.show(MainActivity.this, Notice.read(Map.of("title", title, "body", body, "event", "turnFinished"), "done"));
         }
 
+        /** Answered through `daedalusCapture`: that it began or was refused, and then how it ended. */
+        @JavascriptInterface
+        public void capture(int bits, boolean sound, double most) {
+            runOnUiThread(() -> film(bits, sound, (long) most));
+        }
+
+        @JavascriptInterface
+        public void haltCapture() {
+            runOnUiThread(Screen::halt);
+        }
+
+        @JavascriptInterface
+        public double captureSize() {
+            return Screen.size();
+        }
+
+        /** This wrapper draws the live card (Notices.bar), so a server may send it. */
+        @JavascriptInterface
+        public boolean live() {
+            return true;
+        }
+
         @JavascriptInterface
         public String opened() {
             return takeOpened();
+        }
+
+        /** What the reader said to a request on the full screen (Urgent.java), once. */
+        @JavascriptInterface
+        public String answer() {
+            return Notices.takeAnswer();
         }
 
         /** Answered through `daedalusToken`, with the id it was asked under. */

@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { LOCAL_SPEECH_PROFILE_ID } from "../local-speech.js";
 import { sideTarget } from "../side-models.js";
 import { MAX_TRANSCRIBE_BYTES, silentWav, transcribeAudio } from "../transcription.js";
 
@@ -16,6 +17,10 @@ import { MAX_TRANSCRIBE_BYTES, silentWav, transcribeAudio } from "../transcripti
 /** A long note on a slow CPU backend is minutes, not seconds; the client can
     still cancel by going away (`c.req.raw.signal`). */
 const TRANSCRIBE_TIMEOUT_MS = 5 * 60_000;
+/** A provider answers a second of silence at once or not at all. A model on this
+    machine may have to start first, which its own wait puts an end to. */
+const CHECK_TIMEOUT_MS = 30_000;
+const LOCAL_CHECK_TIMEOUT_MS = 2 * 60_000;
 
 export function transcriptionRoutes(app: Hono): void {
   app.post("/api/transcribe", async (c) => {
@@ -54,12 +59,13 @@ export function transcriptionRoutes(app: Hono): void {
       await transcribeAudio(target.profile, {
         model: target.model,
         audio: silentWav(),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(target.profile.id === LOCAL_SPEECH_PROFILE_ID ? LOCAL_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS),
       });
       return c.json({ ok: true, ms: Date.now() - started, error: null });
     } catch (err) {
       const status = (err as { status?: number }).status;
-      if (status !== undefined && status !== 502) throw err;
+      // 503 is a model on this machine that is still being set up: a reading too.
+      if (status !== undefined && status !== 502 && status !== 503) throw err;
       return c.json({ ok: false, ms: Date.now() - started, error: err instanceof Error ? err.message : String(err) });
     }
   });

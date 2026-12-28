@@ -609,6 +609,8 @@ export type NotificationInput = {
   dryRun?: boolean;
   /** Push it to devices whatever its level (warn and error are pushed anyway). */
   push?: boolean;
+  /** Fill the screen of a locked phone with it. Pushed whatever its level, since there is no other way there. */
+  fullScreen?: boolean;
   level: "info" | "warn" | "error";
   title: string;
   body?: string;

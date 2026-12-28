@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 
 export const RUNTIMES = {
-  ts: { command: join(root, "agent", "node_modules", ".bin", "tsx"), args: [join(root, "agent", "src", "index.ts")] },
+  ts: { command: join(root, "deprecated", "agent", "node_modules", ".bin", "tsx"), args: [join(root, "deprecated", "agent", "src", "index.ts")] },
   rust: { command: process.env.DAEDALUS_BIN ?? join(root, "agent-rust", "target", "debug", "daedalus"), args: ["acp"] },
 };
 
@@ -36,7 +36,7 @@ export class Client {
     this.pending = new Map();
     this.seq = 0;
     const { command, args } = RUNTIMES[runtime];
-    this.child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], cwd: join(root, "agent") });
+    this.child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], cwd: join(root, "deprecated", "agent") });
     this.child.stderr.on("data", (d) => (this.stderr += d));
     this.exited = new Promise((r) => this.child.on("exit", r));
     void this.exited.then(() => {

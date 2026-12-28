@@ -116,7 +116,7 @@ impl Agent {
         }
         session.prompt_override.replace(core);
         let hooks: Rc<dyn Hooks> = Rc::new(SessionHooks { agent: self.clone(), session: Rc::downgrade(&session) });
-        let mcp = Mcp::connect(params.list("mcpServers"), &hooks).await;
+        let mcp = Mcp::connect(params.list("mcpServers"), &hooks, &session.returned).await;
         session.mcp.replace(Some(Rc::new(mcp)));
         self.refresh_commands(&session);
         self.sessions.borrow_mut().insert(id.into(), session.clone());

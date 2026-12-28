@@ -15,10 +15,10 @@ import { backfillPeakSchedules } from "./peak-schedules.js";
 import { retitleBuiltinMcp } from "./library.js";
 import { seedDefaultModelRoles } from "./model-roles.js";
 import { seedDefaultThreadTags } from "./thread-tags.js";
-import { seedAgents } from "./registry.js";
+import { getAgent, seedAgents } from "./registry.js";
 import { seedPersonas } from "./persona-seeds.js";
 import { ensureDefaultBoard } from "./boards.js";
-import { SessionManager, threadNotifies } from "./sessions.js";
+import { SessionManager, threadNotifies, type Session } from "./sessions.js";
 import { adoptAgents } from "./adopt-boot.js";
 import { mark } from "./boot-timing.js";
 import { durable, sandbox } from "./sandbox/index.js";
@@ -34,9 +34,9 @@ import { agentDoorRoutes, signalsServerFor } from "./signals/agent-door.js";
 import { TaskTailer } from "./tasks.js";
 import { stopWatching } from "./workspace-watch.js";
 import { attachTerminal, killProjectTerminals } from "./terminals.js";
-import { attachBrowserViewer, killProjectBrowsers } from "./browsers.js";
+import { attachBrowserViewer, shutdownBrowsers } from "./browsers.js";
 import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
-import { attachCdpRelay, parseCdpRelayPath, relaySessions } from "./browser-cdp.js";
+import { attachCdpRelay, onThreadBrowser, parseCdpRelayPath, relaySessions } from "./browser-cdp.js";
 import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts, recheckClaims, setClaimGate } from "./browser-hosts.js";
 import { perfTests } from "./perf-tests.js";
 import { serverEvents } from "./server-events.js";
@@ -46,7 +46,10 @@ import { configureGatewayShim } from "./gateway-shim.js";
 import { configureMcpShim } from "./mcp-shim.js";
 import { configurePauseHooks } from "./pause-hooks.js";
 import { configureOtlp } from "./model-calls/sources/otlp.js";
+import { atWork, LiveCard } from "./live-card.js";
+import { getPlan } from "./plan-board.js";
 import { Push } from "./push.js";
+import { askData, askKey, type Waiting } from "./push-ask.js";
 import { addNotification } from "./notifications.js";
 import { backfillSearchIndex } from "./search.js";
 import { bearerToken } from "./routes/helpers.js";
@@ -54,10 +57,13 @@ import { miscRoutes } from "./routes/misc.js";
 import { fimRoutes } from "./routes/fim.js";
 import { aiHelperRoutes } from "./routes/ai-helpers.js";
 import { bindApiApp } from "./harness-dispatch.js";
+import { attachAssistantLive } from "./helpers/assistant-live.js";
 import { pruneHelperSessions } from "./helpers/store.js";
 import { sideModelRoutes } from "./routes/side-models.js";
 import { searchProviderRoutes } from "./routes/search-providers.js";
 import { transcriptionRoutes } from "./routes/transcription.js";
+import { localSpeechRoutes } from "./routes/local-speech.js";
+import { localSpeech } from "./local-speech.js";
 import { migrateLegacyConfig } from "./search-providers.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { spaceRoutes } from "./routes/spaces.js";
@@ -69,7 +75,9 @@ import { sessionRoutes } from "./routes/sessions.js";
 import { perfRoutes } from "./routes/perf.js";
 import { prewarmRoutes } from "./routes/prewarm.js";
 import { classifyRoutes } from "./routes/classify.js";
+import { classifyLongCommand } from "./classify/long-command.js";
 import { classifyTurnEnd } from "./classify/turn-end.js";
+import { readLongCommandAdvice } from "./side-models.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { mentionRoutes } from "./routes/mentions.js";
 import { browserRoutes } from "./routes/browser.js";
@@ -150,21 +158,32 @@ const notifyBody = (...parts: (string | null | undefined)[]): string => {
   };
   return parts.filter((part): part is string => Boolean(part)).map(one).join(" — ");
 };
+/** Where it happened, each part on its own for a surface with room to set them apart (the Android app's full screen). */
+const whereData = async (s: Session): Promise<Record<string, string>> => {
+  const [agent, project] = await Promise.all([getAgent(s.agentId), getProject(s.projectId)]);
+  return { sessionId: s.id, thread: s.title, ...(agent ? { agent: agent.name } : {}), ...(project ? { project: project.name } : {}) };
+};
+/** Unless it was answered while its notice was being written: nothing would take that one off a phone. */
+const pushAsk = async (s: Session, ask: Waiting, title: string, event: string): Promise<void> => {
+  const where = await whereData(s);
+  if (!s.bridge?.pending.has(ask.requestId)) return;
+  await push.send(title, s.title, { ...where, ...askData(s.id, ask), event });
+};
 let workflows: WorkflowEngine | null = null;
 let signals: SignalService | null = null;
 const sessions = new SessionManager(
   {
     /* A muted thread (explicitly, or hidden with no choice made) records
        nothing and pushes nothing; the transcript still shows the event. */
-    onPermissionRequest: async (s) => {
+    onPermissionRequest: async (s, ask) => {
       if (!threadNotifies(s)) return;
       await addNotification("permission", s);
-      push.send("Permission needed", s.title, { sessionId: s.id, event: "permissionNeeded" }).catch(console.error);
+      pushAsk(s, ask, "Permission needed", "permissionNeeded").catch(console.error);
     },
-    onElicitationRequest: async (s) => {
+    onElicitationRequest: async (s, ask) => {
       if (!threadNotifies(s)) return;
       await addNotification("question", s);
-      push.send("The agent has a question", s.title, { sessionId: s.id, event: "questionAsked" }).catch(console.error);
+      pushAsk(s, ask, "The agent has a question", "questionAsked").catch(console.error);
     },
     onTurnEnd: async (s, error, promptText, reply) => {
       /* Not while the agent still has a workflow going. A native one answers its
@@ -191,7 +210,7 @@ const sessions = new SessionManager(
         if (verdict.needsInput) {
           await addNotification("question", s, notifyBody(verdict.line) || undefined);
           push
-            .send("Needs your input", notifyBody(s.title, verdict.line), { sessionId: s.id, event: "questionAsked" })
+            .send("Needs your input", notifyBody(s.title, verdict.line), { ...(await whereData(s)), ...(verdict.line ? { detail: notifyBody(verdict.line) } : {}), event: "questionAsked" })
             .catch(console.error);
           return;
         }
@@ -209,6 +228,21 @@ const sessions = new SessionManager(
           // agent is BLOCKED on (lib/notification-shape).
           event: error ? "turnFailed" : "turnFinished",
         })
+        .catch(console.error);
+    },
+    canGoToBackground: async (s, command) => {
+      if (!threadNotifies(s) || !(await readLongCommandAdvice())) return false;
+      const verdict = await classifyLongCommand(command);
+      if (verdict.failed) console.warn(`[classify] long command on ${s.id}: ${verdict.reason}`);
+      return verdict.background;
+    },
+    /* Said as a question, because it is one: the turn waits until the command
+       ends or the reader moves it. */
+    onBackgroundSuggested: async (s, label) => {
+      const line = `This can go on in the background: ${label}`;
+      await addNotification("question", s, line);
+      push
+        .send("Move a command to the background?", notifyBody(s.title, label), { sessionId: s.id, event: "questionAsked" })
         .catch(console.error);
     },
     // A thread whose process went away cannot be waiting on a workflow answer.
@@ -231,6 +265,9 @@ serverEvents.bind(sessions);
    the same key (`tasks`), so a plan updated from another device or by a plan_*
    tool refreshes here without anyone asking. */
 onBoardWrite(() => serverEvents.invalidate({ key: "tasks" }));
+/* Where each thread's agent is in a browser, for the devices that have it open now
+   and those that will. */
+onThreadBrowser((sessionId, browser) => sessions.setBrowser(sessionId, browser));
 /* A desktop app's browser claim never moves an agent mid-turn: it waits while
    a thread with a relay on the project has a turn running (browser-hosts.ts). */
 setClaimGate({
@@ -262,18 +299,20 @@ mark("workflow recovery");
 signals = new SignalService({ sessions });
 /* A signal notice is pushed when it is loud — warn or error — and from a live
    run only: a dry run is rehearsal, and an info line is what the inbox is for.
-   `path` is what the worker's tap opens (the run), since there is no thread. */
+   `path` is what the worker's tap opens (the run), since there is no thread.
+   `urgent` is read by the Android app alone (Notice.java). */
 signals.store.onNotified = (n, options) => {
   if (n.level !== "warn" && n.level !== "error" && !options.push) return;
   const ref = n.ref?.source === "signal" ? n.ref : null;
   if (ref?.dryRun) return;
-  const where = ref?.signalName ? `${ref.signalName} — ` : "";
+  const title = n.title ?? "Signal";
+  const where = ref?.signalName && ref.signalName !== title ? `${ref.signalName} — ` : "";
   const path = ref?.signalId
     ? `/signals/${encodeURIComponent(ref.signalId)}${ref.runId ? `/runs/${encodeURIComponent(ref.runId)}` : ""}`
     : n.ref?.source === "report"
       ? `/reports/${encodeURIComponent(n.ref.reportKey)}`
       : "/inbox";
-  push.send(`${where}${n.title ?? "Signal"}`, n.body ?? "", { event: n.level === "error" ? "signalError" : "signalWarn", path, notificationId: n.id }).catch(console.error);
+  push.send(`${where}${title}`, n.body ?? "", { headline: title, ...(ref?.signalName ? { source: ref.signalName } : {}), event: n.level === "error" ? "signalError" : "signalWarn", path, notificationId: n.id, ...(options.fullScreen ? { urgent: "1" } : {}) }).catch(console.error);
 };
 /* A thread an Agent turn step spawned gets the `signals` MCP server, keyed to
    that thread: `emit_event` and `plan_job` reach only the run it belongs to. */
@@ -290,6 +329,31 @@ workflows.resumeRecovered();
 mark("workflow runs resumed");
 signals.start();
 mark("signals started");
+/* What is at work now, for the phones that draw it (live-card.ts). It moves on
+   what the events socket is told, of which only these hints can change it. */
+const liveCard = new LiveCard({
+  wanted: () => push.wantsLive(),
+  threads: () =>
+    Object.entries(sessions.threadStatuses())
+      .flatMap(([id, status]) => {
+        const s = atWork(status) ? sessions.get(id) : undefined;
+        return s && !s.parentSessionId && s.closedAt === null && threadNotifies(s) ? [{ id, title: s.title, status, createdAt: s.createdAt }] : [];
+      })
+      .sort((a, b) => a.createdAt - b.createdAt),
+  progress: async (id) => {
+    const run = workflowEngine.liveProgress(id);
+    const s = sessions.get(id);
+    if (run || !s) return run;
+    const { todos, progress } = await getPlan(s);
+    const current = (todos.find((t) => t.status === "in_progress") ?? todos.find((t) => t.status === "pending"))?.text;
+    return { name: "Step", ...progress, ...(current ? { current } : {}) };
+  },
+  asks: () => sessions.pendingAll().filter((p) => !p.parentSessionId).map((p) => askKey(p.sessionId, p.requestId)),
+  send: (state, open) => push.sendLive(state, open),
+});
+serverEvents.onMoved = (hint) => {
+  if (!hint || hint.key === "tasks" || hint.key === "workflowRun" || hint.key === "sessions" || hint.key === "pending") liveCard.changed();
+};
 // Tails background-task journals (files an agent disclosed in a tool result)
 // and fans each new line out to the owning thread's peers — see tasks.ts.
 const tasks = new TaskTailer((sessionId, transcriptDir, event) =>
@@ -367,7 +431,7 @@ app.use("/api/sessions/:id/earlier", compress());
    (an authorization server redirects a browser there and no bearer survives
    that hop; its `state` is the credential instead, see routes/library.ts). The
    backup route additionally refuses `?token=` — see routes/misc.ts. */
-miscRoutes(app, { config, sessions, push });
+miscRoutes(app, { config, sessions, push, liveCard });
 fimRoutes(app);
 aiHelperRoutes(app);
 bindApiApp(app);
@@ -385,6 +449,7 @@ perfRoutes(app, { perf: perfTests });
 classifyRoutes(app, { sessions });
 searchProviderRoutes(app);
 transcriptionRoutes(app);
+localSpeechRoutes(app);
 taskRoutes(app, { sessions, tasks });
 planRoutes(app, { sessions });
 inboxRoutes(app, { sessions });
@@ -439,6 +504,10 @@ const wss = new WebSocketServer({
     so no deflate (a trace or screenshot frame would cost CPU for nothing). */
 const cdpWss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
 
+/** Sockets that carry sound (`helpers/assistant-live.ts`): small frames many times
+    a second that a deflate call would only make late. */
+const liveWss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
+
 /**
  * Liveness, because nothing else pings — `ws` does not do it on its own, and a
  * socket that dies WITHOUT a close frame (a suspended laptop, a NAT idle
@@ -463,7 +532,7 @@ function trackLiveness(ws: WebSocket): void {
   ws.on("pong", () => wsAlive.add(ws));
 }
 const heartbeat = setInterval(() => {
-  for (const ws of wss.clients) {
+  for (const ws of [...wss.clients, ...liveWss.clients]) {
     /* Missed a whole round: `terminate()` and not `close()`, since a half-open
        socket will not answer the closing handshake either — it would sit in
        CLOSING until the OS gave up, still counted as a peer. */
@@ -492,11 +561,11 @@ server.on("upgrade", (req, socket, head) => {
     cdpWss.handleUpgrade(req, socket, head, (ws) => {
       attachCdpRelay(
         ws,
-        { projectId: caller.projectId, sessionId: caller.id },
+        { projectId: caller.projectId, sessionId: caller.id, parentId: caller.parentSessionId },
         {
           isPaused: (sessionId) => sessions.get(sessionId)?.bridge?.paused === true,
           announce: (sessionId, projectId, tabId) => sessions.browserActivity(sessionId, projectId, tabId),
-          awaitHost: () => serverEvents.hasBrowserHost,
+          awaitHost: (sessionId) => sessions.hasBrowserHost(sessionId) || serverEvents.hasBrowserHost,
         },
       );
     });
@@ -506,6 +575,7 @@ server.on("upgrade", (req, socket, head) => {
     url.pathname !== "/ws" &&
     url.pathname !== "/terminal" &&
     url.pathname !== "/events" &&
+    url.pathname !== "/assistant-live" &&
     url.pathname !== BROWSER_SOCKET_PATH &&
     url.pathname !== BROWSER_HOST_PATH
   ) {
@@ -516,6 +586,13 @@ server.on("upgrade", (req, socket, head) => {
   }
   if (url.searchParams.get("token") !== config.token) {
     socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    return;
+  }
+  if (url.pathname === "/assistant-live") {
+    liveWss.handleUpgrade(req, socket, head, (ws) => {
+      trackLiveness(ws);
+      attachAssistantLive(ws);
+    });
     return;
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -579,7 +656,7 @@ server.on("upgrade", (req, socket, head) => {
     // know — and with it the `caught_up` inside, so the thread would hang
     // half-connected forever rather than merely render slowly.
     const batch = url.searchParams.get("batch") === "1";
-    void sessions.attach(sessionId, ws, cursor, batch, url.searchParams.get("window") === "1").then(
+    void sessions.attach(sessionId, ws, cursor, batch, url.searchParams.get("window") === "1", url.searchParams.get("browserHost") === "1").then(
       (refused) => {
         if (refused) ws.close(4004, refused);
       },
@@ -621,13 +698,18 @@ async function shutdown(code: number): Promise<never> {
     closeBrowserHosts();
     // Started here, awaited after the sessions: Chrome's graceful close is
     // what writes tabs.json, and it runs beside the agents' retirement.
-    const browsersClosed = killProjectBrowsers();
+    const browsersClosed = shutdownBrowsers();
+    const speechStopped = localSpeech.shutdown();
     clearInterval(heartbeat);
+    // The card stays as it is: a restart is over before the phone drops it.
+    liveCard.stop();
     workflows?.shutdown();
     await sessions.shutdown();
     lap("sessions shut down");
     await browsersClosed;
     lap("browsers closed");
+    await speechStopped;
+    lap("local speech stopped");
   } catch (error) {
     console.error("[shutdown]", error);
   }

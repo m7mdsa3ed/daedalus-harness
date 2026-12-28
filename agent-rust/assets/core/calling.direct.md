@@ -1,0 +1,1 @@
+- Run independent tool calls in parallel, in one message. They run at the same time, so they cannot depend on each other.

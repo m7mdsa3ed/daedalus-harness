@@ -5,13 +5,17 @@ import {
   MODEL_KINDS,
   MODEL_WIRES,
   USAGE_KINDS,
-  agentOptions as agentOptionsTable,
   agentQuota as agentQuotaTable,
   db,
   profiles as profilesTable,
   type ProfileAgentLink,
   type ProfileUsage,
 } from "./db/index.js";
+import { LOCAL_SPEECH_PROFILE_ID, localSpeech } from "./local-speech.js";
+import { evictOptions } from "./option-cache.js";
+import { serverEvents } from "./server-events.js";
+
+const catalogChanged = () => serverEvents.invalidate({ key: "catalog" });
 
 // A profile is the PROVIDER configuration used in a session (credentials,
 // models); the workspace side lives in projects.ts. It is not bound to one
@@ -184,7 +188,32 @@ export function defaultProfileFor(agentId: string, _agentName?: string): Profile
 }
 
 export function isVirtualProfile(id: string): boolean {
-  return id.startsWith(DEFAULT_PROFILE_PREFIX);
+  return id.startsWith(DEFAULT_PROFILE_PREFIX) || id === LOCAL_SPEECH_PROFILE_ID;
+}
+
+/**
+ * The speech models that run on this machine, as a profile (`local-speech.ts`).
+ *
+ * Synthesized like a Default: nothing to set up, edit or delete, and what it offers
+ * is what the sidecar's `models.json` lists. It names no agent and no base URL, so no
+ * thread and no writing job can land on it; the transcription lane asks for it by
+ * name, and the address is its process's, known only while one runs.
+ */
+export function localSpeechProfile(): Profile {
+  return {
+    ...defaultProfileFor(""),
+    id: LOCAL_SPEECH_PROFILE_ID,
+    name: "Local speech",
+    agents: {},
+    models: localSpeech.models().map((model) => ({
+      id: model.id,
+      label: model.label,
+      description: model.description,
+      reasoningEfforts: [],
+      kind: "transcription" as const,
+      wire: "openai-transcriptions" as const,
+    })),
+  };
 }
 
 /** The agents this profile can spawn, in the order they were saved. */
@@ -260,6 +289,7 @@ export async function listProfiles(agents: { id: string; name?: string }[] = [])
 }
 
 export async function getProfile(id: string): Promise<Profile | undefined> {
+  if (id === LOCAL_SPEECH_PROFILE_ID) return localSpeechProfile();
   if (isVirtualProfile(id)) {
     return defaultProfileFor(id.slice(DEFAULT_PROFILE_PREFIX.length));
   }
@@ -292,6 +322,7 @@ export async function createProfile(input: ProfileInput): Promise<Profile> {
   await db.transaction(async (tx) => {
     await tx.insert(profilesTable).values(columnsOf(profile));
   });
+  catalogChanged();
   return (await getProfile(profile.id))!;
 }
 
@@ -309,17 +340,18 @@ function keepUsageKey(next: ProfileInput["usage"], previous: ProfileUsage | null
 async function saveProfileUpdate(updated: Profile): Promise<Profile> {
   await db.transaction(async (tx) => {
     await tx.update(profilesTable).set(columnsOf(updated)).where(eq(profilesTable.id, updated.id));
-    /* The probe cache is keyed `profileId:agentId:cwd`, and the answer depends
-       on what was just edited (a new base URL is a new gateway catalog, a new
-       key may change what it serves). A stale row would keep answering the
-       draft menu until someone found `?refresh=1`. */
-    await tx.delete(agentOptionsTable).where(like(agentOptionsTable.key, `${updated.id}:%`));
-    /* Same argument, and it did not apply before this profile could name a usage
+    /* The argument of the eviction below, and it did not apply before this profile could name a usage
        provider: the quota cache expires on a TTL because a quota moves on its
        own, but an edit to the credentials or the provider makes the cached
        number an answer about a different account, which no TTL covers. */
     await tx.delete(agentQuotaTable).where(like(agentQuotaTable.key, `${updated.id}:%`));
   });
+  /* The probe cache is keyed `profileId:agentId:cwd`, and the answer depends
+     on what was just edited (a new base URL is a new gateway catalog, a new
+     key may change what it serves). A stale row would keep answering the
+     draft menu until someone found `?refresh=1`. */
+  await evictOptions({ profileId: updated.id });
+  catalogChanged();
   return (await getProfile(updated.id))!;
 }
 
@@ -350,6 +382,7 @@ export async function syncProfile(
   if (!existing) {
     const created: Profile = { id, ...input };
     await db.insert(profilesTable).values(columnsOf(created));
+    catalogChanged();
     return await getProfile(id);
   }
   const updated: Profile = {
@@ -403,6 +436,7 @@ export async function setProfileFlags(
   if (Object.keys(patch).length === 0) return await getProfile(id);
   const result = await db.update(profilesTable).set(patch).where(eq(profilesTable.id, id));
   if ((result.rowCount ?? 0) === 0) return undefined;
+  catalogChanged();
   return await getProfile(id);
 }
 
@@ -434,5 +468,8 @@ export async function duplicateProfile(id: string): Promise<Profile | undefined>
 
 export async function deleteProfile(id: string): Promise<boolean> {
   if (isVirtualProfile(id)) return false;
-  return ((await db.delete(profilesTable).where(eq(profilesTable.id, id))).rowCount ?? 0) > 0;
+  if (((await db.delete(profilesTable).where(eq(profilesTable.id, id))).rowCount ?? 0) === 0) return false;
+  await evictOptions({ profileId: id });
+  catalogChanged();
+  return true;
 }

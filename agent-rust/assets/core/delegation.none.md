@@ -1,0 +1,1 @@
+- There is no subagent tool this turn, so broad exploration is yours to do: narrow it with glob and grep first and read only the ranges you need, rather than pulling whole files in.

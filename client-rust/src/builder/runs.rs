@@ -15,6 +15,9 @@ use super::{
     state::Builder,
 };
 use crate::{
+    chips::press,
+    coming,
+    float::{Contextual as _, Item},
     i,
     net::encode,
     pages::{failed, fetch},
@@ -170,7 +173,7 @@ impl Runs {
         col().id(id).flex_shrink_0().min_w_0().gap(px(2.)).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.hover))
     }
 
-    fn run_row(&self, n: usize, r: &Value, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn run_row(&self, n: usize, r: &Value, ink: &Ink, cx: &mut Context<Self>) -> press::Entry {
         let c = ink.c;
         let (id, status, made) = (text(r, "id").to_string(), text(r, "status"), at(r, "createdAt"));
         let now = live(status);
@@ -182,7 +185,7 @@ impl Runs {
         if truthy(&r["nextRunAt"]) {
             wait += &format!(" \u{b7} next {}", moment_of(at(r, "nextRunAt")));
         }
-        Self::entry(("run", n), ink)
+        let line = Self::entry(("run", n), ink)
             .child(row().min_w_0().gap(px(8.)).child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(format!("{} {}", text(r, "subjectType"), text(r, "subjectId")))).child(pill(status.to_string(), status, ink)))
             .child(
                 row()
@@ -196,18 +199,31 @@ impl Runs {
                     .child(div().id(("spent", n)).tooltip(ui::tip_of(if now { "Running for" } else { "Took" })).child(spent)),
             )
             .child(row().min_w_0().text_size(px(12.)).line_height(px(17.)).text_color(c.muted_fg).child(mono(r["currentNode"].as_str().unwrap_or("\u{2014}").to_string()).min_w_0().truncate()).child(div().flex_shrink_0().child(wait)))
-            .children(r["error"].as_str().map(|e| div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(c.destructive).child(e.to_string())))
-            .on_click(cx.listener(move |t, _, _, cx| t.builder.update(cx, |b, cx| b.inspect(Some(id.clone()), cx))))
-            .into_any_element()
+            .children(r["error"].as_str().map(|e| div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(c.destructive).child(e.to_string())));
+        press::row(id.clone(), line.on_click(cx.listener(move |t, _, _, cx| t.builder.update(cx, |b, cx| b.inspect(Some(id.clone()), cx)))))
     }
 
-    fn simulation_row(&self, n: usize, s: &Value, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn simulation_row(&self, n: usize, s: &Value, ink: &Ink, cx: &mut Context<Self>) -> press::Entry {
         let c = ink.c;
         let title = Some(text(s, "scenarioName")).filter(|t| !t.is_empty()).unwrap_or("Ad-hoc run").to_string();
         let (id, status, tone) = (text(s, "id").to_string(), text(s, "status").to_string(), ink.cat("flow"));
         let away = format!("{}/simulation-runs/{}", self.builder.read(cx).path(), encode(&id));
         let group = SharedString::from(format!("sim-{n}"));
-        Self::entry(("sim", n), ink)
+        let (this, busy, by_key) = (cx.entity().downgrade(), self.busy, away.clone());
+        let gone = away.clone();
+        let line = Self::entry(("sim", n), ink)
+            .on_key_down(cx.listener(move |t, e: &KeyDownEvent, _, cx| {
+                if matches!(e.keystroke.key.as_str(), "delete" | "backspace") && !e.keystroke.modifiers.modified() && !t.busy {
+                    cx.stop_propagation();
+                    t.act("DELETE", by_key.clone(), None, "Couldn't delete it", cx, |_, _| {})
+                }
+            }))
+            .context(move |menu, _, _| {
+                let (this, gone) = (this.clone(), gone.clone());
+                menu.width(208.).item(Item::new("Delete simulation").glyph(i!("trash")).keys("delete").danger().disabled(busy).on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |t, cx| t.act("DELETE", gone.clone(), None, "Couldn't delete it", cx, |_, _| {}));
+                }))
+            })
             .group(group.clone())
             .child(
                 row()
@@ -216,15 +232,14 @@ impl Runs {
                     .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(title.clone()))
                     .child(row().flex_shrink_0().h(px(20.)).px(px(6.)).gap(px(4.)).rounded_full().bg(tone.opacity(0.12)).text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(tone).child(icon(i!("flask-conical"), 12., tone)).child("Simulation"))
                     .child(div().flex_1())
-                    .child(div().when(!ui::narrow(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.))).child(small(("sim-away", n), i!("trash"), format!("Delete simulation {title}")).disabled(self.busy).on_click(cx.listener(move |t, _, _, cx| {
+                    .child(div().when(!ui::narrow(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.))).child(small(("sim-away", n), i!("trash"), format!("Delete simulation {title}")).skip().disabled(self.busy).on_click(cx.listener(move |t, _, _, cx| {
                         cx.stop_propagation();
                         t.act("DELETE", away.clone(), None, "Couldn't delete it", cx, |_, _| {})
                     })))),
             )
             .child(row().gap(px(6.)).text_size(px(12.)).text_color(c.muted_fg).child(icon(i!("clock"), 12., c.muted_fg)).child(div().id(("sim-at", n)).tooltip(ui::tip_of(whole(at(s, "createdAt")))).child(moment_of(at(s, "createdAt")))).child("\u{b7}").child(ui::plural(at(s, "stepCount") as usize, "step")).child(div().flex_1()).child(pill(status.replace('_', " "), &status, ink)))
-            .children(s["error"].as_str().map(|e| div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(c.destructive).child(e.to_string())))
-            .on_click(cx.listener(move |t, _, _, cx| t.builder.update(cx, |b, cx| b.open_simulation(&id, cx))))
-            .into_any_element()
+            .children(s["error"].as_str().map(|e| div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(c.destructive).child(e.to_string())));
+        press::row(format!("sim-{id}"), line.on_click(cx.listener(move |t, _, _, cx| t.builder.update(cx, |b, cx| b.open_simulation(&id, cx)))))
     }
 
     fn all(&mut self, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -232,8 +247,13 @@ impl Runs {
         let sims_only = self.filter == SIMS;
         let path = self.path(cx);
         let runs = (!sims_only).then(|| fetch(&path, cx));
-        let sims = (keeps && (sims_only || self.filter == 3)).then(|| fetch(&format!("{}/simulation-runs", self.builder.read(cx).path()), cx));
-        let loading = [&runs, &sims].iter().any(|a| matches!(a, Some(None)));
+        let kept = format!("{}/simulation-runs", self.builder.read(cx).path());
+        let sims = (keeps && (sims_only || self.filter == 3)).then(|| fetch(&kept, cx));
+        let asked = [(&runs, &path), (&sims, &kept)];
+        let unread: Vec<&String> = asked.iter().filter(|(a, _)| matches!(a, Some(None))).map(|(_, path)| *path).collect();
+        let loading = unread.iter().any(|path| failed(path, cx).is_none());
+        let mut refused: Vec<String> = asked.iter().filter(|(a, _)| a.is_some()).filter_map(|(_, path)| failed(path, cx)).collect();
+        refused.dedup();
         let needle = self.subject.trim().to_lowercase();
         let mut rows: Vec<(i64, bool, Value)> = Vec::new();
         for (a, sim) in [(&runs, false), (&sims, true)] {
@@ -241,8 +261,8 @@ impl Runs {
             rows.extend(list(v, "runs").iter().filter(|r| !sim || needle.is_empty() || text(r, "scenarioName").to_lowercase().contains(&needle)).map(|r| (at(r, if sim { "createdAt" } else { "updatedAt" }), sim, r.clone())));
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
-        let none = rows.is_empty() && !loading;
-        let drawn: Vec<AnyElement> = rows.iter().enumerate().map(|(n, (_, sim, r))| if *sim { self.simulation_row(n, r, ink, cx) } else { self.run_row(n, r, ink, cx) }).collect();
+        let none = rows.is_empty() && unread.is_empty();
+        let drawn: Vec<press::Entry> = rows.iter().enumerate().map(|(n, (_, sim, r))| if *sim { self.simulation_row(n, r, ink, cx) } else { self.run_row(n, r, ink, cx) }).collect();
         let (a, b) = (cx.entity(), cx.entity());
         let names = FILTERS.iter().take(if keeps { 5 } else { 4 }).map(|f| f.0);
         let tabs = ui::segmented("run-status", names, self.filter, move |n, _, cx| a.update(cx, |t, cx| {
@@ -259,9 +279,9 @@ impl Runs {
         section("Runs", if keeps { "Instances of the published versions, and the simulations you ran, flagged. Select one to trace it on the canvas." } else { "Instances of the published versions. Select one to trace it on the canvas." }, None, ink)
             .child(tabs)
             .child(boxed)
-            .children(failed(&path, cx).filter(|_| !sims_only).map(|e| trouble(e, ink)))
-            .when(loading, |d| d.child(ui::spinner(16., ink.c.muted_fg)))
-            .child(col().mx(px(-6.)).gap(px(2.)).children(drawn))
+            .children(refused.into_iter().map(|e| trouble(e, ink)))
+            .child(col().mx(px(-6.)).child(press::rows("run-rows", drawn).gap(px(2.)).along(&self.scroll)))
+            .when(loading, |d| d.child(coming::pairs("run-coming", 5, &ink.c).py(px(6.))))
             .when(none, |d| d.child(div().w_full().text_center().py(px(20.)).child(hint(if sims_only { "No simulations yet. Run one from the Simulate panel and it is kept here." } else { "No runs here." }, ink).text_size(px(13.)))))
     }
 
@@ -374,7 +394,10 @@ impl Runs {
     }
 
     fn schedule(&mut self, run: &str, going: bool, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let answer = fetch(&format!("/api/signals/runs/{}/jobs", encode(run)), cx);
+        let path = format!("/api/signals/runs/{}/jobs", encode(run));
+        let answer = fetch(&path, cx);
+        let refused = failed(&path, cx).filter(|_| answer.is_none());
+        let loading = answer.is_none() && refused.is_none();
         let jobs = answer.as_ref().map(|v| list(v, "jobs").to_vec()).unwrap_or_default();
         let (mut pending, mut past): (Vec<Value>, Vec<Value>) = jobs.into_iter().partition(|j| j["status"] == "pending");
         pending.sort_by_key(|j| at(j, "at"));
@@ -394,9 +417,10 @@ impl Runs {
             let head = |open: bool| row().gap(px(4.)).text_size(px(12.)).text_color(ink.soft).child(form::arrow(open, 12., ink)).child(format!("Past jobs \u{b7} {}", past.len())).into_any_element();
             form::folded(format!("past-{run}"), false, head, |_, _| col().pt(px(4.)).children(rows).into_any_element(), window, cx)
         });
-        section(format!("Schedule \u{b7} {} pending", pending.len()), "Timed jobs the run will act on. Jobs you add here are marked source user.", add, ink)
+        section(if answer.is_some() { format!("Schedule \u{b7} {} pending", pending.len()) } else { "Schedule".into() }, "Timed jobs the run will act on. Jobs you add here are marked source user.", add, ink)
             .children(form)
-            .when(answer.is_none(), |d| d.child(ui::spinner(16., ink.c.muted_fg)))
+            .children(refused.map(|e| trouble(e, ink)))
+            .when(loading, |d| d.child(coming::lines("job-coming", 3, 300., &ink.c)))
             .when(answer.is_some() && pending.is_empty(), |d| d.child(hint("Nothing pending.", ink)))
             .when(!rows.is_empty(), |d| d.child(col().children(rows)))
             .children(older)

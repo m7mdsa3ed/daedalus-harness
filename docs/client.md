@@ -2,6 +2,10 @@
 
 _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 
+> **This is the React client (`client/`), which is deprecated.** Frontend work goes into
+> [`client-rust/`](../client-rust/README.md). Read this for how something behaves that
+> `client-rust/` does not have yet.
+
 ## State ownership, theming, palette, sidebar, tool views
 
 - `client/` — Vite + React 19 + Tailwind v4 + shadcn (Base UI, NOT Radix: compose triggers
@@ -743,8 +747,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   from the journal's own `max(at)` in `reload`, once, rather than by a migration.
   Rows are one line and title-first: the agent's own mark (when the row dress
   asks for it), and beside it the project's mark when `sidebarProjectIcon` does
-  — the same overlapped agent-over-project pair a chat tab's face wears, so a
-  row names its runtime and its workspace in the slot one disc used to take,
+  — the same overlapped agent-over-project pair a chat tab can wear
+  (`tabProjectIcon`), so a row names its runtime and its workspace together,
   and neither is drawn on a sub thread, which sits under a parent that already
   is both. Off by default: the title is what a row is for, and a second disc
   costs it width on a phone (`ThreadRow` reads the pair off `SidebarEnv`'s
@@ -877,7 +881,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   from nothing, a closed one shuts, and the page arrives from its tab's side. Not on a phone,
   whose strip draws one tab: the page before is gone at once, and a fade is the bare ground showing
   through the tab overview as it folds away. One line per tab by
-  default (`showTabDetails` is off); a pinned tab is its mark alone. **Pointing at a tab opens the
+  default (`showTabDetails` is off); a pinned tab is its mark alone. A thread's
+  mark is its agent's until `tabProjectIcon` adds its project's (off by default, read only while
+  `tabAgentIcon` is on): `PanelIcon`'s pair, for which a pinned tab takes the second mark's 12px
+  (`data-pinned="pair"`) and the phone's overview carries both marks as one (`data-mark-pair`).
+  **Pointing at a tab opens the
   sidebar's card, never a `title`** (`workspace/tab-card.tsx`): a thread's is `ThreadInfoCard` itself,
   every other kind the same `ReadingCard` with that kind's facts. One card for the whole strip, warm
   from tab to tab, shut by a press until the pointer comes back, opened by keyboard focus too, and
@@ -1000,7 +1008,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   **a nested card steps in by `--step-pad`** (`margin-inline` on the recessed card, index.css), so
   its ground never meets its parent card's edge and its rows keep their own columns inside it.
   **Steps are quieter than the answer**: a step line's `text-sm` is scoped
-  smaller, titles rest muted and turn to ink on hover, open or work. **A step at work loads the
+  smaller, titles rest muted and turn to ink on hover, open or work. **What a step opens onto reads
+  at that same size** (`.step-detail`, `.step-body-parts`: 13px, 14px on a phone): words are
+  `text-sm`, and identifiers, field grids (`FieldList`), tables (`TOOL_TABLE`), code and captions are
+  `text-xs`. A view never picks a size of its own, and never repeats the row's title or server: it
+  opens on a line (`SUBJECT`) only for what the row does not say. **A step at work loads the
   way a button does**: the button's `Spinner` (`ActionIcon`) replaces the glyph, and the node disc
   wears the button's travelling arc (the same `--harness-ring-angle` / `harness-ring-spin` on a
   `::after`, `.step-node[data-state="running"]::after`); a waiting step keeps its glyph. Calm and
@@ -2229,6 +2241,17 @@ tray), `preload.cjs` (`window.desktop`, typed in `lib/theme.tsx`). The renderer'
   five-line clamp, because what they carry is paths, commands and server errors — one long
   unspaced token used to push the card wide rather than break.
 
+- **What arrives on its own never takes the caret from somebody who is typing.** A toast that
+  comes moves no focus, but a press on one did: its root is focusable, so the caret went to the
+  toast, and closing it left focus on the page body, where the next words of a message went
+  nowhere. `AppToaster` cancels `mousedown` on the viewport. It also keeps `click` from Base UI,
+  which asks on a click whether the *page's* focused element matches `:focus-visible` and takes a
+  yes to mean the toasts have focus: a composer always matches, so the toasts that came after a
+  press never timed out. F6 is still the keyboard's way in, and closing from there gives focus
+  back. The cards follow the same rule through `isTypingTarget`: an approval in a thread
+  (`tool-approval.tsx`), and the assistant's (`ConfirmCard`), which may take the caret from the
+  assistant's own box and from no other. `client-rust` says it as `ThreadView::keys_are_free`.
+
 - **An undo on a toast is what a settings menu has instead of a confirmation.** The thread
   settings menu (`components/session-config.tsx`) used to open a dialog before it would move
   the persona, the profile or the suggestions toggle, and before the model too whenever a
@@ -2366,6 +2389,7 @@ double-click on a divider evens out the views it separates — in the main dock 
   could be grouped by dockview's own tab groups (a chip over a run of tabs in one strip) and
   before that by a dock inside a tab (a `group` panel holding a second `DockviewReact`). Both
   are gone: there is no chip, no group menu, no `autoGroupTabs` option and no `TAB_GROUP_COLORS`.
+  (`client-rust` has tab groups of its own, in `src/tab_groups.rs`.)
   "Open with this tab" keeps its rows — the plain row opens the new panel right after this tab
   in the same strip, and its second rows ("Terminal below", "Preview/Tasks to the right") are a
   **split** beside this tab's strip. The destination travels with the call
@@ -3001,7 +3025,7 @@ The rest of this section is the streamed panel.
   are paced end to end**: when `hello.frameAcks` says so, the socket sends a `frameAck` for every
   frame it draws or skips, the server keeps at most two unacked per viewer (holding the newest),
   and Chrome's own `screencastFrameAck` waits until some watcher has room — so a slow link drops
-  frames at the source instead of queueing seconds of them. The cast is ~30 fps at quality 60
+  frames at the source instead of queueing seconds of them. The cast is up to 60 fps at quality 60
   (`SCREENCAST`). **Motion is merged, never queued** (`coalesceInput` in the protocol): the socket
   holds mouse moves and wheels for one animation frame, and the server folds motion that queued
   behind a busy Chrome into the command still waiting; a press, key or modifier change is a
@@ -3021,12 +3045,35 @@ The rest of this section is the streamed panel.
   a hidden textarea as `text`. Touch: tap is a click, a one-finger drag is a wheel, a 500 ms
   hold is a right click, and the soft keyboard is raised by the toolbar's keyboard button, never
   by a tap.
+- **The cast is soft and a still page is not** (`sharpen` in `browsers.ts`). Chrome casts at 1x at any
+  emulated density, and `--force-device-scale-factor=2` is not the way out: it took a 1200x800 page from
+  58 to 19 fps while scrolling, and doubled agents' screenshots. So a page that stands still is shot once
+  at its density, and that JPEG is sent under the cast frame's own header. **The shot goes through
+  puppeteer's page, never `tab.cdp`**: from a session without the emulation it resets the page to a
+  density of 1 and undoes a pinch zoom. Chrome's frames during a shot are held back; they end on the same
+  bytes as before it, or the page has changed and the shot is dropped. Four are kept by the digest of
+  their frame, so a blinking caret does not cost one each time.
+- **Typing is the server's to describe** (`hello.typing`, used by `client-rust/`; this client ignores
+  it): after a press, a key or text the viewer that acted gets `field`, what the page's focus is in and
+  up to 1024 UTF-16 units of its text on each side of the selection, read with `READ_FIELD`. A password's
+  text is never sent. `compose` is CDP `Input.imeSetComposition` and the next `text` commits it;
+  `replace` writes over a range, which is how an autocorrection arrives. **Commands that type carry
+  `seq` and `field` says the last one carried out**, so a panel that has typed on drops the reading
+  instead of having its caret put back.
+- **Fingers are the page's only where it wants them** (`hello.touch`, used by `client-rust/`). Injected
+  touch moves reached a page about 30 times a second against 60 for a wheel, so one finger stays a wheel.
+  `grip` asks what is under it (`READ_GRIP`: a range input, `touch-action`, a `touchmove` listener that
+  is not passive) and the panel hands the finger over once it has moved; a second finger always hands over
+  both. **`touch` places are the picture's, not CSS pixels of a zoomed page**: Chrome multiplies them by
+  the zoom, which the pinch itself is changing, so the server divides by the zoom of that moment. Measured
+  with the zoom of a frame ago, fingers 2.2 times as far apart zoomed by 3.8.
 - **The viewport follows the panel that last had input**; an agent's `viewport` call wins until
   a person resizes or resets, and the panel letterboxes rather than fighting it.
 - **The agent overlay**: a ring on the element the agent acted on and a "<agent> is driving"
   badge, whose **Pause agent** is the composer's own pause (`canPause` and a turn open or held),
   and is not drawn where the runtime cannot pause.
-- **Auto-open**: on `browser_activity` (live-only, folded into `ThreadState.browserTab`) the
+- **Auto-open** (this client; `client-rust/` reads the state `caught_up.browser` instead, see
+  `docs/mcp-and-workflows.md`): on `browser_activity` (live-only, folded into `ThreadState.browserTab`) the
   thread dock opens its Browser panel on the agent's tab (`useBrowserAutoOpen` in
   `thread-dock.tsx`), once per mount, so a panel the reader closed is not reopened by the same
   event. The View option `browserAutoOpen` (device-local, `lib/layout-options.ts`) turns it off.

@@ -1,6 +1,10 @@
 //! A description. It is read as it will look, and pressed to be written: the words are Markdown, and
 //! the keys over them put its marks round whatever is chosen.
 
+use super::{
+    fields::stop,
+    walk::{Act, Walk},
+};
 use crate::{
     i,
     store::store,
@@ -31,6 +35,8 @@ pub struct Editor {
     /// Said when the assistant may be asked: what the words are about.
     title: Option<String>,
     id: SharedString,
+    /// The marks over the words, which are one stop of the Tab key.
+    marks: Walk,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -160,7 +166,7 @@ impl Editor {
             _ => {}
         })
         .detach();
-        Self { input, text: text.into(), writing: false, source: false, drafting: false, title, id: id.into() }
+        Self { input, text: text.into(), writing: false, source: false, drafting: false, title, id: id.into(), marks: Walk::new(cx) }
     }
 
     fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,7 +231,7 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let small = crate::ui::narrow();
         let open = self.writing || self.source || self.text.trim().is_empty();
@@ -238,12 +244,13 @@ impl Render for Editor {
             }
             keys.extend(shown.into_iter().map(|(name, glyph, tool, _)| {
                 let tool = *tool;
-                match glyph {
+                let mark = match glyph {
                     Some(glyph) => key(*name, glyph, *name),
                     None => button(*name, format!("H{}", &name[8..])).look(Look::Ghost).dim(Dim::Sm).px(px(6.)).tip(*name),
                 }
-                .on_click(cx.listener(move |this, _, window, cx| this.use_tool(tool, window, cx)))
-                .into_any_element()
+                .skip()
+                .on_click(cx.listener(move |this, _, window, cx| this.use_tool(tool, window, cx)));
+                self.marks.row(name, div(), &c, window).flex_shrink_0().rounded(px(14.)).child(mark).into_any_element()
             }));
         }
         if small {
@@ -254,6 +261,24 @@ impl Render for Editor {
                 })
             }).into_any_element());
         }
+        let (this, walk) = (cx.entity(), self.marks.clone());
+        let ids: Vec<String> = TOOLS.iter().flat_map(|g| g.iter()).filter(|t| !small || t.3).map(|t| t.0.to_string()).collect();
+        let marks = self.marks.list(ids.clone(), row().flex_shrink_0().gap(px(1.)), None, window, move |act, id, window, cx| {
+            match act {
+                Act::Out | Act::In => {
+                    walk.along(&ids, if act == Act::In { 1 } else { -1 });
+                    this.update(cx, |_, cx| cx.notify());
+                }
+                Act::Open | Act::Pick { .. } => {
+                    let tool = TOOLS.iter().flat_map(|g| g.iter()).find(|t| t.0 == id).map(|t| t.2);
+                    if let Some(tool) = tool {
+                        this.update(cx, |e, cx| e.use_tool(tool, window, cx));
+                    }
+                }
+                _ => return false,
+            }
+            true
+        });
         let able = self.title.is_some() && super::fill::helper(cx).is_some();
         col()
             .w_full()
@@ -272,12 +297,18 @@ impl Render for Editor {
                     .bg(c.well)
                     // The words keep the caret and what is chosen in them.
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .children(keys)
+                    // Said here too: this is asked first, and it can have the keyboard.
+                    .child(marks.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).children(keys))
                     .child(div().flex_1())
                     .when(able, |d| d.child(button("draft", "AI").look(Look::Ghost).glyph(i!("sparkles")).busy(self.drafting).tip(if self.text.trim().is_empty() { "Draft with AI" } else { "Restructure with AI" }).on_click(cx.listener(|this, _, window, cx| this.draft(window, cx)))))
                     .child(key("source", i!("file-code"), if self.source { "Rich text" } else { "Markdown source" }).when(self.source, |b| b.look(Look::Secondary)).on_click(cx.listener(|this, _, window, cx| {
                         this.source = !this.source;
-                        if this.source { this.write(window, cx) } else { window.blur(cx) }
+                        if this.source {
+                            this.write(window, cx)
+                        } else if this.input.focus_handle(cx).is_focused(window) {
+                            // On this key itself the keyboard stays where it is.
+                            window.blur(cx)
+                        }
                         this.writing = this.source;
                         cx.notify();
                     }))),
@@ -285,7 +316,7 @@ impl Render for Editor {
             .child(if open {
                 div().w_full().min_h(px(150.)).px(px(6.)).py(px(4.)).when(self.source, |d| d.font_family(MONO)).child(Textarea::new(&self.input).appearance(false).bordered(false)).into_any_element()
             } else {
-                div().id("read").w_full().min_h(px(150.)).px(px(16.)).py(px(12.)).cursor_text().child(prose(self.id.clone(), self.text.clone(), false, cx).text_size(px(14.)).line_height(px(22.))).on_click(cx.listener(|this, _, window, cx| this.write(window, cx))).into_any_element()
+                stop(div().id("read"), &c).role(Role::Button).aria_label("Edit the description").rounded(px(11.)).w_full().min_h(px(150.)).px(px(16.)).py(px(12.)).cursor_text().child(prose(self.id.clone(), self.text.clone(), false, cx).text_size(px(14.)).line_height(px(22.))).on_click(cx.listener(|this, _, window, cx| this.write(window, cx))).into_any_element()
             })
     }
 }

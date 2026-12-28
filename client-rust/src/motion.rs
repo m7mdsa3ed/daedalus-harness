@@ -20,8 +20,9 @@ static CALM: AtomicBool = AtomicBool::new(false);
 pub fn calm() -> bool {
     CALM.load(Ordering::Relaxed)
 }
-pub fn set_calm(on: bool) {
+pub fn set_calm(on: bool, cx: &mut App) {
     CALM.store(on, Ordering::Relaxed);
+    cx.set_hover_eases(!on);
 }
 
 /// A spring's character: about how long it takes in seconds, and how much it resists passing its end.
@@ -142,11 +143,16 @@ impl RenderOnce for Round {
 }
 
 /// Words the window lights or moves by itself, so nothing is drawn again for it.
-pub struct Lit(AnyElement, Option<GlyphRoll>);
+pub struct Lit(AnyElement, Option<GlyphRoll>, f32);
 
 /// A light passes through them, over and over.
 pub fn lit(words: impl IntoElement) -> Lit {
-    Lit(words.into_any_element(), None)
+    Lit(words.into_any_element(), None, 0.38)
+}
+
+/// The same for words that have to be read while they are lit: they are hardly dimmer away from the light.
+pub fn lit_softly(words: impl IntoElement) -> Lit {
+    Lit(words.into_any_element(), None, 0.7)
 }
 
 impl Element for Lit {
@@ -172,7 +178,7 @@ impl Element for Lit {
         if let Some(roll) = self.1 {
             return window.with_glyph_motion(GlyphMotion::Roll(roll), |window| self.0.paint(window, cx));
         }
-        let light = GlyphLight { left: bounds.left(), width: bounds.size.width, reach: px(56.), period: Duration::from_millis(1_800), dim: 0.38, interval: Duration::from_millis(BEAT) };
+        let light = GlyphLight { left: bounds.left(), width: bounds.size.width, reach: px(56.), period: Duration::from_millis(1_800), dim: self.2, interval: Duration::from_millis(BEAT) };
         window.with_glyph_motion(GlyphMotion::Light(light), |window| self.0.paint(window, cx));
     }
 }
@@ -509,11 +515,71 @@ thread_local! {
 pub struct Opening {
     key: u64,
     progress: f32,
+    loose: bool,
     child: AnyElement,
 }
 
 pub fn opening(key: impl Hash, progress: f32, child: impl IntoElement) -> Opening {
-    Opening { key: hashed(key), progress: progress.clamp(0., 1.), child: child.into_any_element() }
+    Opening { key: hashed(key), progress: progress.clamp(0., 1.), loose: false, child: child.into_any_element() }
+}
+
+impl Opening {
+    /// All of its child is seen from the start, past the room it has yet: for something that comes from
+    /// outside of it.
+    pub fn loose(mut self) -> Self {
+        self.loose = true;
+        self
+    }
+}
+
+/// How tall the thing under this key was last, now that it has another height.
+fn remember(key: u64, tall: Pixels) -> Option<Pixels> {
+    TALL.with_borrow_mut(|t| {
+        if t.len() > 500 {
+            t.retain(|_, t| t.1.elapsed().as_secs() < 60);
+        }
+        t.insert(key, (tall, Instant::now())).map(|(was, _)| was)
+    })
+}
+
+/// The room that what `opening` or `measured` drew under this key would have, without it: for something
+/// that has gone elsewhere already.
+pub fn room(key: impl Hash, progress: f32) -> Div {
+    let tall = TALL.with_borrow(|t| t.get(&hashed(key)).map_or(Pixels::ZERO, |t| t.0));
+    div().w_full().flex_shrink_0().h(tall * progress.clamp(0., 1.))
+}
+
+/// Something at its whole height, which is kept in mind for when it closes: `opening` has nothing to go by
+/// in its first frame if the same thing was not opened by it.
+pub struct Measured {
+    key: u64,
+    child: AnyElement,
+}
+
+pub fn measured(key: impl Hash, child: impl IntoElement) -> Measured {
+    Measured { key: hashed(key), child: child.into_any_element() }
+}
+
+impl Element for Measured {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        remember(self.key, bounds.size.height);
+        self.child.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
 }
 
 impl Element for Opening {
@@ -536,23 +602,58 @@ impl Element for Opening {
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         let tall = self.child.layout_as_root(size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MinContent), window, cx).height;
-        let was = TALL.with_borrow_mut(|t| {
-            if t.len() > 500 {
-                t.retain(|_, t| t.1.elapsed().as_secs() < 60);
-            }
-            t.insert(self.key, (tall, Instant::now()))
-        });
-        if was.is_none_or(|(was, _)| was != tall) {
+        if remember(self.key, tall) != Some(tall) {
             window.request_animation_frame();
         }
-        if self.progress > 0. {
+        if self.loose {
+            self.child.prepaint_at(bounds.origin, window, cx);
+        } else if self.progress > 0. {
             window.with_content_mask(Some(ContentMask { bounds }), |window| self.child.prepaint_at(bounds.origin, window, cx));
         }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
-        if self.progress > 0. {
+        if self.loose {
+            self.child.paint(window, cx);
+        } else if self.progress > 0. {
             window.with_content_mask(Some(ContentMask { bounds }), |window| self.child.paint(window, cx));
         }
+    }
+}
+
+// ---- words that are uncovered ----
+
+/// As much of its child as `part` says, from the side it is read from. It has its whole place all along.
+pub struct Wiped {
+    part: f32,
+    rtl: bool,
+    child: AnyElement,
+}
+
+pub fn wiped(part: f32, rtl: bool, child: impl IntoElement) -> Wiped {
+    Wiped { part: part.clamp(0., 1.), rtl, child: child.into_any_element() }
+}
+
+impl Element for Wiped {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let wide = bounds.size.width * self.part;
+        let left = if self.rtl { bounds.right() - wide } else { bounds.left() };
+        let seen = Bounds::new(point(left, bounds.top()), size(wide, bounds.size.height));
+        window.with_content_mask(Some(ContentMask { bounds: seen }), |window| self.child.paint(window, cx));
     }
 }
 
@@ -879,6 +980,12 @@ pub fn since<T: Clone + PartialEq + 'static>(id: impl Into<ElementId>, now: &T, 
     change((id.into(), "since").into(), now, feel, window, cx).1
 }
 
+/// A colour that turns into the next one.
+pub fn tinting(id: impl Into<ElementId>, color: Hsla, window: &mut Window, cx: &mut App) -> Hsla {
+    let (from, t) = change((id.into(), "tinting").into(), &color, Feel(0.4, 1.), window, cx);
+    from.map_or(color, |from| crate::ui::blend(from, color, t.clamp(0., 1.)))
+}
+
 /// A mark that turns into the next one instead of being replaced by it.
 pub fn turning(id: impl Into<ElementId>, path: &'static str, box_size: f32, color: Hsla, window: &mut Window, cx: &mut App) -> Div {
     let (from, t) = change((id.into(), "turning").into(), &path, MORPH, window, cx);
@@ -964,8 +1071,8 @@ pub fn rolling(id: impl Into<ElementId>, text: &str, line: f32, window: &mut Win
         }
         let far = px(if matches!((from.to_digit(10), to.to_digit(10)), (Some(a), Some(b)) if b > a) { line } else { -line });
         let roll = |below, seen| Some(GlyphRoll { since, lasting: LASTING, below, seen });
-        base.child(Lit(div().child(ch.to_string()).into_any_element(), roll((far, Pixels::ZERO), (0., 1.))))
-            .child(div().absolute().left_0().top_0().child(Lit(div().child(from.to_string()).into_any_element(), roll((Pixels::ZERO, -far), (1., 0.)))))
+        base.child(Lit(div().child(ch.to_string()).into_any_element(), roll((far, Pixels::ZERO), (0., 1.)), 1.))
+            .child(div().absolute().left_0().top_0().child(Lit(div().child(from.to_string()).into_any_element(), roll((Pixels::ZERO, -far), (1., 0.)), 1.)))
     }))
 }
 
@@ -1011,6 +1118,55 @@ mod tests {
         }
         assert!(seen[0] > 200., "it starts where it left from: {seen:?}");
         assert!(seen.last().unwrap().abs() < 1., "and ends in its place: {seen:?}");
+    }
+
+    /// How light the words are in a box with a hover style, and in one that has it from its group and has no id.
+    #[derive(Default)]
+    struct Pointed([Rc<Cell<f32>>; 2]);
+    impl Render for Pointed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let side = gpui_kit::px(40.);
+            let reads = |n: usize| {
+                let light = self.0[n].clone();
+                canvas(|_, _, _| {}, move |_, _, window, _| light.set(window.text_style().color.l)).size_full()
+            };
+            div()
+                .size_full()
+                .child(div().id("own").size(side).text_color(gpui_kit::black()).hover(|s| s.text_color(gpui_kit::white())).child(reads(0)))
+                .child(div().group("box").size(side).child(div().size_full().text_color(gpui_kit::black()).group_hover("box", |s| s.text_color(gpui_kit::white())).child(reads(1))))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_pointed_at_lights_up_on_its_way_and_goes_out_the_same(cx: &mut gpui_kit::TestAppContext) {
+        let lights: [Rc<Cell<f32>>; 2] = Default::default();
+        let own = lights.clone();
+        let (view, cx) = cx.add_window_view(move |_, _| Pointed(own));
+        cx.run_until_parked();
+        let to = |x: f32, y: f32, cx: &mut gpui_kit::VisualTestContext| cx.simulate_mouse_move(point(gpui_kit::px(x), gpui_kit::px(y)), None, Modifiers::default());
+        let frames = |count: usize, cx: &mut gpui_kit::VisualTestContext| {
+            for _ in 0..count {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+        };
+        for (n, y) in [(0, 20.), (1, 60.)] {
+            assert_eq!(lights[n].get(), 0.);
+            for (x, end) in [(20., 1.), (300., 0.)] {
+                to(x, y, cx);
+                frames(2, cx);
+                let part = lights[n].get();
+                assert!(part > 0. && part < 1., "box {n} is on its way to {end}: {part}");
+                frames(40, cx);
+                assert_eq!(lights[n].get(), end, "box {n}");
+            }
+        }
+        // The reader asked for less movement.
+        cx.update(|_, cx| cx.set_hover_eases(false));
+        to(20., 20., cx);
+        frames(1, cx);
+        assert_eq!(lights[0].get(), 1.);
     }
 
     #[test]

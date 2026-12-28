@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import type * as acp from "./acp.js";
-import type { BackgroundShell, CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, ThreadWindow, TpsStats, WireError } from "./protocol.js";
+import type { BackgroundShell, CancelReply, GoalAction, PromptReply, StagedConfig, ThreadBrowser, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, ThreadWindow, TpsStats, WireError } from "./protocol.js";
 import { toWireError } from "./acp-bridge.js";
 import { queueItems } from "./session-queue.js";
 import type { SessionJournal } from "./session-journal.js";
@@ -81,6 +81,12 @@ function windowOf(part: ({ from: number } & ThreadWindow) | null): ThreadWindow 
     steps are their own threads and report onto this one with its process gone,
     so reading this off the bridge alone said "nothing going" for exactly the
     thread whose run was busiest. */
+/** Where the agent is in a browser. A device that was not there when it began is
+    told so here, or it would never know. */
+function browserFields(session: Session): { browser?: ThreadBrowser } {
+  return session.browser ? { browser: session.browser } : {};
+}
+
 function backgroundFields(session: Session, host: SocketHost): { background?: true; shells?: BackgroundShell[] } {
   /* And what the agent's own background shell jobs are, with their newest
      output: the bridge's live list, so a peer attaching mid-run sees the test
@@ -185,6 +191,8 @@ export class SessionSocket {
     batch = false,
     /** A fresh attach is answered with the newest part of the log (`session-window.ts`). */
     window = false,
+    /** The device can host a browser (`browser-hosts.ts`). */
+    browserHost = false,
   ): Promise<string | null> {
     const session = this.host.getSession(id);
     if (!session) return "no such thread on this server";
@@ -205,7 +213,7 @@ export class SessionSocket {
     /* Buffered from the very first line: the replay below yields, so a live
        event can be journaled while it is still going out, and it must not
        overtake the history it belongs after (see `Peer.pending`). */
-    const peer: Peer = { ws, pending: [] };
+    const peer: Peer = { ws, pending: [], ...(browserHost ? { browserHost } : {}) };
     session.peers.add(peer);
     session.detachedAt = null;
 
@@ -327,6 +335,7 @@ export class SessionSocket {
       ...contextFields(session),
       ...tpsFields(session),
       ...goalFields(session),
+      ...browserFields(session),
       ...backgroundFields(session, this.host),
     });
     /* Caught up: everything held while the replay was on the wire goes out now,
@@ -461,6 +470,7 @@ export class SessionSocket {
       ...contextFields(session),
       ...tpsFields(session),
       ...goalFields(session),
+      ...browserFields(session),
       ...backgroundFields(session, this.host),
     };
     yield `],"caughtUp":${JSON.stringify(caughtUp)}}`;

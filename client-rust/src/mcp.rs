@@ -2,10 +2,11 @@
 
 use crate::theme::px;
 use crate::{
-    i,
+    coming, i,
     pages::{fetch, waiting},
+    signals::rows::{self, Row},
     store::store,
-    theme::{Colors, MONO, colors},
+    theme::{Colors, MONO, colors, oklch},
     ui::{self, badge, col, icon, row},
 };
 use crate::ui::Input;
@@ -36,6 +37,10 @@ impl Catalog {
         cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a tool, a prompt or a resource"));
         cx.subscribe(&query, |_, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify() }).detach();
+        // Come to with a key, it is looked through next.
+        if window.last_input_was_keyboard() {
+            query.update(cx, |q, cx| q.focus(window, cx));
+        }
         Self { id, query, open: None }
     }
 
@@ -54,7 +59,7 @@ impl Catalog {
 
     fn group(&self, title: &'static str, kind: &'static str, glyph: ui::Glyph, list: &Value, needle: &str, c: &Colors, cx: &Context<Self>) -> Option<AnyElement> {
         let words = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let rows: Vec<AnyElement> = list
+        let lines: Vec<Row> = list
             .as_array()?
             .iter()
             .filter(|e| needle.is_empty() || format!("{} {}", words(&e["name"]), words(&e["description"])).to_lowercase().contains(needle))
@@ -62,19 +67,20 @@ impl Catalog {
                 let (name, about) = (words(&entry["name"]), words(&entry["description"]));
                 let id = format!("{kind}:{name}:{}", words(&entry["uri"]));
                 let on = self.open.as_ref() == Some(&id);
-                let click = id.clone();
+                let (click, fold, key) = (id.clone(), id.clone(), id.clone());
+                let this = cx.entity().downgrade();
                 let args = entry["arguments"].as_array().into_iter().flatten().map(|a| (words(&a["name"]), "text".into(), a["required"] == true, words(&a["description"]))).collect();
-                col()
+                let el = col()
                     .id(SharedString::from(id))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .aria_expanded(on)
                     .px(px(14.))
                     .py(px(9.))
                     .gap(px(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open = if this.open.as_ref() == Some(&click) { None } else { Some(click.clone()) };
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.turn(&click, cx)))
                     .child(row().gap(px(10.)).child(icon(glyph, 15., c.muted_fg)).child(div().flex_shrink_0().font_family(MONO).text_size(px(12.5)).child(name)).when(!on, |d| d.child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(c.muted_fg).child(crate::tools::first_line(&about)))))
                     .when(on, |d| {
                         d.child(
@@ -87,12 +93,20 @@ impl Catalog {
                                 .children(Self::table("Takes", args, c))
                                 .children(Self::table("Answers", fields(&entry["outputSchema"]), c)),
                         )
-                    })
-                    .into_any_element()
+                    });
+                rows::row(key, el).folds(on, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| this.turn(&fold, cx));
+                })
             })
             .collect();
-        let count = rows.len();
-        (count > 0).then(|| ui::section(format!("{title} \u{b7} {count}"), c).child(ui::rows(c, rows)).into_any_element())
+        let (count, look) = (lines.len(), *c);
+        (count > 0).then(|| ui::section(format!("{title} \u{b7} {count}"), c).child(rows::list(kind, lines, move |lines| ui::rows(&look, lines))).into_any_element())
+    }
+
+    /// One of them is open at a time.
+    fn turn(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open = Some(id.to_string()).filter(|id| self.open.as_ref() != Some(id));
+        cx.notify();
     }
 }
 
@@ -100,7 +114,10 @@ impl Render for Catalog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let path = format!("/api/mcp-servers/{}/catalog", crate::net::encode(&self.id));
-        let Some(answer) = fetch(&path, cx) else { return waiting(&path, &c, cx) };
+        let Some(answer) = fetch(&path, cx) else {
+            let shape = col().gap(px(18.)).child(Input::new(&self.query).cleanable(true)).child(ui::rows(&c, coming::rows("tool-coming", 8, px(37.), &c)));
+            return waiting(&path, shape, &c, cx);
+        };
         if let Some(error) = answer["error"].as_str() {
             return ui::notice(i!("circle-alert"), c.destructive, "It didn't answer", error.to_string(), &c).into_any_element();
         }
@@ -124,6 +141,26 @@ impl Render for Catalog {
     }
 }
 
+/// The harness's own servers, by the name their calls carry: the sign and the hue of each, as the web
+/// client gives them (components/entity-icon.tsx).
+pub fn own_mark(name: &str) -> Option<(ui::Glyph, f32)> {
+    Some(match name.to_lowercase().replace('_', "-").as_str() {
+        "web-search" => (i!("globe"), 243.),
+        "knowledge" => (i!("book-open"), 152.),
+        "agents" => (i!("users"), 38.),
+        "harness" => (i!("wrench"), 330.),
+        "plan" => (i!("list-checks"), 95.),
+        "inbox" => (i!("inbox"), 285.),
+        "browser" => (i!("app-window"), 195.),
+        _ => return None,
+    })
+}
+
+/// A server's hue, as its sign is drawn in it.
+pub fn ink(hue: f32, c: &Colors) -> Hsla {
+    if c.dark { oklch(0.72, 0.14, hue) } else { oklch(0.55, 0.15, hue) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,9 +173,4 @@ mod tests {
         assert_eq!(read, [("a".into(), "string".into(), true), ("b".into(), "x | y".into(), false), ("c".into(), "list of integer".into(), false), ("d".into(), "anything".into(), false)]);
         assert!(fields(&Value::Null).is_empty());
     }
-}
-
-/// A server of the harness's own, by the name its calls carry.
-pub fn is_ours(name: &str) -> bool {
-    matches!(name.to_lowercase().replace(['-', '_'], " ").as_str(), "harness" | "agents" | "plan" | "knowledge")
 }

@@ -1,7 +1,7 @@
 //! What an MCP server answered, out of the envelope it came in, and the parts of any answer that are
-//! not words. A port of mcpAnswer in client/src/lib/tools/mcp.ts: a new envelope is read there first.
+//! not words. A port of mcpAnswer in client/src/lib/tools/mcp.ts.
 
-use super::{Tool, output, stringify};
+use super::{Tool, answer, output, stringify};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,9 +40,18 @@ fn read(value: &Value) -> Reply {
 }
 
 pub fn reply(tool: &Tool) -> Reply {
+    said(tool, output)
+}
+
+/// The same with all of its words: what is read as data cannot be cut.
+pub fn whole_reply(tool: &Tool) -> Reply {
+    said(tool, answer)
+}
+
+fn said(tool: &Tool, words: fn(&Tool) -> String) -> Reply {
     let mut reply = read(&tool.raw_output);
     if reply.text.trim().is_empty() {
-        reply.text = output(tool);
+        reply.text = words(tool);
     }
     reply.failed |= tool.failed();
     reply

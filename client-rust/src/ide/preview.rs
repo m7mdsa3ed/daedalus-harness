@@ -5,7 +5,7 @@
 use super::{
     nav::{self, folder},
     office::{self, Cell, Deck, Piece, Sheet, Side},
-    parts::{nothing, tick, trouble, why},
+    parts::{Rolls, nothing, rolled, stop, tick, trouble, why},
     state::{Drafts, Moved, Typed, Watch, drafts, watch_of},
 };
 use crate::{
@@ -119,7 +119,7 @@ pub struct Preview {
     words: Option<String>,
     formulas: bool,
     drafts: Entity<Drafts>,
-    scroll: ScrollHandle,
+    rolls: Rolls,
     reading: Option<Task<()>>,
     _watch: Option<Entity<Watch>>,
 }
@@ -148,7 +148,7 @@ impl Preview {
             watch
         });
         let kind = kind(&path);
-        let mut this = Self { project, path, kind, own: None, source: false, shown: Shown::Reading, words: None, formulas: false, drafts, scroll: ScrollHandle::new(), reading: None, _watch: watch };
+        let mut this = Self { project, path, kind, own: None, source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: watch };
         #[cfg(target_family = "wasm")]
         this.step_aside(cx);
         this.read(0, window, cx);
@@ -158,7 +158,7 @@ impl Preview {
     /// A file that is not a project's: its bytes are at this route, and nobody edits it here.
     pub fn of(route: String, name: String, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let drafts = drafts(cx);
-        let mut this = Self { project: String::new(), path: name, kind, own: Some(route), source: false, shown: Shown::Reading, words: None, formulas: false, drafts, scroll: ScrollHandle::new(), reading: None, _watch: None };
+        let mut this = Self { project: String::new(), path: name, kind, own: Some(route), source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: None };
         #[cfg(target_family = "wasm")]
         this.step_aside(cx);
         this.read(0, window, cx);
@@ -479,20 +479,37 @@ fn slide(deck: &Deck, n: usize, pictures: &[Option<Arc<Image>>], wide: f32) -> A
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
-        let room = self.scroll.bounds().size;
+        let room = self.rolls.scroll.bounds().size;
         let (wide, high) = (f32::from(room.width) / scale(), f32::from(room.height) / scale());
-        let down = -f32::from(self.scroll.offset().y) / scale();
+        let down = -f32::from(self.rolls.scroll.offset().y) / scale();
         // Everything measured is measured a frame late, so the first one asks for another.
         if wide == 0. && matches!(self.shown, Shown::Slides(..) | Shown::Excel(_)) {
             window.request_animation_frame();
         }
+        // Round the whole of it: the paper it lies on is over its own edges.
+        let ring = (self.rolls.focus.is_focused(window) && window.last_input_was_keyboard()).then(|| div().absolute().inset_0().shadow(crate::ui::ring_in(&c)));
         let body = match &self.shown {
             Shown::Reading if self.kind.bytes() => row().size_full().justify_center().p(px(10.)).child(skeleton("reading", 440., 256., &c)).into_any_element(),
             Shown::Reading => col().p(px(16.)).gap(px(8.)).children((0..14usize).map(|n| skeleton(("line", n), 220. + ((n * 137) % 330) as f32, 12., &c))).into_any_element(),
             Shown::Failed(words) => div().p(px(10.)).child(trouble("copy-failed", words.clone(), &c)).into_any_element(),
             Shown::Cannot(words) => div().p(px(10.)).child(nothing(None, *words, &c)).into_any_element(),
             Shown::Text(editor) => return div().size_full().p(px(6.)).font_family(MONO).text_size(px(12.5)).child(Editor::new(editor).readonly(true).appearance(false).bordered(false).h(relative(1.))).into_any_element(),
-            Shown::Table(table) => return csv(table),
+            Shown::Table(table) => {
+                let list = table.list.clone();
+                let hold = div().id("table").size_full().track_focus(&self.rolls.focus.clone().tab_stop(true)).on_key_down(move |e, window, cx| {
+                    let Some((_, by)) = rolled(&e.keystroke, list.viewport_bounds().size.height.into()).filter(|by| by.1 != 0.) else { return };
+                    if by == f32::INFINITY {
+                        list.scroll_to_end()
+                    } else if by == f32::NEG_INFINITY {
+                        list.scroll_to(ListOffset::default())
+                    } else {
+                        list.scroll_by(gpui_kit::px(by))
+                    }
+                    window.refresh();
+                    cx.stop_propagation();
+                });
+                return div().relative().size_full().child(hold.child(csv(table))).children(ring).into_any_element();
+            }
             Shown::Handed { kind, mime, bytes } => {
                 let (kind, mime, bytes) = (*kind, *mime, bytes.clone());
                 return div().size_full().when(kind == "video", |d| d.bg(black())).when(kind == "image", |d| d.p(px(16.))).child(self.handed(kind, mime, &bytes, &c, window, cx)).into_any_element();
@@ -537,7 +554,7 @@ impl Render for Preview {
                     .p(px(24.))
                     .bg(ground)
                     .text_color(ink)
-                    .child(row().id("formulas").h(px(22.)).gap(px(6.)).cursor_pointer().text_size(px(12.)).text_color(rgb(0x57606a)).child(tick("show-formulas", Some(formulas), "Show formulas", &c)).child("Show formulas").on_click(cx.listener(|this, _, _, cx| {
+                    .child(stop(row().id("formulas"), &c).role(Role::CheckBox).aria_label("Show formulas").h(px(22.)).gap(px(6.)).cursor_pointer().text_size(px(12.)).text_color(rgb(0x57606a)).child(tick("show-formulas", Some(formulas), "Show formulas", &c)).child("Show formulas").on_click(cx.listener(|this, _, _, cx| {
                         this.formulas = !this.formulas;
                         cx.notify();
                     })))
@@ -549,7 +566,7 @@ impl Render for Preview {
                 col().items_center().p(px(16.)).gap(px(12.)).bg(rgb(0xf3f4f6)).min_h_full().children((0..deck.slides.len()).map(|n| slide(deck, n, &pictures[n], wide))).into_any_element()
             }
         };
-        div().id("preview").size_full().overflow_scroll().track_scroll(&self.scroll).child(body).into_any_element()
+        div().relative().size_full().child(self.rolls.hold(div().id("preview"), &c).size_full().overflow_scroll().child(body)).children(ring).into_any_element()
     }
 }
 

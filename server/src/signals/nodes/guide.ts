@@ -302,6 +302,7 @@ export const FIELD_GUIDE: Record<string, Guide> = {
   "notify.title": { hint: "Say what happened and to whom.", examples: ["Review failed for PR {{input.number}}"], why: "One line an operator scans in the inbox: what happened and to whom.", example: "No SDR available for lead {{subject.id}}" },
   "notify.body": { hint: "Say what to do next.", why: "Details and the next action for the operator.", example: "Nobody is on shift. Assign lead {{subject.id}} by hand." },
   "notify.push": { hint: "warn and error push anyway.", why: "Puts an info notice on the phone too, e.g. a daily report being ready.", example: true },
+  "notify.fullScreen": { hint: "Only for what cannot wait: it wakes the phone.", why: "Reaches someone who is not looking at the phone, where a notification would be read hours later.", example: true },
   "notify.data": { hint: "Kept with the notification; not shown as text.", why: "Structured context kept with the notification (ids, the last result) for whoever investigates.", example: { leadId: "=subject.id", last: "=last" } },
 
   // ── schedule

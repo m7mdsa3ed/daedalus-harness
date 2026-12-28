@@ -1,8 +1,8 @@
 //! The harness's plan server: a thread's plan, kept on a card of the board. Every one of its tools
 //! answers the whole plan. A port of client/src/lib/tools/plan-board.ts.
 
-use super::{Tool, clip, mcp, reply};
-use crate::fold::text;
+use super::{Tool, mcp, reply};
+use crate::{fold::text, wire::one_line};
 use serde_json::Value;
 
 /// The tool's name and its arguments.
@@ -29,11 +29,11 @@ pub fn plan_refused(tool: &Tool) -> bool {
 
 pub fn plan_heading(tool: &Tool) -> Option<(String, Option<String>)> {
     let (name, args) = plan_call(tool)?;
-    let first = |key: &str| text(&args[key]).and_then(|t| t.lines().next().map(|l| clip(l, 120)));
+    let whole = |key: &str| text(&args[key]).map(|t| t.trim().to_string());
     Some(match name.as_str() {
         "plan_get" => ("Read the plan".into(), None),
         "plan_set" => ("Write the plan".into(), args["todos"].as_array().filter(|l| !l.is_empty()).map(|l| crate::ui::plural(l.len(), "todo"))),
-        "plan_note" => ("Comment on the plan".into(), first("body")),
+        "plan_note" => ("Comment on the plan".into(), whole("body")),
         _ => {
             let word = match args["status"].as_str() {
                 Some("pending") => "Reopen",
@@ -41,15 +41,20 @@ pub fn plan_heading(tool: &Tool) -> Option<(String, Option<String>)> {
                 Some("completed") => "Finish",
                 _ => "Update",
             };
-            let (id, nth) = (text(&args["id"]), args["index"].as_u64());
+            let (id, nth, sub) = (text(&args["id"]), args["index"].as_u64(), args["sub"].as_u64());
             let todos = plan_todos(tool).unwrap_or_default();
+            let place = |list: Option<&Vec<Value>>, n: u64| list?.get((n as usize).checked_sub(1)?).cloned();
             let todo = match (&id, nth) {
-                (Some(id), _) => todos.iter().find(|t| t["id"] == **id),
-                (None, Some(n)) => (n as usize).checked_sub(1).and_then(|n| todos.get(n)),
+                (Some(id), _) => todos.iter().flat_map(|t| std::iter::once(t).chain(t["steps"].as_array().into_iter().flatten())).find(|t| t["id"] == **id).cloned(),
+                (None, Some(n)) => place(Some(&todos), n).and_then(|t| match sub {
+                    Some(sub) => place(t["steps"].as_array(), sub),
+                    None => Some(t),
+                }),
                 _ => None,
             };
-            let target = todo.and_then(|t| text(&t["text"])).map(|t| clip(&t, 60)).or_else(|| nth.map(|n| format!("todo {n}"))).unwrap_or_else(|| "a todo".into());
-            (format!("{word} {target}"), first("note"))
+            let numbered = |n| sub.map_or_else(|| format!("todo {n}"), |sub| format!("todo {n}.{sub}"));
+            let target = todo.and_then(|t| text(&t["text"])).map(|t| one_line(&t)).or_else(|| nth.map(numbered)).unwrap_or_else(|| "a todo".into());
+            (format!("{word} {target}"), whole("note"))
         }
     })
 }
@@ -69,5 +74,10 @@ mod tests {
         assert!(plan_refused(&tool));
         tool.raw_input = json!({"id": "a", "status": "in_progress"});
         assert_eq!(plan_heading(&tool).unwrap().0, "Start One");
+        tool.raw_output = json!(json!({"plan": {"todos": [{"id": "a", "text": "One", "steps": [{"id": "b", "text": "Half"}]}]}}).to_string());
+        tool.raw_input = json!({"index": 1, "sub": 1, "status": "completed"});
+        assert_eq!(plan_heading(&tool).unwrap().0, "Finish Half");
+        tool.raw_input = json!({"id": "b", "status": "pending"});
+        assert_eq!(plan_heading(&tool).unwrap().0, "Reopen Half");
     }
 }

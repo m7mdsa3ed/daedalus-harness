@@ -1,0 +1,178 @@
+{
+ "live": true,
+ "page": null,
+ "events": [
+  {
+   "at": 1000,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "c1",
+    "title": "Workflow",
+    "name": "Workflow",
+    "kind": "other",
+    "status": "in_progress",
+    "rawInput": {
+     "name": "audit"
+    }
+   }
+  },
+  {
+   "at": 1100,
+   "update": {
+    "sessionUpdate": "async_task_spawned",
+    "asyncTaskId": "w1",
+    "name": "audit",
+    "taskType": "workflow",
+    "description": "Audit it",
+    "toolCallId": "c1"
+   }
+  },
+  {
+   "at": 1200,
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "c1",
+    "status": "completed"
+   }
+  },
+  {
+   "at": 1300,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "It is on its way."
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "update": {
+    "sessionUpdate": "async_task_progress",
+    "asyncTaskId": "w1",
+    "workflowProgress": [
+     {
+      "type": "workflow_phase",
+      "index": 2,
+      "title": "Report"
+     },
+     {
+      "type": "workflow_phase",
+      "index": 1,
+      "title": "Look"
+     },
+     {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "find-bugs",
+      "phaseIndex": 1,
+      "phaseTitle": "Look",
+      "state": "done",
+      "startedAt": 1500,
+      "lastProgressAt": 1900,
+      "tokens": 900,
+      "lastToolName": "Read",
+      "resultPreview": "{\"overview\": \"Two of them\"}",
+      "promptPreview": "Find the bugs"
+     },
+     {
+      "type": "workflow_agent",
+      "index": 2,
+      "label": "find-bugs",
+      "phaseIndex": 1,
+      "phaseTitle": "Look",
+      "state": "progress",
+      "startedAt": 1500,
+      "tokens": 300,
+      "lastToolName": "Grep",
+      "lastToolSummary": "Looking for unwrap"
+     },
+     {
+      "type": "workflow_agent",
+      "index": 3,
+      "label": "write-up",
+      "phaseIndex": 2,
+      "phaseTitle": "Report",
+      "state": "queued",
+      "queuedAt": 1600
+     },
+     {
+      "type": "workflow_agent",
+      "index": 4,
+      "phaseIndex": 7,
+      "state": "error",
+      "error": "Out of budget"
+     },
+     {
+      "type": "workflow_log",
+      "message": "half way"
+     }
+    ]
+   }
+  },
+  {
+   "at": 2100,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "c2",
+    "title": "Workflow",
+    "name": "Workflow",
+    "kind": "other",
+    "status": "completed",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Workflow launched in background. Task ID: w2\nSummary: again\nTranscript dir: /tmp/w2\nRun ID: x"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "at": 2200,
+   "update": {
+    "sessionUpdate": "async_task_spawned",
+    "asyncTaskId": "w2",
+    "name": "again",
+    "taskType": "workflow",
+    "description": "Once more"
+   }
+  },
+  {
+   "at": 2300,
+   "update": {
+    "sessionUpdate": "async_task_progress",
+    "asyncTaskId": "w2",
+    "workflowProgress": [
+     {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "One of them",
+      "state": "blocked",
+      "startedAt": 2250
+     }
+    ]
+   }
+  },
+  {
+   "at": 2400,
+   "update": {
+    "sessionUpdate": "async_task_state_update",
+    "asyncTaskId": "w2",
+    "state": "completed"
+   }
+  },
+  {
+   "at": 2500,
+   "update": {
+    "sessionUpdate": "async_task_spawned",
+    "asyncTaskId": "w3",
+    "name": "silent",
+    "taskType": "workflow",
+    "description": "It tells nothing"
+   }
+  }
+ ]
+}

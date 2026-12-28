@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const agent = createRequire(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "agent", "package.json"));
+const agent = createRequire(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "deprecated", "agent", "package.json"));
 const sdk = (path) => import(pathToFileURL(agent.resolve(`@modelcontextprotocol/sdk/${path}`)));
 
 /** `{ url, close, seen }`. `seen` is the headers of each request. */

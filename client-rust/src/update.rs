@@ -117,10 +117,86 @@ mod release {
     }
 }
 
+#[cfg(any(windows, target_family = "wasm"))]
+mod news {
+    use crate::{
+        coming, float, platform, server_settings,
+        store::store,
+        theme::{colors, px},
+        ui::{self, Look, button, col, row},
+    };
+    use gpui_kit::*;
+    use std::cell::Cell;
+
+    const META: &str = "/api/meta";
+
+    thread_local! {
+        static WAITING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Says a newer version can be taken, over what the server says has changed. It waits for whatever is open
+    /// over the page to be closed first, and Enter does not take it: the reader may be typing.
+    pub fn offer(title: String, detail: &'static str, verb: &'static str, take: fn(&mut App), cx: &mut App) {
+        if WAITING.replace(true) {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            while float::open() {
+                platform::sleep(1_000, cx).await;
+            }
+            WAITING.set(false);
+            cx.update(|cx| {
+                // What was read before the release does not have it.
+                store(cx).update(cx, |s, cx| s.invalidate(&[META], cx));
+                let Some(window) = cx.windows().first().copied() else { return };
+                let shown = window.update(cx, |_, window, cx| {
+                    float::dialog(520., None, move |_, cx| draw(title.clone(), detail, verb, take, cx), window, cx)
+                });
+                if let Err(why) = shown {
+                    log::warn!("update: {why}");
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn draw(title: String, detail: &'static str, verb: &'static str, take: fn(&mut App), cx: &mut App) -> AnyElement {
+        let c = colors(cx);
+        let meta = crate::pages::fetch(META, cx);
+        let notes = meta.as_ref().and_then(|m| m["changelog"].as_array());
+        let changed = match notes {
+            Some(notes) => server_settings::releases(notes, 3, &c, cx).into_any_element(),
+            None if store(cx).read(cx).server().is_none() || crate::pages::failed(META, cx).is_some() => div().text_size(px(13.)).text_color(c.muted_fg).child("Couldn't read what changed.").into_any_element(),
+            None => coming::prose("update-coming", &c).into_any_element(),
+        };
+        col()
+            .gap(px(14.))
+            .child(ui::heading(crate::i!("download"), c.tint, title, &c))
+            .children((!detail.is_empty()).then(|| div().text_size(px(13.5)).line_height(px(20.)).text_color(c.muted_fg).child(detail)))
+            // It scrolls by itself, so the buttons stay in reach.
+            .child(div().id("update-notes").max_h(px(360.)).overflow_y_scroll().child(changed))
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(button("later", "Later").look(Look::Ghost).on_click(|_, window, cx| float::close(window, cx)))
+                    .child(button("take", verb).look(Look::Primary).on_click(move |_, window, cx| {
+                        float::close(window, cx);
+                        take(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub use news::offer;
+
 #[cfg(windows)]
 mod imp {
-    use super::release::Release;
-    use crate::{net, platform, store::Tone, toast, ui::{self, Look, button}};
+    use super::{news, release::Release};
+    use crate::{net, platform, ui::{self, Look, button}};
     use gpui_kit::*;
     use std::{os::windows::process::CommandExt, path::PathBuf};
 
@@ -193,8 +269,9 @@ mod imp {
             cx.update(|cx| match found {
                 Ok(None) => put(Stage::Newest, cx),
                 Ok(Some((version, file))) => {
-                    toast::hold(Tone::Info, format!("Version {version} is ready"), "", "Restart", |_, cx| install(cx), cx);
+                    let title = format!("Version {version} is ready");
                     put(Stage::Ready(version, file), cx);
+                    news::offer(title, "", "Restart", install, cx);
                 }
                 Err(why) => {
                     log::warn!("update: {why}");
@@ -313,9 +390,13 @@ mod imp {
             while let Some(said) = news.next().await {
                 let Some(said) = read(&said) else { continue };
                 cx.update(|cx| {
+                    let was = &cx.global::<Phone>().0;
+                    let changed = was.stage != said.stage || was.version != said.version;
                     cx.set_global(Phone(said));
                     cx.refresh_windows();
-                    tell(cx);
+                    if changed {
+                        tell(cx);
+                    }
                 });
             }
         })
@@ -325,8 +406,8 @@ mod imp {
     fn tell(cx: &mut App) {
         let Said { stage, version, .. } = cx.global::<Phone>().0.clone();
         match stage {
-            Stage::Ready => toast::hold(Tone::Info, format!("Version {version} is ready"), "", "Restart", |_, _| web::phone_take(), cx),
-            Stage::Install => toast::hold(Tone::Info, format!("Version {version} is ready"), "Android asks before it installs this one.", "Install", |_, _| web::phone_take(), cx),
+            Stage::Ready => super::offer(format!("Version {version} is ready"), "", "Restart", |_| web::phone_take(), cx),
+            Stage::Install => super::offer(format!("Version {version} is ready"), "Android asks before it installs this one.", "Install", |_| web::phone_take(), cx),
             // Once for each, not at every start until the next release.
             Stage::Reverted if platform::storage_get(TOLD).as_deref() != Some(&version) => {
                 platform::storage_set(TOLD, Some(&version));

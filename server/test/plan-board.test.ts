@@ -19,7 +19,7 @@ import {
 } from "../src/db/index.js";
 import { createBoard, ensureDefaultBoard } from "../src/boards.js";
 import { HttpError } from "../src/http-error.js";
-import { planInstructions, withInstructionTrailers } from "../src/personas.js";
+import { planInstructions, replacedTools, withInstructionTrailers } from "../src/personas.js";
 import type { TaskBrief } from "../src/task-threads.js";
 import {
   getPlan,
@@ -113,6 +113,34 @@ await test("a row written before status existed reads as its done", async () => 
   const plan = await getPlan(thread({ taskId: task.id }));
   assert.deepEqual(plan.todos.map((t) => t.status), ["completed", "pending"]);
   assert.deepEqual(plan.progress, { done: 1, total: 2 });
+});
+
+await test("sub-steps: written nested, stored flat, moved by position, and kept by a sender that drops them", async () => {
+  await reset();
+  const t = thread();
+  const { adopt } = adopting(t);
+  const todos = [
+    { ...todo("server", "in_progress"), steps: [todo("Add tests", "in_progress"), todo("docs")] },
+    { ...todo("client"), steps: [todo("Add tests")] },
+  ];
+  const first = await setPlan(t, { todos }, ACTOR, adopt);
+  assert.deepEqual(first.plan.todos.map((x) => [x.text, x.steps?.map((s) => s.text)]), [["server", ["Add tests", "docs"]], ["client", ["Add tests"]]]);
+  assert.deepEqual(first.plan.progress, { done: 0, total: 5 });
+
+  const again = await setPlan(t, { todos }, ACTOR, adopt);
+  assert.deepEqual(again.plan.todos, first.plan.todos, "an unchanged write keeps every id");
+
+  const stepped = await stepPlan(t, { index: 2, sub: 1, status: "completed" }, ACTOR);
+  assert.deepEqual([stepped.todos[0]!.steps![0]!.status, stepped.todos[1]!.steps![0]!.status], ["in_progress", "completed"]);
+  await assert.rejects(stepPlan(t, { index: 1, sub: 3, status: "completed" }, ACTOR), /no todo at position 1\.3/);
+  assert.equal((await stepPlan(t, { index: 2, status: "in_progress" }, ACTOR)).todos[1]!.status, "in_progress", "index counts todos only");
+
+  const stored = (await getTask(t.taskId!))!.checklist;
+  await updateTask(t.taskId!, { checklist: stored.map(({ parentId: _, ...item }) => item) });
+  assert.deepEqual((await getPlan(t)).todos.map((x) => x.steps?.length), [2, 1], "a sender that knows nothing of steps");
+
+  await updateTask(t.taskId!, { checklist: stored.filter((i) => i.text !== "server") });
+  assert.deepEqual((await getPlan(t)).todos.map((x) => [x.text, x.steps?.length]), [["Add tests", undefined], ["docs", undefined], ["client", 1]], "orphans are lifted");
 });
 
 await test("no plan: reading creates nothing", async () => {
@@ -317,6 +345,22 @@ await test("the plan trailer says where the plan is, what is on it, and the rule
   assert.match(text, /expectedRev/);
   assert.doesNotMatch(text, /Your task on the board/, "no card of a person's to finish, so no task paragraph");
   assert.match(planInstructions(set.plan, brief), /## Your task on the board[\s\S]*WEB-12/, "a card it can reach keeps its paragraph");
+});
+
+await test("a runtime whose own tools stay on is told which are replaced, by name, and only by a server it has", async () => {
+  const all = { webSearch: ["search_web"], workflow: ["run_workflow"], subagent: ["invoke_subagent"], plan: ["update_steps"] };
+  const on = (flags: Partial<Record<"websearchViaMcp" | "workflowViaMcp" | "planViaMcp", boolean>>) =>
+    ({ websearchViaMcp: false, workflowViaMcp: false, planViaMcp: false, ...flags });
+  const agy = { via: "acp-permission" as const, tools: all };
+  assert.deepEqual(replacedTools(agy, on({ planViaMcp: true })).map((r) => r.tools), [["update_steps"]]);
+  assert.deepEqual(replacedTools(agy, on({ workflowViaMcp: true, websearchViaMcp: true })).map((r) => r.tools), [["invoke_subagent", "run_workflow"], ["search_web"]]);
+  assert.deepEqual(replacedTools(agy, on({})), []);
+  const every = on({ planViaMcp: true, workflowViaMcp: true, websearchViaMcp: true });
+  assert.deepEqual(replacedTools({ via: "acp-meta", tools: all }, every), [], "one that is told to close them needs no words");
+  assert.deepEqual(replacedTools(null, every), []);
+  const said = withInstructionTrailers(undefined, { replaced: replacedTools(agy, on({ planViaMcp: true })) })!.prompt;
+  assert.match(said, /- `update_steps`: call plan_set/);
+  assert.equal(withInstructionTrailers(undefined, { replaced: [] }), undefined);
 });
 
 await test("the plan trailer replaces the task trailer; without a plan the task trailer is as it was", async () => {

@@ -7,13 +7,13 @@
 // Run: pnpm test:workflow-step
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 const { createProject } = await import("../src/projects.js");
 const { createProfile } = await import("../src/profiles.js");
-const { runAgentStep, StepRestartFailed, StepConfigError } = await import("../src/workflows/step.js");
+const { runAgentStep, resolveTarget, StepRestartFailed, StepConfigError } = await import("../src/workflows/step.js");
 import type { StepContext } from "../src/workflows/step.js";
 import type { JournalPayload } from "../src/workflows/types.js";
 
@@ -65,7 +65,7 @@ interface FakeChild {
 
 type Behaviour = {
   /** What a prompt does: emit events, then return its turn id. */
-  onPrompt?(ctx: { emit(e: unknown): void; child: FakeChild; settle(): void; text: string }): void;
+  onPrompt?(ctx: { emit(e: unknown): void; child: FakeChild; settle(): void; fail(message: string): void; text: string }): void;
   /** The thread already exists with a turn still open (a resume at boot). */
   openTurn?: boolean;
   /** The agent outlived the restart and boot adoption took that open turn back (`manager.takeAdoptedTurn`). */
@@ -79,6 +79,7 @@ type Behaviour = {
   onRestart?: "resume" | "rerun" | "fail";
   cancelReason?: () => string | null;
   /** Never resolve `whenTurnSettled` (a turn that ended before the waiter registered). */
+  neverStarts?: boolean;
   neverSettle?: boolean;
   /** What the journal holds for a settled turn (`manager.turnEnd`); absent = no such turn. */
   journaled?: { text: string; error?: string };
@@ -91,7 +92,11 @@ function rig(b: Behaviour = {}): Rig {
   const emit = (e: unknown) => {
     for (const fn of [...subs]) fn(e);
   };
-  const waiters: { turnId: string; resolve(o: { interrupted: boolean }): void }[] = [];
+  const waiters: { turnId: string; resolve(o: { error?: { code: number; message: string }; interrupted: boolean }): void }[] = [];
+  const fail = (message: string) => {
+    child.bridge.promptActive = false;
+    for (const w of waiters.splice(0)) w.resolve({ error: { code: -32603, message }, interrupted: true });
+  };
   const settle = () => {
     child.bridge.promptActive = false;
     for (const w of waiters.splice(0)) w.resolve({ interrupted: false });
@@ -120,10 +125,13 @@ function rig(b: Behaviour = {}): Rig {
   const prompts: string[] = [];
   const ac = new AbortController();
   const manager = {
-    create: async (_p: unknown, _a: unknown, _w: unknown, _m: unknown, _e: unknown, id?: string) => {
+    create: async (_p: unknown, _a: unknown, _w: unknown, _m: unknown, _e: unknown, id?: string, _c?: unknown, _l?: unknown, opts?: { onRow?: (s: unknown) => void }) => {
       log.push("create");
       created.push({ id });
       child.id = id ?? child.id;
+      opts?.onRow?.(child);
+      if (b.neverStarts) throw new Error("the agent never answered");
+      log.push("started");
       return child;
     },
     respawn: async () => undefined,
@@ -133,7 +141,7 @@ function rig(b: Behaviour = {}): Rig {
       prompts.push(text);
       child.bridge.promptActive = true;
       child.bridge.currentTurnId = "t-1";
-      b.onPrompt?.({ emit, child, settle, text });
+      b.onPrompt?.({ emit, child, settle, fail: (message) => void setTimeout(() => fail(message), 1), text });
       return { turnId: "t-1" };
     },
     subscribe: (_id: string, fn: (e: unknown) => void) => {
@@ -142,7 +150,7 @@ function rig(b: Behaviour = {}): Rig {
     },
     whenTurnSettled: (_id: string, turnId: string) => (b.neverSettle ? new Promise<{ interrupted: boolean }>(() => {}) : new Promise<{ interrupted: boolean }>((resolve) => waiters.push({ turnId, resolve }))),
     retire: () => log.push("retire"),
-    emitOn: () => undefined,
+    emitOn: (_id: string, e: { update: { sessionUpdate: string; state?: string } }) => log.push(["say", e.update.sessionUpdate, e.update.state].filter(Boolean).join(":")),
     turnEnd: async () => (b.journaled ? { error: b.journaled.error ?? null, text: b.journaled.text, tokens: 0 } : null),
     takeAdoptedTurn: () => (b.adopted ? (log.push("take-adopted"), { turnId: "t-old", outcome: adoptedOutcome }) : null),
   };
@@ -200,6 +208,17 @@ await test("R1: step_started is journaled with a minted id BEFORE manager.create
   assert.equal(r.created[0]!.id, started.sessionId);
   assert.equal(r.journal.filter((j) => j.payload.kind === "step_started").length, 1, "not journaled twice for the first attempt");
   assert.equal(kinds(r).at(-1), "step_completed");
+});
+
+await test("the parent is told of a child before its agent has started, and of one that never does how it ended", async () => {
+  const r = rig({ onPrompt: ({ emit, settle }) => (emit(text("done")), emit(ended), settle()) });
+  await runAgentStep(r.ctx, spec, "k#0", "s");
+  const says = r.log.filter((l) => l.startsWith("say:subagent_spawned"));
+  assert.equal(says.length, 1, "said once");
+  assert.ok(r.log.indexOf(says[0]!) < r.log.indexOf("started"), r.log.join(","));
+  const dead = rig({ neverStarts: true });
+  await assert.rejects(runAgentStep(dead.ctx, spec, "k#0", "s"));
+  assert.ok(dead.log.includes("say:subagent_state_update:failed"), dead.log.join(","));
 });
 
 await test("a step continued from an earlier RUN revives that thread and says 'continue', not the whole brief", async () => {
@@ -283,6 +302,114 @@ await test("N5: a turn that already ended when whenTurnSettled registers cannot 
   const r = rig({ neverSettle: true, onPrompt: ({ emit, child }) => (emit(text("fast")), emit(ended), (child.bridge.promptActive = false)) });
   const out = await Promise.race([runAgentStep(r.ctx, spec, "k#0", "s"), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("step hung")), 2000))]);
   assert.equal(out.output, "fast");
+});
+
+await test("words for a worker between turns go with its next prompt, and ones that came too late are answered before it ends", async () => {
+  const asked: boolean[] = [];
+  const queue = [["first word"], ["one more thing"], []];
+  const r = rig({ onPrompt: ({ emit, settle, text: said }) => (emit(text(said.includes("one more thing") ? "amended" : "done")), emit(ended), settle()) });
+  r.ctx.takeMessages = (last) => {
+    asked.push(!!last);
+    // Asked before each prompt and again before the end; the second prompt is the late message itself.
+    return last ? (queue.shift() ?? []) : asked.length === 1 ? queue.shift()! : [];
+  };
+  const out = await runAgentStep(r.ctx, spec, "k#0", "s");
+  assert.equal(r.prompts.length, 2);
+  assert.match(r.prompts[0]!, /do it[\s\S]*first word/);
+  assert.match(r.prompts[1]!, /^Message from the agent that started you:\n\none more thing/);
+  assert.equal(out.output, "amended", "the answer is the last turn's");
+});
+
+await test("context: small files are in the prompt, large ones named, and what is missing is said", async () => {
+  await writeFile(path.join(root, "small.ts"), "export const answer = 42;");
+  await writeFile(path.join(root, "large.ts"), "x".repeat(20 * 1024));
+  const go = { onPrompt: ({ emit, settle }: { emit(e: unknown): void; settle(): void }) => (emit(text("done")), emit(ended), settle()) };
+  const r = rig(go);
+  r.ctx.runText = async (id) => (id === "run-1" ? { name: "audit", status: "completed", text: "two bugs" } : null);
+  await runAgentStep(r.ctx, { ...(spec as object), context: { files: ["small.ts", "large.ts"], fromRuns: ["run-1"] } } as never, "k#0", "s");
+  const sent = r.prompts[0]!;
+  assert.match(sent, /export const answer = 42;/);
+  assert.match(sent, /- large\.ts \(20 KB\)/);
+  assert.match(sent, /<result run="audit" status="completed">\ntwo bugs/);
+  assert.ok(sent.indexOf("two bugs") < sent.indexOf("do it"), "ahead of the brief");
+  for (const [context, why] of [[{ files: ["gone.ts"] }, /gone\.ts/], [{ files: ["../../etc/hosts"] }, /escapes|project/], [{ fromRuns: ["other"] }, /no run "other"/]] as const) {
+    const bad = rig(go);
+    await assert.rejects(runAgentStep(bad.ctx, { ...(spec as object), context } as never, "k#0", "s"), why);
+    assert.equal(bad.created.length, 0, "refused before a child is made");
+  }
+});
+
+await test("a model or an effort that does not exist is refused, naming the ones that do", async () => {
+  const listed = await createProfile({ name: "listed", agents: { stub: {} }, baseUrl: "", apiKey: "k", models: [{ id: "big", label: "Big", reasoningEfforts: ["low", "high"] }], defaultModel: "big", smallModel: "", logoUrl: "" } as never);
+  const go = { profileId: listed.id, onPrompt: ({ emit, settle }: { emit(e: unknown): void; settle(): void }) => (emit(text("done")), emit(ended), settle()) };
+  const pick = (over: object) => runAgentStep(rig(go).ctx, { ...(spec as object), ...over } as never, "k#0", "s");
+  await assert.rejects(pick({ model: "nope" }), /no model "nope".*big/);
+  await assert.rejects(pick({ model: "big", effort: "max" }), /no effort "max".*low, high/);
+  await assert.rejects(pick({ role: "review", agent: "stub" }), /cannot cross to another pair/);
+  const r = rig(go);
+  await runAgentStep(r.ctx, { ...(spec as object), model: "big", effort: "low" } as never, "k#0", "s");
+  const started = r.journal.find((j) => j.payload.kind === "step_started")!.payload as { model?: string; effort?: string };
+  assert.deepEqual([started.model, started.effort], ["big", "low"], "what it ran on is journaled");
+});
+
+await test("a role is the model the thread gave it, a model wins over it, and an unknown one names the ones there are", async () => {
+  const { listAgents, seedAgents } = await import("../src/registry.js");
+  await seedAgents();
+  const agent = (await listAgents())[0]!;
+  const roles = await createProfile({ name: "roles", agents: { [agent.id]: {} }, baseUrl: "", apiKey: "k", models: [{ id: "big", label: "Big" }, { id: "small", label: "Small" }], defaultModel: "big", smallModel: "", logoUrl: "" } as never);
+  const parent = { id: "parent", profileId: roles.id, agentId: agent.id, projectId: project.id, model: "big", effort: "", askProfiles: {}, helperModels: [{ role: "review", model: "small" }] } as never;
+  assert.match((await resolveTarget(parent, { role: "review" })).model!, /^small/);
+  assert.equal((await resolveTarget(parent, { role: "review", model: "big" })).model, "big");
+  await assert.rejects(resolveTarget(parent, { role: "nope" }), /unknown role "nope".*review/);
+
+  /* The same facts through the door the tool uses: a checked plan, and nothing started. */
+  const { WorkflowEngine } = await import("../src/workflows/engine.js");
+  const engine = new WorkflowEngine({ get: () => parent } as never, { port: 0 });
+  const plan = await engine.plan(parent, { definition: { name: "p", steps: [{ name: "a", prompt: "x", role: "review" }, { name: "b", prompt: "y" }, { name: "c", prompt: "{{steps.a.output}}", dependsOn: ["a", "b"] }] } });
+  assert.deepEqual(plan.order, [["a", "b"], ["c"]]);
+  assert.deepEqual(plan.steps!.map((s) => s.model!.replace(/\[1m\]$/, "")), ["small", "big", "big"]);
+  await assert.rejects(engine.start(parent, { definition: { name: "p", steps: [{ name: "a", prompt: "x", model: "nope" }] } }), /step "a".*no model "nope"/);
+});
+
+await test("a dropped provider connection is retried on the same thread, and told as what it is", async () => {
+  let turns = 0;
+  const r = rig({ onPrompt: ({ emit, settle, fail }) => (++turns === 1 ? fail("upstream connection lost") : (emit(text("done")), emit(ended), settle())) });
+  r.ctx.transientBackoffSec = 0.001;
+  const out = await runAgentStep(r.ctx, spec, "k#0", "s");
+  assert.equal(out.output, "done");
+  assert.equal(r.created.length, 1, "the same child");
+  assert.ok(kinds(r).includes("step_retry"));
+  assert.match(r.prompts[1]!, /Your work so far is intact/);
+});
+
+await test("a transient failure is given up on after two in a row; work done in between starts the count again", async () => {
+  const dead = rig({ onPrompt: ({ fail }) => fail("Service Unavailable") });
+  dead.ctx.transientBackoffSec = 0.001;
+  await assert.rejects(runAgentStep(dead.ctx, spec, "k#0", "s"), /Service Unavailable/);
+  assert.equal(dead.prompts.length, 3);
+  const tool = { ev: "update", seq: 0, historyReplay: false, update: { sessionUpdate: "tool_call", toolCallId: "t", title: "Read" } };
+  const busy = rig({ onPrompt: ({ emit, fail }) => (emit(tool), fail("Bad Gateway")) });
+  busy.ctx.transientBackoffSec = 0.001;
+  await assert.rejects(runAgentStep(busy.ctx, spec, "k#0", "s"), /Bad Gateway/);
+  assert.equal(busy.prompts.length, 7, "bounded all the same");
+});
+
+await test("a failure that would only repeat is not retried, and a step's own retry is taken as written", async () => {
+  for (const message of ["Authentication required", "You have hit your usage limit (429)", "the model refused"]) {
+    const r = rig({ onPrompt: ({ fail }) => fail(message) });
+    await assert.rejects(runAgentStep(r.ctx, spec, "k#0", "s"));
+    assert.equal(r.prompts.length, 1, message);
+  }
+  const none = rig({ onPrompt: ({ fail }) => fail("upstream connection lost") });
+  await assert.rejects(runAgentStep(none.ctx, { ...(spec as object), retry: { max: 0 } } as never, "k#0", "s"));
+  assert.equal(none.prompts.length, 1, "max: 0 means none");
+});
+
+await test("a child another run is using is left alone: no cancel, no prompt, no retire", async () => {
+  const r = rig({ openTurn: true });
+  r.ctx.heldBy = () => "run-2";
+  await assert.rejects(runAgentStep(r.ctx, { ...(spec as object), resumeSession: "child-1" } as never, "k#0", "s"), /run-2/);
+  for (const did of ["cancel", "retire", "prompt:while-open"]) assert.ok(!r.log.includes(did), did);
 });
 
 await test("N1: restart policy fail journals exactly one step_failed and throws the typed error", async () => {

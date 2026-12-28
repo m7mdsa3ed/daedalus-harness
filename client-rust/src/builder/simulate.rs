@@ -6,6 +6,7 @@ use super::{
     code::{Boxed, Lang, code, listed},
     form::{self, Style, pill, section, small},
     ink::Ink,
+    keep::trouble,
     model::{list, nodes, text},
     path::{Refusal, path_list, path_row, pretty, scenario_field, unfold},
     scenario::{read_scripts, read_setup, simulate_body, tidy_scripts, tidy_setup},
@@ -16,8 +17,11 @@ use super::{
     walk::Walk,
 };
 use crate::{
+    chips::press,
+    coming,
+    float::{Contextual as _, Item},
     i, net,
-    pages::fetch,
+    pages::{failed, fetch},
     store::{Tone, store},
     theme::{MONO, colors, px},
     ui::{self, Button, Dim, Look, Switch, button, col, icon, row},
@@ -39,8 +43,11 @@ pub fn read_input(typed: &str) -> Result<Value, String> {
 }
 
 pub fn scenarios(builder: &Entity<Builder>, cx: &App) -> Option<Vec<Value>> {
-    let path = format!("{}/simulations", builder.read(cx).path());
-    fetch(&path, cx).map(|v| list(&v, "simulations").to_vec())
+    fetch(&kept_at(builder, cx), cx).map(|v| list(&v, "simulations").to_vec())
+}
+
+fn kept_at(builder: &Entity<Builder>, cx: &App) -> String {
+    format!("{}/simulations", builder.read(cx).path())
 }
 
 /// A tool's server by its name.
@@ -172,12 +179,15 @@ impl Simulate {
         }
     }
 
-    fn library(&mut self, all: &[Value], loading: bool, scripted: bool, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// `came` is whether the list is here yet, or why it will not be.
+    fn library(&mut self, all: &[Value], came: Result<bool, String>, scripted: bool, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let now = all.iter().find(|s| Some(text(s, "id")) == self.scenario.as_deref()).cloned();
         let busy = self.busy;
         let mut out = section("Scenarios", "Saved ways to run this signal: a start, an input and each step's input and output. Pick one to load it, then Run.", None, ink);
-        if loading {
-            out = out.child(ui::spinner(14., ink.c.muted_fg));
+        if let Err(why) = came {
+            out = out.child(trouble(why, ink));
+        } else if came == Ok(false) {
+            out = out.child(ui::skeleton("scenario-coming", coming::WIDE, 32., &ink.c));
         } else if all.is_empty() {
             out = out.child(hint("No scenarios yet. Save the editors as one, or draft one with AI.", ink));
         } else {
@@ -519,21 +529,28 @@ impl Simulate {
                     None => div().size(px(14.)).flex_shrink_0().into_any_element(),
                 };
                 let on = reviewing && n == at;
-                row()
-                    .group(group.clone())
-                    .flex_shrink_0()
-                    .gap(px(2.))
-                    .child(
-                        row().id(("stop", n)).justify_center().size(px(18.)).flex_shrink_0().cursor_pointer().tooltip(ui::tip_of(if stop { "Remove breakpoint" } else { "Stop here when skipping" })).child(div().size(px(10.)).rounded_full().border_1().map(|d| if stop { d.border_color(c.destructive).bg(c.destructive) } else { d.border_color(c.foreground.opacity(0.)).group_hover(group, move |s| s.border_color(ink.line_strong)) })).on_click(cx.listener(move |t, _, _, cx| {
-                            t.builder.update(cx, |b, cx| {
-                                b.review.toggle_breakpoint(&card);
-                                cx.notify();
-                            })
-                        })),
-                    )
-                    .child(row().id(("reviewed", n)).flex_1().min_w_0().px(px(4.)).py(px(3.)).rounded(px(6.)).when(on, |d| d.bg(tint)).child(path_row(s, steps, Some(mark), ink)).map(|d| if n <= at { d.cursor_pointer().when(!on, |d| d.hover(move |s| s.bg(c.hover))).on_click(go(n)) } else { d.opacity(0.4) }))
+                let halts = {
+                    let (builder, card) = (self.builder.clone(), card.clone());
+                    move |cx: &mut App| builder.update(cx, |b, cx| {
+                        b.review.toggle_breakpoint(&card);
+                        cx.notify();
+                    })
+                };
+                let line = row().id(("reviewed", n)).flex_1().min_w_0().px(px(4.)).py(px(3.)).rounded(px(6.)).when(on, |d| d.bg(tint)).child(path_row(s, steps, Some(mark), ink)).context(move |menu, _, _| {
+                    let halts = halts.clone();
+                    menu.width(232.).item(Item::new("Stop here when skipping").glyph(i!("square")).checked(stop).on_click(move |_, _, cx| halts(cx)))
+                });
+                // One that is still to come has only its breakpoint.
+                let line = if n <= at { line.cursor_pointer().when(!on, |d| d.hover(move |s| s.bg(c.hover))).on_click(go(n)) } else { line.opacity(0.4) };
+                let dot = row().id(("stop", n)).justify_center().size(px(18.)).flex_shrink_0().cursor_pointer().tooltip(ui::tip_of(if stop { "Remove breakpoint" } else { "Stop here when skipping" })).child(div().size(px(10.)).rounded_full().border_1().map(|d| if stop { d.border_color(c.destructive).bg(c.destructive) } else { d.border_color(c.foreground.opacity(0.)).group_hover(group.clone(), move |s| s.border_color(ink.line_strong)) })).on_click(cx.listener(move |t, _, _, cx| {
+                    t.builder.update(cx, |b, cx| {
+                        b.review.toggle_breakpoint(&card);
+                        cx.notify();
+                    })
+                }));
+                press::row_in(n.to_string(), line, move |line| row().group(group).flex_shrink_0().gap(px(2.)).child(dot).child(line).into_any_element())
             });
-            let list = div().id("all-steps").max_h(px(288.)).overflow_y_scroll().child(col().gap(px(1.)).children(rows));
+            let list = press::rows("all-steps", rows).gap(px(1.)).tall(px(288.));
             out.push(section(if reviewing { format!("All {} steps", steps.len()) } else { format!("Reviewed {} steps", steps.len()) }, "Click a step to go back to it. The dot sets a breakpoint: skipping always stops there.", Some(tally.into_any_element()), ink).child(list).into_any_element());
         }
         if stepwise && reviewing {
@@ -545,8 +562,8 @@ impl Simulate {
             } else {
                 col().gap(px(6.)).children(wrong.iter().filter_map(|n| Some((*n, steps.get(*n)?))).map(|(n, s)| {
                     let note = verdicts.get(&n).and_then(|v| v.note.clone());
-                    col()
-                        .id(("wrong", n))
+                    press::stop(col().id(("wrong", n)), &c)
+                        .role(Role::Button)
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(7.))
@@ -652,7 +669,8 @@ impl Render for Simulate {
         let mut parts: Vec<AnyElement> = Vec::new();
         parts.extend(review.map(|r| r.into_any_element()));
         if library {
-            parts.push(self.library(&all, saved.is_none(), scripted, &ink, window, cx).into_any_element());
+            let refused = if saved.is_none() { failed(&kept_at(&self.builder, cx), cx) } else { None };
+            parts.push(self.library(&all, refused.map_or(Ok(saved.is_some()), Err), scripted, &ink, window, cx).into_any_element());
         }
         let this = cx.entity();
         let input = {

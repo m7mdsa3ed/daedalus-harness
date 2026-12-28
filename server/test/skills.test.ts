@@ -84,6 +84,48 @@ await test("materialising writes a marked directory, and a second spawn sweeps a
   assert.equal(existsSync(dir), false);
 });
 
+await test("managed edits refresh active shared workspaces without dropping other threads' skills", async () => {
+  const { seedAgents } = await import("../src/registry.js");
+  const { SessionManager } = await import("../src/sessions.js");
+  const { Hono } = await import("hono");
+  const { libraryRoutes } = await import("../src/routes/library.js");
+  await seedAgents();
+  const manager = new SessionManager({}, 60);
+  await manager.ready;
+  const first = await skills.create({ source: "managed", name: "Live First", description: "First version", content: "old body", files: [] });
+  const second = await skills.create({ source: "managed", name: "Live Second", description: "Keep me", content: "second body", files: [] });
+  const sessions = (manager as unknown as { sessions: Map<string, unknown> }).sessions;
+  const live = (id: string, skillId: string) => ({
+    id, agentId: "daedalus", project: { id: "shared", cwd }, worktree: null,
+    links: { mcpServerIds: [], skillIds: [skillId], commandIds: [] }, exited: false, deletedAt: null, proc: {},
+  });
+  sessions.set("live-first", live("live-first", first.id));
+  sessions.set("live-second", live("live-second", second.id));
+  const app = new Hono();
+  libraryRoutes(app, { sessions: manager });
+  const skillsDir = join(cwd, layout.dir, layout.skills);
+  const firstDir = join(skillsDir, skillDirName(first));
+  const secondDir = join(skillsDir, skillDirName(second));
+  await manager.refreshSkillWorkspaces();
+  assert.equal(readFileSync(join(firstDir, "SKILL.md"), "utf8").includes("old body"), true);
+  assert.equal(existsSync(join(secondDir, "SKILL.md")), true);
+
+  const updated = await app.request(`/api/skills/${first.id}`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ source: "managed", name: first.name, description: "Updated live", content: "new body", files: [] }),
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(readFileSync(join(firstDir, "SKILL.md"), "utf8").includes("new body"), true, "the active projection reflects the edit");
+  assert.equal(existsSync(join(secondDir, "SKILL.md")), true, "the second live thread's linked skill survives the sweep");
+
+  const removed = await app.request(`/api/skills/${first.id}`, { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(existsSync(firstDir), false, "a deleted managed skill is removed from the active projection");
+  assert.equal(existsSync(join(secondDir, "SKILL.md")), true, "deleting one link does not sweep another live thread's skill");
+  sessions.clear();
+  await manager.shutdown();
+});
+
 await test("a hand-made directory or symlink with the same name is never touched", async () => {
   const skill = (await skills.list()).find((s) => s.name === "Release Notes")!;
   const skillsDir = join(cwd, layout.dir, layout.skills);

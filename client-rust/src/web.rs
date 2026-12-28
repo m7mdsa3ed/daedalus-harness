@@ -200,8 +200,10 @@ extern "C" {
 }
 
 /// The page behind the canvas, in the app's own colour: whenever the canvas has nothing in it yet,
-/// right after it was given another size, this is what is seen.
+/// right after it was given another size, this is what is seen. The Android app's status bar lies on it too.
 pub fn ground(color: gpui_kit::Hsla) {
+    let shade = gpui_kit::Rgba::from(color);
+    phone_bars(shade.r * 0.299 + shade.g * 0.587 + shade.b * 0.114 < 0.5);
     let color = css(color);
     let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
     if let Some(body) = page.body() {
@@ -214,6 +216,11 @@ pub fn ground(color: gpui_kit::Hsla) {
             }
         }
     }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_bars = (dark) => globalThis.daedalusBars?.(dark)")]
+extern "C" {
+    fn phone_bars(dark: bool);
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_rates = () => globalThis.DaedalusPhone?.rates()")]
@@ -256,9 +263,15 @@ pub fn phone_updates() -> futures::channel::mpsc::UnboundedReceiver<String> {
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
 export const phone_notices = () => globalThis.DaedalusPhone?.notices?.()
 export const phone_ask_notices = () => globalThis.DaedalusPhone?.askNotices?.()
+export const phone_fills_screen = () => globalThis.DaedalusPhone?.fillsScreen?.()
+export const phone_ask_fills_screen = () => globalThis.DaedalusPhone?.askFillsScreen?.()
+export const phone_covers_screen = () => globalThis.DaedalusPhone?.coversScreen?.()
+export const phone_ask_covers_screen = () => globalThis.DaedalusPhone?.askCoversScreen?.()
 export const phone_want_notices = (kinds) => globalThis.DaedalusPhone?.wantNotices?.(kinds)
 export const phone_try_notice = (title, body) => globalThis.DaedalusPhone?.tryNotice?.(title, body)
 export const phone_opened = () => globalThis.DaedalusPhone?.opened?.()
+export const phone_answer = () => globalThis.DaedalusPhone?.answer?.()
+export const phone_live = () => globalThis.DaedalusPhone?.live?.() === true
 export const page_hidden = () => document.visibilityState === "hidden"
 export function phone_news_watch(moved) {
   globalThis.daedalusNews = () => moved()
@@ -283,10 +296,21 @@ extern "C" {
     pub fn phone_notices() -> Option<String>;
     /// Has Android ask the reader, or opens its settings when it no longer would.
     pub fn phone_ask_notices();
+    /// Whether Android lets an urgent one fill the screen. Nothing where the wrapper has no such screen (`Urgent.java`).
+    pub fn phone_fills_screen() -> Option<bool>;
+    /// Opens Android's setting for that.
+    pub fn phone_ask_fills_screen();
+    /// Whether it may also come up while the phone is in use. Nothing where the wrapper is older.
+    pub fn phone_covers_screen() -> Option<bool>;
+    pub fn phone_ask_covers_screen();
     pub fn phone_want_notices(kinds: &str);
     pub fn phone_try_notice(title: &str, body: &str);
     /// Where the notification that was tapped leads. It is said once.
     pub fn phone_opened() -> Option<String>;
+    /// What the reader said to a request on the full screen, as `Notices.answer` writes it. It is said once.
+    pub fn phone_answer() -> Option<String>;
+    /// Whether this wrapper draws the live card a server sends (`Notices.bar`).
+    pub fn phone_live() -> bool;
     pub fn page_hidden() -> bool;
     fn phone_news_watch(moved: &Closure<dyn FnMut()>);
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
@@ -348,6 +372,44 @@ pub fn keyboard_moves() -> futures::channel::mpsc::UnboundedReceiver<bool> {
     rx
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+const GUARD = "daedalus:back"
+// One entry over the page's own, for Back to take instead of the page.
+const guard = () => { if (history.state !== GUARD) history.pushState(GUARD, "") }
+export function back_watch(press) {
+  // The Android app asks first, and leaves by itself when nobody answers (`MainActivity.java`).
+  globalThis.daedalusBack = () => { press(); return true }
+  if (globalThis.DaedalusPhone) return
+  // A browser's Back passes over an entry that was made before anybody touched the page.
+  addEventListener("pointerup", guard, true)
+  addEventListener("keydown", guard, true)
+  addEventListener("popstate", () => { if (history.state !== GUARD) press() })
+}
+export const back_stay = () => { if (!globalThis.DaedalusPhone) guard() }
+export function back_leave() {
+  if (globalThis.DaedalusPhone) globalThis.DaedalusPhone.leave?.()
+  else history.back()
+}
+"#)]
+extern "C" {
+    fn back_watch(press: &Closure<dyn FnMut()>);
+    /// The press was used, and there may be another.
+    pub fn back_stay();
+    /// There was nothing to go back from: out of the app, or to the page before this one.
+    pub fn back_leave();
+}
+
+/// Each press of the phone's Back or the browser's. Every one is answered with `back_stay` or `back_leave`.
+pub fn backs() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let press = Closure::<dyn FnMut()>::new(move || {
+        let _ = tx.unbounded_send(());
+    });
+    back_watch(&press);
+    press.forget();
+    rx
+}
+
 pub fn reload() {
     if let Some(window) = web_sys::window() {
         let _ = window.location().reload();
@@ -383,6 +445,19 @@ const MOST = 25 * 1024 * 1024 - 256 * 1024
 let note
 const speech = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
 const records = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined"
+// What the recogniser's own names for a failure come to.
+const TROUBLE = {
+  "not-allowed": "Microphone access was refused.",
+  "service-not-allowed": "This browser does not allow speech recognition here. Pick a voice model in Settings, AI helpers.",
+  "audio-capture": "The browser could not record from the microphone.",
+  "network": "The browser could not reach its speech service.",
+}
+async function explain(error) {
+  // Chrome says "not-allowed" as well when there is no microphone to allow.
+  const all = ["not-allowed", "audio-capture"].includes(error) && (await navigator.mediaDevices?.enumerateDevices().catch(() => undefined))
+  if (all && !all.some((d) => d.kind === "audioinput")) return "No microphone was found."
+  return TROUBLE[error] ?? `The browser's speech recognition failed (${error}).`
+}
 // Off a secure page a browser gives nobody the microphone.
 export const voice_can = () => isSecureContext && (records() || !!speech())
 export async function voice_start(record) {
@@ -401,7 +476,8 @@ export async function voice_start(record) {
       mine.words = [...e.results].map((r) => r[0].transcript).join(" ")
       mine.at = performance.now()
     }
-    own.onerror = (e) => { if (e.error === "not-allowed") mine.trouble = "Microphone access was refused." }
+    // "no-speech" is no failure: nobody spoke, and that is said already.
+    own.onerror = ({ error }) => { if (error !== "no-speech") mine.trouble = error }
     mine.ended = new Promise((done) => { own.onend = () => { mine.over = true; done() } })
     own.start()
     return
@@ -420,7 +496,6 @@ export async function voice_start(record) {
     mine.sound = new AudioContext()
     mine.ear = mine.sound.createAnalyser()
     mine.ear.fftSize = 1024
-    mine.wave = new Float32Array(1024)
     mine.sound.createMediaStreamSource(stream).connect(mine.ear)
   } catch { mine.ear = undefined }
   const own = (mine.recorder = new MediaRecorder(stream))
@@ -447,7 +522,8 @@ export async function voice_stop() {
       mine.speech.stop()
       await Promise.race([mine.ended, new Promise((done) => setTimeout(done, 1500))])
     }
-    if (mine.trouble) throw new Error(mine.trouble)
+    // What was heard before it failed is still what was said.
+    if (mine.trouble && !mine.words.trim()) throw new Error(await explain(mine.trouble))
     return mine.words
   }
   if (!mine?.recorder) return ""
@@ -465,13 +541,105 @@ export function voice_drop() {
   if (mine.recorder && mine.recorder.state !== "inactive") mine.recorder.stop()
   quiet(mine)
 }
-export function voice_level() {
-  if (!note?.ear) return undefined
-  note.ear.getFloatTimeDomainData(note.wave)
+const WAVE = new Float32Array(1024)
+function loudness(ear) {
+  ear.getFloatTimeDomainData(WAVE)
   let sum = 0
-  for (const v of note.wave) sum += v * v
-  return Math.min(1, Math.sqrt(sum / note.wave.length) * 4)
+  for (const v of WAVE) sum += v * v
+  return Math.min(1, Math.sqrt(sum / WAVE.length) * 4)
 }
+export const voice_level = () => (note?.ear ? loudness(note.ear) : undefined)
+
+// ---- a conversation: the microphone as it is spoken into, and a voice that is played as it comes ----
+
+// Runs where the sound is. It makes what the device gives into as many samples a second as are asked for, each the
+// mean of those it stands for, and hands them over 40 ms at a time.
+const EAR = `registerProcessor("line-ear", class extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.port.onmessage = ({ data }) => { this.rate = data; this.piece = new Int16Array(data / 25); this.full = this.at = this.sum = this.count = 0 }
+  }
+  process([[sound]]) {
+    if (!this.rate || !sound) return true
+    const step = sampleRate / this.rate
+    for (const v of sound) {
+      this.sum += v
+      this.count++
+      for (this.at++; this.at >= step; this.at -= step) {
+        if (this.count) { this.mean = this.sum / this.count; this.sum = this.count = 0 }
+        this.piece[this.full++] = Math.max(-1, Math.min(1, this.mean)) * 32767
+        if (this.full === this.piece.length) { this.port.postMessage(this.piece.slice().buffer); this.full = 0 }
+      }
+    }
+    return true
+  }
+})`
+let line, ears
+export const line_can = () => isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof AudioWorkletNode !== "undefined"
+export async function line_open(take) {
+  line_close()
+  const mine = (line = { said: new Set(), until: 0, rate: 24000 })
+  try {
+    const sound = (mine.sound = new AudioContext({ latencyHint: "interactive" }))
+    void sound.resume()
+    // The voice comes out of the same device, and must not be taken for the person's.
+    mine.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    await sound.audioWorklet.addModule((ears ??= URL.createObjectURL(new Blob([EAR], { type: "text/javascript" }))))
+    if (line !== mine) throw new Error("It was closed again.")
+    const meter = () => { const m = sound.createAnalyser(); m.fftSize = 1024; return m }
+    const from = sound.createMediaStreamSource(mine.stream)
+    mine.worklet = new AudioWorkletNode(sound, "line-ear", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" })
+    mine.worklet.port.onmessage = ({ data }) => line === mine && take(new Uint8Array(data))
+    from.connect((mine.ear = meter()))
+    from.connect(mine.worklet)
+    ;(mine.mouth = meter()).connect(sound.destination)
+    for (const t of mine.stream.getAudioTracks()) t.onended = () => line === mine && take("The microphone went away.")
+  } catch (e) {
+    shut(mine)
+    if (line === mine) line = undefined
+    if (e.name === "NotFoundError") throw new Error("No microphone was found.")
+    throw e.name === "NotAllowedError" ? new Error("Microphone access was refused.") : e
+  }
+}
+function shut(mine) {
+  for (const t of mine.stream?.getTracks() ?? []) { t.onended = null; t.stop() }
+  mine.sound?.close().catch(() => {})
+}
+export function line_close() {
+  if (line) shut(line)
+  line = undefined
+}
+export function line_start(input, output) {
+  if (!line) return
+  line.rate = output
+  line.worklet.port.postMessage(input)
+}
+export function line_play(bytes) {
+  const mine = line, pcm = new Int16Array(bytes.slice(0, bytes.length & ~1).buffer)
+  if (!mine || !pcm.length) return
+  const clip = mine.sound.createBuffer(1, pcm.length, mine.rate), to = clip.getChannelData(0)
+  for (let n = 0; n < pcm.length; n++) to[n] = pcm[n] / 32768
+  const piece = mine.sound.createBufferSource()
+  piece.buffer = clip
+  piece.connect(mine.mouth)
+  // One right after the other. The first waits a moment, so that a late second one leaves no gap.
+  const at = Math.max(mine.until, mine.sound.currentTime + (mine.said.size ? 0 : 0.08))
+  piece.start(at)
+  mine.until = at + clip.duration
+  mine.said.add(piece)
+  piece.onended = () => mine.said.delete(piece)
+}
+export function line_silence() {
+  if (!line) return
+  for (const piece of line.said) { piece.onended = null; piece.stop() }
+  line.said.clear()
+  line.until = 0
+}
+// A track that is off gives silence, which the model needs to hear that somebody has finished.
+export function line_mute(on) { for (const t of line?.stream?.getAudioTracks() ?? []) t.enabled = !on }
+export const line_ear = () => (line?.ear ? loudness(line.ear) : 0)
+export const line_mouth = () => (line?.mouth && line.said.size ? loudness(line.mouth) : 0)
+export const line_left = () => (line?.said.size ? Math.max(0, line.until - line.sound.currentTime) * 1000 : 0)
 export const voice_silent = () => (note?.speech && note.at ? performance.now() - note.at : undefined)
 export const voice_over = () => !!note?.over
 export const voice_hold = () => new Promise((done) => {
@@ -486,6 +654,24 @@ export const voice_hold = () => new Promise((done) => {
   addEventListener("blur", up)
 })
 export const voice_buzz = (pattern) => void navigator.vibrate?.([...pattern])
+// A page nobody has touched yet is not allowed a sound, and what it asked for then would come later.
+export function voice_cue(notes) {
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return
+  try {
+    const sound = new AudioContext(), from = sound.currentTime + 0.02, all = [...notes]
+    all.forEach((note, n) => {
+      const tone = sound.createOscillator(), loud = sound.createGain(), at = from + n * 0.12
+      tone.frequency.value = note
+      loud.gain.setValueAtTime(0.0001, at)
+      loud.gain.exponentialRampToValueAtTime(0.12, at + 0.01)
+      loud.gain.exponentialRampToValueAtTime(0.0001, at + 0.18)
+      tone.connect(loud).connect(sound.destination)
+      tone.start(at)
+      tone.stop(at + 0.2)
+      if (n === all.length - 1) tone.onended = () => void sound.close()
+    })
+  } catch {}
+}
 export function voice_chirp() {
   try {
     const sound = new AudioContext(), tone = sound.createOscillator(), loud = sound.createGain(), now = sound.currentTime
@@ -513,6 +699,69 @@ extern "C" {
     fn voice_hold() -> js_sys::Promise;
     fn voice_buzz(pattern: &[u32]);
     fn voice_chirp();
+    fn voice_cue(notes: &[f32]);
+
+    fn line_can() -> bool;
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    async fn line_open(take: &wasm_bindgen::JsValue) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+    fn line_close();
+    fn line_start(input: u32, output: u32);
+    fn line_play(bytes: &[u8]);
+    fn line_silence();
+    fn line_mute(on: bool);
+    fn line_ear() -> f64;
+    fn line_mouth() -> f64;
+    fn line_left() -> f64;
+}
+
+/// Whether this page can be spoken with, and not only listen.
+pub fn talks() -> bool {
+    line_can()
+}
+
+/// The microphone and the voice of a conversation (`voice::Line`). A page has one at a time.
+pub struct Wire {
+    _take: Closure<dyn FnMut(wasm_bindgen::JsValue)>,
+}
+
+impl Wire {
+    pub async fn open(tell: futures::channel::mpsc::UnboundedSender<Result<Vec<u8>, String>>) -> Result<Self, String> {
+        let take = Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(move |piece: wasm_bindgen::JsValue| {
+            let _ = tell.unbounded_send(match piece.as_string() {
+                Some(why) => Err(why),
+                None => Ok(js_sys::Uint8Array::new(&piece).to_vec()),
+            });
+        });
+        line_open(take.as_ref()).await.map_err(why)?;
+        Ok(Self { _take: take })
+    }
+    pub fn start(&self, input: u32, output: u32) {
+        line_start(input, output);
+    }
+    pub fn play(&self, sound: &[u8]) {
+        line_play(sound);
+    }
+    pub fn silence(&self) {
+        line_silence();
+    }
+    pub fn mute(&self, on: bool) {
+        line_mute(on);
+    }
+    pub fn ear(&self) -> f32 {
+        line_ear() as f32
+    }
+    pub fn mouth(&self) -> f32 {
+        line_mouth() as f32
+    }
+    pub fn left(&self) -> f32 {
+        line_left() as f32
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        line_close();
+    }
 }
 
 fn why(error: wasm_bindgen::JsValue) -> String {
@@ -573,6 +822,11 @@ pub fn let_go() -> impl Future<Output = i64> {
 
 pub fn buzz(pattern: &[u32]) {
     voice_buzz(pattern);
+}
+
+/// A few short tones, one after another, each by its pitch.
+pub fn cue(notes: &[f32]) {
+    voice_cue(notes);
 }
 
 /// A short tone, for somebody who is not looking.

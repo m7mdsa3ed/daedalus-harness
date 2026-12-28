@@ -374,6 +374,8 @@ impl Element for InlineObject {
         }
         if let Some(link) = self.link.clone() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+            // Not in upstream: a press opens it, so it can be pressed by its letters too.
+            window.insert_click_target(hitbox, Arc::as_ptr(&self.selected) as usize as u64);
             let link_hitbox = hitbox.clone();
             let link_view = view.clone();
             let handler = self.link_click_handler.clone();

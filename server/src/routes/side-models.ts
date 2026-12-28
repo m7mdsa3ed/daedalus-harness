@@ -2,15 +2,24 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { personas } from "../library.js";
 import { classifyState } from "../classify/pipeline.js";
+import { LONG_COMMAND_RANGE_MS } from "../command-watch.js";
 import { personaQuestion } from "../classify/persona.js";
 import { modelQuestion } from "../classify/model.js";
 import { listProfiles } from "../profiles.js";
+import { LIVE_VOICES } from "../realtime.js";
 import {
   DECISION_QUESTIONS,
+  liveWire,
+  readDecisionImages,
   readDecisionRouting,
   readDecisionThresholds,
+  readLiveVoice,
+  readLongCommands,
+  setDecisionImages,
   setDecisionRouting,
   setDecisionThresholds,
+  setLiveVoice,
+  setLongCommands,
   sideCandidates,
   sideDefault,
   SIDE_LANES,
@@ -39,6 +48,8 @@ const PATHS: Record<SideLane, string> = {
   transcription: "/api/transcription",
   /* The lane's choice. Its conversations are the `assistant` helper's (`routes/ai-helpers.ts`). */
   assistant: "/api/assistant-model",
+  /* The lane's choice. Its call is the `/assistant-live` socket (`helpers/assistant-live.ts`). */
+  assistantLive: "/api/assistant-live",
 };
 
 export function sideModelRoutes(app: Hono): void {
@@ -61,6 +72,19 @@ export function sideModelRoutes(app: Hono): void {
        unconfigured install runs on. */
     app.delete(path, async (c) => c.json(await setSideDefault(lane, null)));
   }
+
+  /* The voice the live assistant speaks in, for the provider its model is on. */
+  const voice = async () => {
+    const wire = await liveWire();
+    return { voice: wire ? await readLiveVoice(wire) : "", voices: wire ? LIVE_VOICES[wire] : [] };
+  };
+  app.get("/api/assistant-live/voice", async (c) => c.json(await voice()));
+  app.put("/api/assistant-live/voice", async (c) => {
+    const parsed = z.object({ voice: z.string().trim().max(200) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "voice is a name, or empty for the provider's own" }, 400);
+    await setLiveVoice(parsed.data.voice);
+    return c.json(await voice());
+  });
 
   /* Each question's thresholds (`classify/judge.ts`): how sure, and how far
      ahead of the runner-up, a decision must be before it moves anything.
@@ -91,6 +115,28 @@ export function sideModelRoutes(app: Hono): void {
     const parsed = RoutingSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "combine is a boolean; each question is { profileId, model } or null" }, 400);
     return c.json(await setDecisionRouting(parsed.data));
+  });
+
+  /* Whether a first message's images are shown to a decision model that reads
+     them (`classify/images.ts`). Off by default. */
+  app.get("/api/decision/images", async (c) => c.json({ enabled: await readDecisionImages() }));
+  app.put("/api/decision/images", async (c) => {
+    const parsed = z.object({ enabled: z.boolean() }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "enabled is a boolean" }, 400);
+    return c.json({ enabled: await setDecisionImages(parsed.data.enabled) });
+  });
+
+  /* Whether the decision model is asked about a command that runs long, and
+     after how many milliseconds. A PUT names only what it changes (`classify/long-command.ts`). */
+  const LongCommandsSchema = z.object({
+    enabled: z.boolean().optional(),
+    afterMs: z.number().int().min(LONG_COMMAND_RANGE_MS.min).max(LONG_COMMAND_RANGE_MS.max).optional(),
+  });
+  app.get("/api/decision/long-commands", async (c) => c.json(await readLongCommands()));
+  app.put("/api/decision/long-commands", async (c) => {
+    const parsed = LongCommandsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: `enabled is a boolean; afterMs is a whole number from ${LONG_COMMAND_RANGE_MS.min} to ${LONG_COMMAND_RANGE_MS.max}` }, 400);
+    return c.json(await setLongCommands(parsed.data));
   });
 
   /* What the decision model is sent, built by the same functions the pipeline

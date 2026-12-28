@@ -4,9 +4,8 @@
 // row in `side-models.ts` (`/api/transcription`). Against a local stub of
 // OpenAI's `POST {base}/audio/transcriptions`, the shape Cohere Transcribe 2
 // under vLLM, Cohere's API, Groq and OpenAI all answer. Proves:
-//   - the lane offers only kind "transcription" models with the
-//     openai-transcriptions wire, falls back to the first, and refuses a pick
-//     of anything else;
+//   - the lane offers only kind "transcription" models with a wire it speaks,
+//     falls back to the first, and refuses a pick of anything else;
 //   - the call sends model/language/file to the profile's host with its key
 //     and its own headers, and answers the text;
 //   - a profile with no key never borrows OPENAI_API_KEY;
@@ -16,6 +15,8 @@
 //     refused before any request;
 //   - a webm recording reaches a non-OpenAI host as ogg when ffmpeg exists,
 //     and is sent as-is when it does not;
+//   - the gemini-interactions wire: path, x-goog-api-key, the recording inline
+//     and unconverted, `store: false`, no borrowed key, refusals and silence;
 //   - the routes: lane GET/PUT/DELETE, /api/transcribe with a raw body and a
 //     named candidate, 413, 409 with nothing to call, /check.
 // Run: pnpm test:transcription
@@ -26,6 +27,8 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Hono } from "hono";
 
+// The models on this machine are candidates too where uv is installed (test/local-speech.test.ts).
+process.env.DAEDALUS_UV = "/nonexistent/uv";
 const { appSettings, db, profiles: profilesTable } = await import("../src/db/index.js");
 const { createProfile, deleteProfile } = await import("../src/profiles.js");
 const { sideDefault, setSideDefault } = await import("../src/side-models.js");
@@ -58,6 +61,8 @@ interface Seen {
   fileType: string;
   fileName: string;
   fileHead: Uint8Array;
+  /** The body of a JSON request (the Gemini wire). */
+  json?: Record<string, unknown>;
 }
 const seen: Seen[] = [];
 const OK = () => ({ status: 200, body: { text: "hello world" } as unknown });
@@ -95,6 +100,7 @@ const stub = createServer((req, res) => {
   req.on("data", (c: Buffer) => chunks.push(c));
   req.on("end", () => {
     const s: Seen = { path: req.url ?? "", headers: req.headers, ...parseMultipart(req, Buffer.concat(chunks)) };
+    if (req.headers["content-type"]?.includes("application/json")) s.json = JSON.parse(Buffer.concat(chunks).toString());
     seen.push(s);
     const { status, body } = reply(s);
     res.writeHead(status, { "content-type": "application/json" });
@@ -242,6 +248,61 @@ await test("webm reaches a non-OpenAI host as ogg (ffmpeg present)", async () =>
 
 await test("without ffmpeg the recording is sent as it is", async () => {
   assert.equal(await remuxWebmToOgg(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), "/nonexistent/ffmpeg"), undefined);
+});
+
+await test("gemini: the recording goes inline to /v1beta/interactions and is not kept", async () => {
+  const models = [
+    { id: "gemini-transcribe-1", label: "Gemini", reasoningEfforts: [], kind: "transcription" as const, wire: "gemini-interactions" as const },
+  ];
+  const origin = STUB.replace(/\/v1$/, "");
+  const make = (name: string, baseUrl: string, apiKey: string) =>
+    createProfile(profileInput(name, { baseUrl, apiKey, models, defaultModel: "", headers: [{ name: "x-route", value: "g" }] } as never));
+  const bare = await make("gemini", origin, "g-key");
+  const versioned = await make("gemini-versioned", `${origin}/v1beta/`, "");
+  const before = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "operator-google-key";
+  const answer = (text: string) => () => ({
+    status: 200,
+    body: { status: "completed", steps: [{ type: "model_output", content: [{ type: "text", text }] }] },
+  });
+  try {
+    await setSideDefault("transcription", { profileId: bare.id, model: "gemini-transcribe-1" });
+    seen.length = 0;
+    reply = answer("hello gemini");
+    const audio = hasFfmpeg ? webm : wav;
+    const out = await transcribeAudio(bare, { model: "gemini-transcribe-1", audio, language: "ar" });
+    assert.equal(out.text, "hello gemini");
+    const s = seen[0];
+    assert.equal(s.path, "/v1beta/interactions");
+    assert.equal(s.headers["x-goog-api-key"], "g-key");
+    assert.equal(s.headers["x-route"], "g");
+    assert.deepEqual(s.json, {
+      model: "gemini-transcribe-1",
+      input: [{ type: "audio", data: Buffer.from(audio).toString("base64"), mime_type: hasFfmpeg ? "audio/webm" : "audio/wav" }],
+      generation_config: { transcription_config: { language_codes: ["ar"] } },
+      store: false,
+    });
+
+    reply = answer("");
+    assert.equal((await transcribeAudio(versioned, { model: "gemini-transcribe-1", audio: wav })).text, "", "silence");
+    assert.equal(seen[1].path, "/v1beta/interactions", "a versioned base is not doubled");
+    assert.notEqual(seen[1].headers["x-goog-api-key"], "operator-google-key");
+    assert.equal((seen[1].json as { generation_config?: unknown }).generation_config, undefined, "no language, so it detects");
+
+    reply = () => ({ status: 400, body: { error: { code: 400, message: "API key not valid", status: "INVALID_ARGUMENT" } } });
+    await assert.rejects(transcribeAudio(bare, { model: "gemini-transcribe-1", audio: wav }), (err: Error & { status?: number }) => {
+      assert.equal(err.status, 502);
+      assert.match(err.message, /API key not valid \(400\)/);
+      return true;
+    });
+  } finally {
+    reply = OK;
+    if (before === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    else process.env.GOOGLE_GENERATIVE_AI_API_KEY = before;
+    await db.delete(appSettings);
+    await deleteProfile(bare.id);
+    await deleteProfile(versioned.id);
+  }
 });
 
 await test("routes: the lane's choice, a raw-body transcribe, a candidate, 413 and check", async () => {

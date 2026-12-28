@@ -128,6 +128,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `~/.mcp-auth` outside the database, and a node process per server.
   `pnpm test:mcp-oauth` drives the whole of it against a stand-in authorization server and a
   stand-in protected MCP server.
+- **Google's Workspace servers (`https://<product>mcp.googleapis.com/mcp/v1`) break three of those
+  assumptions.** Their handshake and `tools/list` are open and only a tool call is refused, so a 200
+  says nothing: `probeMcpAuth` reads the well-known metadata past it, but only with `signIn`, which is
+  Connect. Check still answers `none`, since a server whose OAuth is optional looks the same, so the
+  row's sign-in is set to OAuth by hand. Google registers nobody, so the row carries a client made in
+  its console (`oauth_client_id`/`oauth_client_secret`); a def never holds the secret, so Connect reads
+  it through `mcpServers.oauthClient`, again on every press, or a corrected secret would never be used.
+  And a refresh token is given only for `access_type=offline` with `prompt=consent`
+  (`askForRefreshToken`); without them the connection ends with its first access token.
 
 ## The harness's own MCP client
 
@@ -563,8 +572,10 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
   half: the `agents` MCP server (`agents-mcp.ts`) is a process the *agent* spawns and
   cannot reach the SessionManager, so it drives the engine over HTTP at
   `/wf/<key>/<sessionId>/…` (`workflows/routes.ts`) — outside `/api`, the `/gw`/`/ide`
-  key-in-path rule: the key is derived from `data/loopback-secret` — stable across restarts, never written elsewhere, and the session id names
-  the caller so a server can act for exactly the thread that asked and no other. **One level,
+  key-in-path rule: the key is derived from `data/loopback-secret` **and the thread's id** (`derive("wf", id)`) — stable across restarts, never written elsewhere,
+  so it opens that thread and no other. It used to be one key for every thread, and swapping the id in the path
+  was enough to act as another; that shared key still opens a thread whose process was *adopted* at boot
+  (`Session.adoptedProcess`), because that process may have been handed it, and dies with it. **One level,
   never a tree**: `serversFor` hands no `agents` server to a session with a
   `parentSessionId`, whatever its profile links and whatever its runtime requires, and
   `WorkflowEngine.start` refuses a caller
@@ -677,14 +688,48 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
   fallback to another pair), nothing that belongs to one pair crosses to another, and the
   answer the model reads stays one JSON object while the row's report is the `output` in it.
   `installed` is a path check, so the user still picks the profile.
-- **A role is resolved on the server** (`WorkflowEngine.resolveRole`, from
-  `sessions.helper_models` through `modelRoleDefs`), because `agent` is offered to every
-  runtime and a role only means anything in the caller's own catalog. On another pair it is
-  an error, not a translation. An unknown role is an answer naming the ones that exist.
+- **What a step runs on is resolved in one place** (`step.ts` `resolveTarget`), for the one-step
+  call, a graph step and a script's `agent()` alike: the pair, the `role` (from
+  `sessions.helper_models` through `modelRoleDefs`), the model and the effort. A role only means
+  anything in the caller's own catalog, so on another pair it is an error, not a translation. An
+  unknown role, a model the profile does not list and an effort the model does not list are refused
+  naming the ones that exist — a wrong model used to run on the profile's default with nobody told.
+  A graph and a one-step call are checked before anything spawns (`WorkflowEngine.checkStep`). The
+  resolved model and effort are journaled on `step_started`.
+- **`context` hands over what the caller knows** (`workflows/context.ts`): `files` inlined when small
+  and named when large (`ENGINE_LIMITS.context`), `fromRuns` the results of this thread's own runs. It
+  is read when the step starts and is part of the call's key. `keyFields` adds `role` and `context`
+  only when they are set: a field added for every call would change every key, and a run journaled
+  before an upgrade would find none of its answers.
+- **A provider's bad moment is retried by itself** (`workflows/transient.ts`). A dropped connection, a
+  429 or a 5xx on a step that names no `retry` continues the same child thread, twice in a row at
+  most; an attempt that called a tool starts the count again, six in all. An auth failure, a usage
+  limit or a context overflow is never one of them, and `retry: {max: 0}` turns it off.
+- **A child thread belongs to one run at a time** (`WorkflowEngine.claimChild`, `StepContext.heldBy`).
+  Every continue is a new run on the same child, so "that run ended" is not "nobody is on that
+  thread": a second continue naming the older run cancelled the newer one's turn, and the newer
+  one's cleanup then stopped the process under both.
+- **The parent is told in short** (`workflows/excerpt.ts`, `ENGINE_LIMITS.notifyChars`): 8 KB of a
+  workflow's result, shared out between its parts so the last step is not the one that is lost, and
+  16 KB of a one-step answer. `agent_status` cuts the same way, and its `step` and `field` return one
+  part whole. `notifyOn` (`gate`, `failure`) adds notices before the end, status `running`, gathered
+  for 1.5 s.
+- **The manual is not in the description.** `agent`'s description names every option
+  (`STEP_SUMMARY`, `SCRIPT_SUMMARY`); the whole text is the resources `agents://manual/steps` and
+  `agents://manual/script`, `agent_list({manual})` for a runtime whose model cannot read resources,
+  and comes with the first refusal of a plan or script that was written wrong.
+- **`dryRun` checks and starts nothing** (`WorkflowEngine.plan`): the order, and each step's model,
+  effort and pair. A script gets its meta, args and syntax checked. **`resumeFrom`** runs an edited
+  plan on an ended run: unchanged calls answer from its journal (`StepView.reused`).
 - **One waiting model.** A call returns when the run ends or `waitSec` does (1-55); a run
   still going arrives as a `<task-notification>`, and one that ends inside a wait is handed
-  to that waiter and never said twice (`launch`'s `notify`). The model is told not to poll.
-- **`agent_message` continues any run that is not running.** A one-step run is a new run on
+  to that waiter and never said twice (`launch`'s `notify`). The model is told not to poll. A
+  waiter whose request was closed is taken off (`wait`'s `signal`): it used to count as told, and
+  the answer reached nobody.
+- **`agent_message` speaks to a run that is going, and continues one that is not.** A running
+  worker gets the words as a steer into its own turn, or, between turns, with its next prompt
+  (`messageRun`); a message that comes after its last turn is answered before the step ends. A
+  workflow needs `step`. It is never a second prompt beside the step's own. An ended one-step run is a new run on
   the *same* child thread with `resumeSession`, keeping its conversation — what
   `continue_agent` did. A **workflow run** is relaunched from its journal
   (`resumeFromRunId`): completed steps answer without running or costing anything, and only
@@ -696,8 +741,8 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
   **A call that did not complete keeps its conversation**: `drive.ts` hands the replayed call
   the child thread its last attempt left, and `step.ts` revives it rather than spawning a fresh
   one (`onRestart: "rerun"` still refuses; a child that is gone falls back to a new thread).
-  A prompt cannot steer a script (a changed prompt is a *new* call by the replay rules), so
-  one is refused rather than ignored.
+  A prompt cannot steer an ended script (a changed prompt is a *new* call by the replay rules), so
+  one is refused rather than ignored: `resumeFrom` is how its plan is changed.
 - **`agent_control` is the run's own door**: cancel, pause, resume, and `signal` for a
   `waitFor`. An `approve()` gate stays answerable only by the person in the app — there is
   deliberately no tool for it (`test:workflow-routes` asserts it).
@@ -802,6 +847,22 @@ path, and the native desktop view still to come).
   and applies to both backends; the tab queue is the server Chrome's only (a person's input to a
   native view never passes through the server). The two backends are two browsers: logins and
   `localhost` are the desktop's on one and the server's on the other.
+- **`client-rust/` on Windows is such an app too** (`src/local.rs`, WebView2; the browser-level protocol is
+  `src/webview/cdp.rs`). It is preferred while it is there ("Browse from: This computer", on by default): its thread sockets
+  say `/ws?browserHost=1`, and the relay asks for a claim only when such a device has *that thread* (or its parent) open.
+  An app that merely runs is not waited for: 5 s on every first call for a thread nobody has open there. A thread already
+  in the server's browser stays in it, and the app's panel opens on that one. The engine gives one DevTools line for
+  each page, so agents share it: a `*.enable` that restates what is there is preceded by its `disable`, and what an
+  agent emulated is cleared when it goes. It is a person's own computer, so `file:` addresses and
+  `DOM.setFileInputFiles` are refused.
+- **Where a thread's agent is, is state** (feature `threadBrowser`). The relay keeps `{sessionId, projectId, tabId, on,
+  since}` for each thread and says it when it changes: `Session.browser`, the absolute live-only `browser_tab` event, and
+  `caught_up.browser`. `browser_activity` is news and is said once, so a device opened later never learned of it. `since`
+  is when the agent began in *that* browser and survives an idle Chrome coming back, so a device brings its panel up once
+  for each. A child's is said on its parent, whose panel is the one a person has. It also moves `host.sessionTabs`, which is
+  where a panel of the thread opens. In memory only: tab ids do not outlive a server.
+- **A restart closes panels with 1012, not 4000** (`shutdownBrowsers`), which a panel takes for a lost connection, and no
+  Chrome is launched once it has begun.
 - **Pages, not our tabs.** chrome-devtools-mcp numbers pages itself and routes by `pageId` (on by
   default since 1.14), so several threads share one browser without stealing each other's page.
   **Subagents and workflow steps get the browser too**, on the parent's project browser: unlike
@@ -948,10 +1009,13 @@ an external row's text is read off disk and is `editable: false`), and the gener
 content` still answers a "Load skill" row, and resolves a managed skill to its derived
 directory.
 
-## Two owners: profile and thread
+## Link owners: thread, signal, and project defaults
 
 - **MCP servers and skills are selected; library slash commands are globally available.**
-  Profiles and threads link MCP servers and skills. MCP servers are picked in the thread's
+  Profiles carry no MCP-server or skill links (there is no `profile_skills` table). Threads
+  and signals link skills via `session_skills` and `signal_skills`, and projects store
+  default selections in `projects.default_skill_ids` (exposed as `defaults.skillIds` and
+  updated via `PATCH /api/projects/:id/defaults`). MCP servers are picked in the thread's
   session settings menu, beside model and effort (`McpSection`,
   `components/thread-tools/mcp-section.tsx`) — a link is a spawn input like the pair, so it
   belongs with the pair and not on a chip of its own; skills are picked in the thread
@@ -963,8 +1027,9 @@ directory.
   only the selected command's content applies. Deleting a library command removes it from
   future materializations. The old `session_commands` links and `commandIds` request fields
   remain for stored-data/API compatibility but no longer gate command availability.
-  MCP-server and skill links use join tables with `ON DELETE CASCADE`, read and written through
-  `server/src/db/links.ts` (`readLinks`/`writeLinks`/`unionLinks`). `SessionManager.effectiveLinks`
+  Thread and signal MCP-server and skill links use join tables with `ON DELETE CASCADE`
+  (`session_skills` and `signal_skills` for skills; no `profile_skills`), read and written
+  through `server/src/db/links.ts` (`readLinks`/`writeLinks`/`unionLinks`). `SessionManager.effectiveLinks`
   supplies the thread's own MCP servers to `session/new`; skills and slash commands are
   materialised into the project's cwd, which every thread of the project shares. The
   materialiser sweeps what it did not write, so `materializeFor` hands `materializeWorkspace`

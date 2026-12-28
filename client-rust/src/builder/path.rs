@@ -12,6 +12,7 @@ use super::{
     state::own_step,
 };
 use crate::{
+    chips::press,
     i,
     theme::{MONO, px},
     ui::{self, Button, Look, button, col, icon, row},
@@ -67,10 +68,11 @@ pub fn path_row(s: &Value, steps: &[Value], mark: Option<AnyElement>, ink: &Ink)
 /// A whole path. A step of this signal goes to its card.
 pub fn path_list(id: &'static str, steps: &[Value], most: f32, ink: &Ink, pick: impl Fn(String, &mut App) + Clone + 'static) -> impl IntoElement {
     let c = ink.c;
-    div().id(id).max_h(px(most)).overflow_y_scroll().child(col().gap(px(1.)).children(steps.iter().enumerate().map(|(n, s)| {
+    press::rows(id, steps.iter().enumerate().map(|(n, s)| {
         let (pick, card) = (pick.clone(), text(s, "nodeId").to_string());
-        row().id((id, n)).flex_shrink_0().px(px(4.)).py(px(3.)).rounded(px(6.)).child(path_row(s, steps, None, ink)).when(own_step(s), |d| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |_, _, cx| pick(card.clone(), cx)))
-    })))
+        let line = row().id((id, n)).flex_shrink_0().px(px(4.)).py(px(3.)).rounded(px(6.)).child(path_row(s, steps, None, ink));
+        if own_step(s) { press::row(n.to_string(), line.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |_, _, cx| pick(card.clone(), cx))) } else { press::still(line) }
+    })).gap(px(1.)).tall(px(most))
 }
 
 fn brief(v: Option<&Value>) -> String {
@@ -142,7 +144,7 @@ pub fn scenario_field(key: &str, all: &[Value], now: Option<&str>, none: &'stati
         .child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0())
         .child(Button::new(SharedString::from(key.to_string())).look(Look::Outline).content(face).w_full().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(ink.field).border_color(ink.field_line).disabled(locked).on_click(move |_, window, cx| {
             let (rows, pick) = (rows.clone(), pick.clone());
-            let ask = Ask { all: opts.clone(), chosen: chosen.clone(), free: false, none: "No scenario matches.".into(), width: 440. };
+            let ask = Ask { all: opts.clone(), chosen: chosen.clone(), free: false, none: "No scenario matches.".into(), coming: None, width: 440. };
             open(from.get(), ask, Rc::new(move |id, window, cx| pick(id.and_then(|id| rows.iter().find(|s| s["id"] == *id).cloned()), window, cx)), window, cx)
         }))
         .into_any_element()

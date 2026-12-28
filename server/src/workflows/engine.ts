@@ -30,43 +30,49 @@ import { DATA_DIR } from "../config.js";
 import { HttpError } from "../http-error.js";
 import { derive } from "../loopback-secret.js";
 import { safeKeyEqual } from "../gateway-shim.js";
-import { listModelRoles } from "../model-roles.js";
 import { deliverToThread } from "../deliver.js";
 import { getProfile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
-import { getAgent, modelRoleDefs } from "../registry.js";
 import type { ThreadEvent } from "../protocol.js";
 import { threadCwd, type Session, type SessionManager } from "../sessions.js";
 import { drive, usageOf, wallSecOf, type DriveOutcome, type RunStore, type SlotScheduler, type StepCall, type StepOutcome, type StepRunner, type StoredHeader } from "./drive.js";
 import { foldRun } from "./fold.js";
 import { Gates } from "./gates.js";
+import { handedContext } from "./context.js";
+import { excerpt } from "./excerpt.js";
 import {
   InputsSchema,
   WorkflowDefinitionSchema,
   compileDefinition,
   describe,
+  layersOf,
   missingInputs,
   validateOutput,
+  type WorkflowDefinition,
 } from "./graph.js";
 import { Journal } from "./journal.js";
 import { serverEvents } from "../server-events.js";
 import { BudgetTracker, FlowScheduler, PausableTimer, type BudgetKind } from "./limits.js";
-import { ScriptError, extractMeta } from "./sandbox.js";
+import { ScriptError, checkSyntax, extractMeta } from "./sandbox.js";
 import { loadSaved } from "./saved.js";
-import { listPairs, runAgentStep, type AgentPair, type AskInfo, type StepContext } from "./step.js";
+import { listPairs, parentMessage, resolveTarget, runAgentStep, type AgentPair, type AskInfo, type StepContext } from "./step.js";
 import {
   ENGINE_LIMITS,
   canon,
   isTerminal,
   type Budgets,
+  type AgentSpec,
   type FlowControl,
+  type HandedContext,
   type JournalEvent,
   type JournalPayload,
+  type NotifyOn,
   type OnRestart,
   type RunKind,
   type RunSpec,
   type RunStatus,
   type RunView,
+  type StepActivity,
   type Trigger,
   runKindOf,
 } from "./types.js";
@@ -91,7 +97,8 @@ const kindOfSpec = (spec: EngineSpec): RunKind => runKindOf(spec);
 const GRACE_MS = 10 * 60_000;
 /** A cancel waits this long for its steps to unwind before it writes the run's end. */
 const UNWIND_MS = 5_000;
-const NOTIFY_BYTES = 32 * 1024;
+/** Mid-run notices (`notifyOn`) this close together are one message: a fan-out fails in bursts. */
+const NOTICE_MS = 1_500;
 
 export class WorkflowError extends HttpError {
   declare status: 400 | 404 | 409;
@@ -152,6 +159,7 @@ export interface StartInput {
   trigger?: Trigger;
   notify?: boolean;
   onRestart?: OnRestart;
+  notifyOn?: NotifyOn[];
   resumeFromRunId?: string;
   /** Run-level wall clock in seconds that fails the run (not persisted by the contract; see `EngineSpec`). */
   totalTimeoutSec?: number;
@@ -170,7 +178,29 @@ export interface AskInput {
       own catalog, so a role means nothing to another pair. */
   role?: string;
   effort?: string;
+  context?: HandedContext;
   timeoutSec?: number;
+}
+
+/** What `dryRun` answers: the checked plan, with nothing started. */
+export interface RunPlan {
+  dryRun: true;
+  name: string;
+  description: string;
+  /** Null for a script: what it runs is only known as it runs. */
+  steps: { name: string; dependsOn: string[]; model: string | null; effort: string | null; profile: string; agent: string; forEach?: string; when?: string }[] | null;
+  /** Steps that can run side by side, stage after stage. */
+  order: string[][] | null;
+  maxParallel: number;
+  budgets: Budgets;
+  note: string;
+}
+
+interface Prepared {
+  project: Project;
+  spec: EngineSpec;
+  priorEvents?: JournalEvent[];
+  def?: WorkflowDefinition;
 }
 
 export interface EngineOptions {
@@ -184,6 +214,8 @@ export interface EngineOptions {
   notify?(parentId: string, text: string): void;
   /** How long a cancel waits for its steps to unwind (default 5 s). */
   unwindMs?: number;
+  /** How long mid-run notices are gathered (default `NOTICE_MS`). */
+  noticeMs?: number;
 }
 
 /** The Postgres-backed `RunStore`. Every write that moves a run's journal (or
@@ -278,12 +310,21 @@ interface Run {
   priorEvents?: readonly JournalEvent[];
   driving: Promise<void> | null;
   writes: Promise<unknown>;
+  /** Words for a step that is between turns, by step key. `closed`: the step has asked for the last time. */
+  mail: Map<string, { texts: string[]; closed: boolean }>;
+  /** What each running step was last seen doing, by step key. */
+  activity: Map<string, StepActivity>;
+  /** `notifyOn` lines not sent yet. */
+  notices: string[];
+  noticeTimer: ReturnType<typeof setTimeout> | null;
 }
 
 type UpdateEvent = Extract<ThreadEvent, { ev: "update" }>;
 
 export class WorkflowEngine {
-  private key = derive("wf");
+  /** The one key every thread used to share. Opens only the threads whose process was adopted at
+      boot, because that process may have been handed it (`resolveCaller`). */
+  private legacyKey = derive("wf");
   private runs = new Map<string, Run>();
   private store: RunStore;
   private scheduler: SlotScheduler & { dropRun?(runId: string): void };
@@ -293,6 +334,8 @@ export class WorkflowEngine {
   private heldNotices: { sessionId: string; text: string }[] = [];
   /** Launches past their cap check and not yet in `runs` (the createRun await), by parent + kind. */
   private launching = new Map<string, number>();
+  /** Child threads a continue is about to start a run on, before that run is in `runs`. */
+  private claimed = new Set<string>();
   /** Set by `shutdown()`: nothing new starts on an engine that is stopping. */
   private closed = false;
 
@@ -322,6 +365,17 @@ export class WorkflowEngine {
     return false;
   }
 
+  /** How far the thread's live workflow has got; null with none. An ask or a subagent is one step, which counts nothing. */
+  liveProgress(parentId: string): { name: string; done: number; total: number } | null {
+    for (const run of this.runs.values()) {
+      if (run.parent.id !== parentId || run.kind !== "workflow" || run.detached || isTerminal(run.status)) continue;
+      const { steps } = this.view(run);
+      const planned = run.spec.meta.plan?.reduce((n, phase) => n + phase.steps.length, 0) ?? 0;
+      return { name: run.spec.meta.name, done: steps.filter((s) => s.status === "completed" || s.status === "skipped").length, total: Math.max(planned, steps.length) };
+    }
+    return null;
+  }
+
   private assertOpen(): void {
     if (this.closed) throw new WorkflowError("the server is shutting down — try again after it restarts", 409);
   }
@@ -331,33 +385,101 @@ export class WorkflowEngine {
   /** What a thread's `workflow` MCP server is handed: the loopback address that
       names it. The key is the credential — `/wf` is outside the bearer check. */
   urlFor(session: Pick<Session, "id">): string {
-    return `http://127.0.0.1:${this.opts.port}/wf/${this.key}/${session.id}`;
+    return `http://127.0.0.1:${this.opts.port}/wf/${derive("wf", session.id)}/${session.id}`;
   }
 
-  /** The same loopback key under `/hm`, for the `harness` MCP server. */
+  /** The thread's same loopback key under `/hm`, for the `harness` MCP server. */
   harnessUrlFor(session: Pick<Session, "id">): string {
-    return `http://127.0.0.1:${this.opts.port}/hm/${this.key}/${session.id}`;
+    return `http://127.0.0.1:${this.opts.port}/hm/${derive("wf", session.id)}/${session.id}`;
   }
 
   /** The `/cdp` relay for this thread (browser-cdp.ts): what
       chrome-devtools-mcp is given as `--wsEndpoint` for `builtin:browser`. */
   cdpUrlFor(session: Pick<Session, "id">): string {
-    return `ws://127.0.0.1:${this.opts.port}/cdp/${this.key}/${session.id}`;
+    return `ws://127.0.0.1:${this.opts.port}/cdp/${derive("wf", session.id)}/${session.id}`;
   }
 
   /** The thread a `/wf/<key>/<sessionId>` path speaks for, or null. */
   resolveCaller(key: string, sessionId: string): Session | null {
-    if (!safeKeyEqual(key, this.key)) return null;
     const session = this.manager.get(sessionId);
-    return session && session.deletedAt === null ? session : null;
+    if (!session || session.deletedAt !== null) return null;
+    /* The key is derived from the thread's id, so the one an agent holds speaks for its own thread
+       and no other: swapping the id in the path used to be enough to act as any of them. */
+    if (safeKeyEqual(key, derive("wf", session.id))) return session;
+    return session.adoptedProcess && safeKeyEqual(key, this.legacyKey) ? session : null;
   }
 
   // ---- start ---------------------------------------------------------------------
 
   /** Validate and start a run. Throws `WorkflowError`. */
   async start(parent: Session, input: StartInput): Promise<RunView> {
+    const { project, spec, priorEvents } = await this.prepare(parent, input);
+    return await this.launch(parent, project, spec, { notify: input.notify ?? false, kind: "workflow", priorEvents });
+  }
+
+  /** Everything `start` checks, and what would run, with nothing started. */
+  async plan(parent: Session, input: StartInput): Promise<RunPlan> {
+    const { spec, def } = await this.prepare(parent, input);
+    const base = {
+      dryRun: true as const,
+      name: spec.meta.name,
+      description: spec.meta.description,
+      maxParallel: spec.flow.concurrency ?? ENGINE_LIMITS.defaultConcurrency,
+      budgets: spec.budgets,
+    };
+    if (!def) {
+      return { ...base, steps: null, order: null, note: "The script parses and its meta and args are valid. Its steps are only known as it runs, so they are not listed. Nothing was started." };
+    }
+    const steps = await Promise.all(
+      def.steps.map(async (step) => {
+        const target = await this.checked(() => resolveTarget(parent, step), step.name);
+        return {
+          name: step.name,
+          dependsOn: step.dependsOn,
+          model: target.model || target.profile.defaultModel || null,
+          effort: target.effort || null,
+          profile: target.profile.name,
+          agent: target.agentId,
+          ...(step.forEach ? { forEach: step.forEach.ref } : {}),
+          ...(step.when ? { when: step.when.ref } : {}),
+        };
+      }),
+    );
+    return { ...base, steps, order: layersOf(def), note: "The plan is valid. Nothing was started: send it again without dryRun to run it." };
+  }
+
+  /** A step's own refusal as this engine's, naming the step it is about. */
+  private async checked<T>(run: () => Promise<T>, step?: string): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      throw new WorkflowError(`${step ? `step "${step}": ` : ""}${describe(error)}`);
+    }
+  }
+
+  /** What a step names has to exist, said before anything spawns instead of by a step that fails. */
+  private async checkStep(
+    parent: Session,
+    project: Project,
+    spec: Pick<AgentSpec, "profile" | "agent" | "model" | "role" | "effort" | "projectId" | "context">,
+    step?: string,
+  ): Promise<void> {
+    if (spec.profile || spec.agent || spec.model || spec.role || spec.effort) await this.checked(() => resolveTarget(parent, spec), step);
+    if (!spec.context) return;
+    const other = spec.projectId && spec.projectId !== project.id ? await this.getProject(spec.projectId) : undefined;
+    await this.checked(() => handedContext(spec.context, other ? other.cwd : threadCwd(parent, project), (id) => this.runText(parent.id, id)), step);
+  }
+
+  /** A run of that thread's as another worker is handed it (`context.fromRuns`). */
+  private async runText(parentId: string, runId: string): Promise<{ name: string; status: string; text: string } | null> {
+    const view = await this.statusFor(parentId, runId);
+    return view ? { name: view.name, status: view.status, text: excerpt(outcomeOf(view), ENGINE_LIMITS.context.runChars).text } : null;
+  }
+
+  private async prepare(parent: Session, input: StartInput): Promise<Prepared> {
     this.assertOpen();
     if (parent.parentSessionId) throw new WorkflowError("a workflow step cannot start a workflow", 409);
+    let def: WorkflowDefinition | undefined;
     let source: string | undefined = input.script;
     let args = input.args;
     let meta;
@@ -366,6 +488,7 @@ export class WorkflowEngine {
     let onRestart: OnRestart = input.onRestart ?? "resume";
     let totalTimeoutSec = input.totalTimeoutSec;
     let priorEvents: JournalEvent[] | undefined;
+    let notifyOn = input.notifyOn;
     let trigger: Trigger = input.trigger ?? { kind: "agent" };
 
     if (input.resumeFromRunId) {
@@ -375,6 +498,10 @@ export class WorkflowEngine {
       if ((live && !isTerminal(live.status)) || !isTerminal(prior.status)) {
         throw new WorkflowError("that run is still going — cancel it before relaunching it", 409);
       }
+      const again = [...this.runs.values()].find(
+        (r) => !isTerminal(r.status) && r.spec.trigger.kind === "resume" && r.spec.trigger.fromRunId === prior.id,
+      );
+      if (again) throw new WorkflowError(`that run was already relaunched, as run ${again.id} — wait for it instead`, 409);
       source ??= prior.spec.source;
       if (args === undefined) args = prior.spec.args;
       priorEvents = await this.store.events(prior.id);
@@ -382,12 +509,13 @@ export class WorkflowEngine {
       budgets = { ...prior.spec.budgets, ...input.budgets };
       flow = { ...prior.spec.flow, ...input.flow };
       onRestart = input.onRestart ?? prior.spec.onRestart;
+      notifyOn ??= prior.spec.notifyOn;
     }
 
     if (input.definition !== undefined) {
       const parsed = WorkflowDefinitionSchema.safeParse(input.definition);
       if (!parsed.success) throw new WorkflowError(`invalid workflow: ${issues(parsed.error)}`);
-      const def = parsed.data;
+      def = parsed.data;
       const inputsParsed = InputsSchema.safeParse(args ?? {});
       if (!inputsParsed.success) throw new WorkflowError(`invalid inputs: ${issues(inputsParsed.error)}`);
       const missing = missingInputs(def, inputsParsed.data);
@@ -422,6 +550,7 @@ export class WorkflowEngine {
     if (!meta) {
       try {
         meta = extractMeta(source);
+        checkSyntax(source);
       } catch (error) {
         throw new WorkflowError(describe(error));
       }
@@ -436,6 +565,10 @@ export class WorkflowEngine {
       }
     }
     if (!(await this.getProfile(parent.profileId))) throw new WorkflowError("this thread's profile no longer exists", 409);
+    for (const step of def?.steps ?? []) {
+      // A file an earlier step is going to write is not missing yet.
+      await this.checkStep(parent, project, step.dependsOn.length ? { ...step, context: undefined } : step, step.name);
+    }
 
     const spec: EngineSpec = {
       source,
@@ -445,9 +578,10 @@ export class WorkflowEngine {
       flow: cleanFlow(flow),
       trigger,
       onRestart,
+      ...(notifyOn?.length ? { notifyOn } : {}),
       ...(totalTimeoutSec ? { totalTimeoutSec: Math.min(totalTimeoutSec, ENGINE_LIMITS.totalTimeoutSec.max) } : {}),
     };
-    return await this.launch(parent, project, spec, { notify: input.notify ?? false, kind: "workflow", priorEvents });
+    return { project, spec, ...(priorEvents ? { priorEvents } : {}), ...(def ? { def } : {}) };
   }
 
   // ---- ask (a one-step run) ---------------------------------------------------------
@@ -501,6 +635,8 @@ export class WorkflowEngine {
     const projectId = input.projectId && input.projectId !== parent.projectId ? input.projectId : undefined;
     if (projectId && !(await this.getProject(projectId))) throw new WorkflowError(`no project "${projectId}"`, 404);
     if (!pair.installed) throw new WorkflowError(`${pair.agent} is not installed on this server`, 409);
+    const home = await this.getProject(parent.projectId);
+    if (home) await this.checkStep(parent, home, { profile: pair.profileId, agent: pair.agentId, model, effort: input.effort, projectId, context: input.context });
     const description = input.description?.trim() || undefined;
     const name = description ? `Ask ${pair.agent}: ${description}` : `Ask ${pair.agent}`;
     return await this.launchAsk(parent, {
@@ -512,6 +648,7 @@ export class WorkflowEngine {
         ...(projectId ? { projectId } : {}),
         ...(model ? { model } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.context ? { context: input.context } : {}),
         ...(input.timeoutSec ? { timeoutSec: Math.min(input.timeoutSec, ENGINE_LIMITS.stepTimeoutSec.max) } : {}),
       },
     });
@@ -535,6 +672,7 @@ export class WorkflowEngine {
           catalog — the same lookup the runtime does for its own `task`. */
       role?: string;
       effort?: string;
+      context?: HandedContext;
       timeoutSec?: number;
       /** Another project to work in; absent or the thread's own = the thread's cwd. */
       projectId?: string;
@@ -547,9 +685,9 @@ export class WorkflowEngine {
     const project = await this.getProject(parent.projectId);
     if (!project) throw new WorkflowError("this thread's project no longer exists", 409);
     if (!(await this.getProfile(parent.profileId))) throw new WorkflowError("this thread's profile no longer exists", 409);
-    const model = input.role ? await this.resolveRole(parent, input.role, input.model) : input.model;
     const projectId = input.projectId && input.projectId !== parent.projectId ? input.projectId : undefined;
     if (projectId && !(await this.getProject(projectId))) throw new WorkflowError(`no project "${projectId}"`, 404);
+    await this.checkStep(parent, project, { model: input.model, role: input.role, effort: input.effort, projectId, context: input.context });
     const description = input.description?.trim() || undefined;
     return await this.launchOneStep(
       parent,
@@ -560,8 +698,10 @@ export class WorkflowEngine {
         description,
         options: {
           ...(projectId ? { projectId } : {}),
-          ...(model ? { model } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.role ? { role: input.role } : {}),
           ...(input.effort ? { effort: input.effort } : {}),
+          ...(input.context ? { context: input.context } : {}),
           ...(input.timeoutSec ? { timeoutSec: Math.min(input.timeoutSec, ENGINE_LIMITS.stepTimeoutSec.max) } : {}),
         },
         kind: "subagent",
@@ -583,11 +723,16 @@ export class WorkflowEngine {
    * (`continueAsk`). A prompt cannot steer a script
    * (a changed prompt is a *new* call, by the replay rules), so one is refused
    * rather than quietly ignored.
+   *
+   * A run that is still GOING is spoken to instead (`messageRun`).
    */
-  async continueRun(parent: Session, runId: string, prompt?: string): Promise<RunView> {
+  async continueRun(parent: Session, runId: string, prompt?: string, step?: string): Promise<RunView & { delivered?: "now" | "next" }> {
     this.assertOpen();
     const live = this.runs.get(runId);
-    if (live && !isTerminal(live.status)) throw new WorkflowError("that run is still going — wait for it instead", 409);
+    if (live && live.parent.id === parent.id && !isTerminal(live.status)) {
+      if (!prompt?.trim()) throw new WorkflowError("that run is still going — wait for it, or give a prompt to send its worker a message", 409);
+      return await this.messageRun(live, prompt.trim(), step);
+    }
     const header = await this.store.header(runId);
     if (!header || header.parentSessionId !== parent.id) throw new WorkflowError("no such run on this thread", 404);
     if (!isTerminal(header.status)) throw new WorkflowError(`that run is ${header.status} — wait for it or stop it first`, 409);
@@ -601,6 +746,34 @@ export class WorkflowEngine {
       return await this.start(parent, { resumeFromRunId: runId, notify: true });
     }
     return await this.continueAsk(parent, runId, prompt);
+  }
+
+  /**
+   * Words for a worker that is still going. In a turn, they join it at its next step boundary, by
+   * the door a finished run's notice takes into the parent. Between turns (starting, backing off,
+   * being asked for its JSON again) they go with its next prompt. Never a second prompt beside
+   * the step's own: that is the collision `claimChild` exists for.
+   */
+  private async messageRun(run: Run, text: string, stepName?: string): Promise<RunView & { delivered: "now" | "next" }> {
+    const going = this.view(run).steps.filter((s) => s.status === "running" || s.status === "retrying");
+    const names = going.map((s) => s.name).join(", ") || "none yet — try again in a few seconds";
+    if (run.kind === "workflow" && !stepName) throw new WorkflowError(`that is a workflow: name the \`step\` the message is for (running: ${names})`);
+    const step = run.kind === "workflow" ? going.find((s) => s.name === stepName) : going[0];
+    if (!step) throw new WorkflowError(stepName ? `no running step "${stepName}" (running: ${names})` : "that worker has not started yet — try again in a few seconds", 409);
+    const over = () => new WorkflowError("that worker finished before the message reached it — read its answer, then call agent_message again to continue it", 409);
+    const child = step.sessionId ? this.manager.get(step.sessionId) : undefined;
+    const turn = child?.bridge?.promptActive ? child.bridge.currentTurnId : null;
+    if (child && turn) {
+      const reply = await this.manager.prompt(child.id, parentMessage([text]), undefined, { steer: true, steerDelayMs: 0, keepClosed: true });
+      // The turn it was meant for ended on the way, so it opened one the step is not waiting on.
+      if ("turnId" in reply && reply.turnId !== turn) throw over();
+      return { ...this.view(run), delivered: "now" };
+    }
+    const mail = run.mail.get(step.key) ?? { texts: [], closed: false };
+    if (mail.closed) throw over();
+    mail.texts.push(text);
+    run.mail.set(step.key, mail);
+    return { ...this.view(run), delivered: "next" };
   }
 
   /**
@@ -624,6 +797,57 @@ export class WorkflowEngine {
     if (!childId || this.manager.get(childId)?.parentSessionId !== parent.id) {
       throw new WorkflowError("that child's thread is gone — start a new one", 409);
     }
+    const release = await this.claimChild(childId);
+    try {
+      return await this.continueOn(parent, header, spec, one, childId, prompt);
+    } finally {
+      release();
+    }
+  }
+
+  /** The live run using a child thread, if any: one whose step is on it, or one started to continue it. */
+  private holderOf(childId: string, except?: Run): Run | null {
+    for (const run of this.runs.values()) {
+      if (run === except || run.settled || run.detached) continue;
+      if (run.spec.askOptions?.resumeSession === childId || [...run.children].some((c) => c.id === childId)) return run;
+    }
+    return null;
+  }
+
+  /**
+   * Take a child thread for a run about to continue it. Several runs share one child (every
+   * continue is a new run), so "that run has ended" is not "nobody is on that thread": a second
+   * continue naming the older run cancelled the newer one's turn, whose cleanup then stopped the
+   * process under both. A run that has ended but is still unwinding is waited for, because it
+   * retires the child on its way out.
+   */
+  private async claimChild(childId: string): Promise<() => void> {
+    for (;;) {
+      const holder = this.holderOf(childId);
+      if (this.claimed.has(childId) || (holder && !isTerminal(holder.status))) {
+        throw new WorkflowError(
+          holder
+            ? `that worker is still going, as run ${holder.id} — wait for it, or send it a message with agent_message on that id`
+            : "that worker is already being continued — wait for it instead",
+          409,
+        );
+      }
+      if (!holder) break;
+      await (holder.driving ?? Promise.resolve());
+      if (!holder.settled) await new Promise((r) => setTimeout(r, 25));
+    }
+    this.claimed.add(childId);
+    return () => this.claimed.delete(childId);
+  }
+
+  private async continueOn(
+    parent: Session,
+    header: StoredHeader,
+    spec: EngineSpec,
+    one: "ask" | "subagent",
+    childId: string,
+    prompt?: string,
+  ): Promise<RunView> {
     const project = await this.getProject(parent.projectId);
     if (!project) throw new WorkflowError("this thread's project no longer exists", 409);
     const options = { ...(spec.askOptions ?? {}), resumeSession: childId };
@@ -638,30 +862,6 @@ export class WorkflowEngine {
         : {}),
       kind: one,
     });
-  }
-
-  /**
-   * A helper role as a model id, for a one-step run on the caller's own pair.
-   *
-   * Resolved on the SERVER, unlike the runtime's own lookup, for two reasons:
-   * the tool that asks may be any runtime (`agent` is offered to all of them),
-   * and a role only means anything in the caller's catalog — the map names
-   * models another pair very likely does not serve, which is why a role on
-   * another pair is an error rather than a translation. `modelRoleDefs` is the
-   * same resolution the spawn uses, so a role picked here is the model the
-   * thread's own `task` would have picked. An unknown role is an answer naming
-   * the known ones, never a silent fallback.
-   */
-  private async resolveRole(parent: Session, role: string, explicitModel?: string): Promise<string | undefined> {
-    const [agent, profile, vocabulary] = await Promise.all([getAgent(parent.agentId), getProfile(parent.profileId), listModelRoles()]);
-    const known = vocabulary.map((r) => r.id).join(", ") || "(none)";
-    if (!agent || !profile) throw new WorkflowError("this thread's profile or agent no longer exists", 409);
-    const defs = modelRoleDefs(agent, profile, vocabulary, parent.helperModels, parent.model);
-    const wanted = role.trim().toLowerCase();
-    const def = defs.find((d) => d.id === role.trim()) ?? defs.find((d) => d.label.toLowerCase() === wanted);
-    if (!def) throw new WorkflowError(`unknown role "${role}" — this thread has: ${defs.map((d) => d.id).join(", ") || known}`);
-    /* An unassigned role resolves to the session model, as it does at spawn. */
-    return explicitModel ?? def.model;
   }
 
   /** The body both one-step paths share: the same script, the same spec, the
@@ -853,6 +1053,10 @@ export class WorkflowEngine {
       priorEvents: o.priorEvents,
       driving: null,
       writes: Promise.resolve(),
+      mail: new Map(),
+      activity: new Map(),
+      notices: [],
+      noticeTimer: null,
     } as unknown as Run;
 
     // Resumed state: spend so far, so budgets and clocks continue rather than restart.
@@ -1081,7 +1285,7 @@ export class WorkflowEngine {
    * in the queue. */
   private async deliver(sessionId: string, text: string): Promise<void> {
     try {
-      await deliverToThread(this.manager, sessionId, text);
+      await deliverToThread(this.manager, sessionId, text, { keepClosed: true });
     } catch (error) {
       console.error(`[workflows] failed to deliver to ${sessionId}`, error);
     }
@@ -1129,24 +1333,31 @@ export class WorkflowEngine {
     return header && header.parentSessionId === parentId ? header.spec.source : null;
   }
 
-  /** The run's view once it is over, or as it stands when `timeoutMs` runs out. */
-  wait(runId: string, timeoutMs: number): Promise<RunView | null> {
+  /** The run's view once it is over, or as it stands when `timeoutMs` runs out. `signal` is the
+      caller going away: a waiter nobody hears must not count as the parent having been told, or
+      the answer reaches no one (`finalize` withholds the notification while one is waiting). */
+  wait(runId: string, timeoutMs: number, signal?: AbortSignal): Promise<RunView | null> {
     const run = this.runs.get(runId);
     if (!run) return this.status(runId);
     /* `settled`, not `finalized`: between the two the run's end is still being written and the
        notification is still undecided. A wait that returned early there would be told the outcome
        while `finalize` — seeing no waiter — sent it again as a message. Registered instead, the
        waiter is served by `finalize` and the notification is withheld. */
-    if (run.settled || run.detached) return Promise.resolve(this.view(run));
+    if (run.settled || run.detached || signal?.aborted) return Promise.resolve(this.view(run));
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const leave = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", leave);
         run.waiters = run.waiters.filter((w) => w !== done);
         resolve(this.view(run));
-      }, timeoutMs);
+      };
+      const timer = setTimeout(leave, timeoutMs);
       const done = (view: RunView) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", leave);
         resolve(view);
       };
+      signal?.addEventListener("abort", leave, { once: true });
       run.waiters.push(done);
     });
   }
@@ -1173,6 +1384,10 @@ export class WorkflowEngine {
       run.events,
     );
     if (view.result === undefined && run.result !== undefined) view.result = run.result;
+    for (const step of view.steps) {
+      const seen = run.activity.get(step.key);
+      if (seen && (step.status === "running" || step.status === "retrying")) step.lastActivity = seen;
+    }
     return view;
   }
 
@@ -1319,6 +1534,8 @@ export class WorkflowEngine {
        never leave `wait` hanging or the parent un-notified because a write threw. */
     let detached = false;
     try {
+      // The end says every failure, so a notice still waiting to go out would say it twice.
+      if (run.noticeTimer) clearTimeout(run.noticeTimer);
       this.clearClocks(run);
       this.endParked(run);
       if (!run.abort.signal.aborted) run.abort.abort(); // reaps abandoned `race` losers and stragglers
@@ -1398,7 +1615,39 @@ export class WorkflowEngine {
     if (run.detached) throw new WorkflowError("the server is shutting down — the run resumes at the next boot", 409);
     const event = await this.store.append(run.id, key, payload);
     run.events.push(event);
+    this.noticeOf(run, payload);
     return event;
+  }
+
+  /** `notifyOn`: what the parent asked to hear before the end. Each notice says it is not the end. */
+  private noticeOf(run: Run, payload: JournalPayload): void {
+    const on = run.spec.notifyOn;
+    if (!on?.length || !run.notify || run.forced || run.finalized) return;
+    const line =
+      payload.kind === "step_failed" && on.includes("failure")
+        ? `step "${payload.name}" failed: ${payload.error}`
+        : payload.kind === "approval_asked" && on.includes("gate")
+          ? `waiting for the user to answer: ${payload.text}`
+          : payload.kind === "signal_waiting" && on.includes("gate")
+            ? `waiting for the signal "${payload.name}" (agent_control, action "signal")`
+            : null;
+    if (!line) return;
+    run.notices.push(line);
+    run.noticeTimer ??= setTimeout(() => {
+      run.noticeTimer = null;
+      const lines = run.notices.splice(0);
+      if (run.finalized || run.detached || !lines.length) return;
+      const text = [
+        "<task-notification>",
+        `<task-id>${run.id}</task-id>`,
+        "<status>running</status>",
+        `<summary>Workflow "${run.spec.meta.name}" running: ${lines.join("; ")}</summary>`,
+        "<note>The run is still going and this is not its result, which comes in a later notification. An approval is the user's to answer, in the app.</note>",
+        "</task-notification>",
+      ].join("\n");
+      if (this.opts.notify) this.opts.notify(run.parent.id, text);
+      else void this.deliver(run.parent.id, text);
+    }, this.opts.noticeMs ?? NOTICE_MS);
   }
 
   /** A journal write nobody awaits (pause, resume): failures are logged by the store. */
@@ -1462,6 +1711,18 @@ export class WorkflowEngine {
       recovered: call.recovered,
       ...(call.resume ? { resume: call.resume } : {}),
       placement: () => call.placement,
+      heldBy: (childId) => this.holderOf(childId, run)?.id ?? null,
+      takeMessages: (last) => {
+        const mail = run.mail.get(call.key) ?? { texts: [], closed: false };
+        run.mail.set(call.key, mail);
+        const texts = mail.texts.splice(0);
+        if (last && !texts.length) mail.closed = true;
+        return texts;
+      },
+      activity: (seen) => {
+        run.activity.set(call.key, { ...run.activity.get(call.key), ...seen, at: Date.now() });
+      },
+      runText: (id) => this.runText(run.parent.id, id),
       whenRunning: () => this.whenRunning(run),
       timer: (ms, fn) => {
         const timer = this.clock(run, ms, fn);
@@ -1823,6 +2084,14 @@ function cleanFlow(f: FlowControl): FlowControl {
   return out;
 }
 
+/** What a run came to: a one-step run's own answer (a failed one still carries what it said before it
+    stopped), else the script's return value, else the outputs of the steps that finished. */
+function outcomeOf(view: RunView): unknown {
+  if (view.kind !== "workflow") return view.steps[0]?.output ?? "";
+  if (view.result !== undefined && view.result !== null) return view.result;
+  return Object.fromEntries(view.steps.filter((s) => s.status === "completed").map((s) => [s.name, s.output]));
+}
+
 // ---- the notification ---------------------------------------------------------------------------
 
 /**
@@ -1842,21 +2111,10 @@ export function notification(view: RunView, kind: RunKind = "workflow"): string 
   const failed = view.steps.filter((s) => s.status === "failed");
   const done = view.steps.filter((s) => s.status === "completed");
   const asked = one ? view.steps[0] : undefined;
-  /* An ask's answer is the child's own words, not JSON wrapped around them —
-     and a failed one still carries what it said before it stopped. */
-  const body = asked
-    ? typeof asked.output === "string"
-      ? asked.output
-      : asked.output == null
-        ? ""
-        : JSON.stringify(asked.output, null, 2)
-    : view.result !== undefined && view.result !== null
-      ? JSON.stringify(view.result, null, 2)
-      : JSON.stringify(Object.fromEntries(done.map((s) => [s.name, s.output])), null, 2);
-  const result =
-    body.length > NOTIFY_BYTES
-      ? `${body.slice(0, NOTIFY_BYTES)}\n… (truncated — call ${one ? "agent_status with this id" : "agent_status with this id"} for the whole of it)`
-      : body;
+  const { text, cut } = excerpt(outcomeOf(view), one ? ENGINE_LIMITS.notifyChars.oneStep : ENGINE_LIMITS.notifyChars.workflow);
+  const result = cut
+    ? `${text}\n\n(Cut to fit. The whole of it: ${one ? "agent_status with this id" : 'agent_status with this id and step: "NAME", or field: "result.PATH"'}.)`
+    : text;
   const sum = (key: "tokens" | "toolUses") => view.steps.reduce((n, s) => n + (s[key] ?? 0), 0);
   const usage = [
     ...(one ? [] : [`<agent_count>${view.steps.length}</agent_count>`, `<agents_done>${done.length}</agents_done>`, `<agents_error>${failed.length}</agents_error>`]),

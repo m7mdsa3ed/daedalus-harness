@@ -8,10 +8,11 @@ use super::{
     state::Builder,
 };
 use crate::{
+    chips::press,
     float::{self, From},
     i,
     theme::{colors, px},
-    ui::{self, col, icon, row},
+    ui::{self, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde_json::Value;
@@ -23,15 +24,15 @@ pub fn open(builder: &Entity<Builder>, from: Bounds<Pixels>, window: &mut Window
 }
 
 /// What is wrong, the errors first. One about a card goes to it.
-pub fn issues(all: &[Value], ink: &Ink, pick: impl Fn(String, &mut Window, &mut App) + Clone + 'static) -> Div {
+pub fn issues(all: &[Value], ink: &Ink, pick: impl Fn(String, &mut Window, &mut App) + Clone + 'static) -> press::Rows {
     let c = ink.c;
     let mut sorted: Vec<&Value> = all.iter().collect();
     sorted.sort_by_key(|i| i["level"] != "error");
-    col().gap(px(2.)).children(sorted.into_iter().enumerate().map(|(n, i)| {
+    press::rows("issues", sorted.into_iter().enumerate().map(|(n, i)| {
         let bad = i["level"] == "error";
         let card = i["nodeId"].as_str().map(str::to_string).or_else(|| i["triggerId"].as_str().map(trigger_card));
         let pick = pick.clone();
-        row()
+        let line = row()
             .id(("issue", n))
             .items_start()
             .gap(px(8.))
@@ -39,9 +40,12 @@ pub fn issues(all: &[Value], ink: &Ink, pick: impl Fn(String, &mut Window, &mut 
             .py(px(6.))
             .rounded(px(8.))
             .child(div().pt(px(2.)).child(icon(if bad { i!("circle-alert") } else { i!("triangle-alert") }, 14., if bad { c.destructive } else { c.warning })))
-            .child(div().min_w_0().text_size(px(13.)).line_height(px(19.)).text_color(ink.soft).child(i["message"].as_str().unwrap_or_default().to_string()))
-            .when_some(card, |d, card| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |_, window, cx| pick(card.clone(), window, cx)))
-    }))
+            .child(div().min_w_0().text_size(px(13.)).line_height(px(19.)).text_color(ink.soft).child(i["message"].as_str().unwrap_or_default().to_string()));
+        match card {
+            Some(card) => press::row(n.to_string(), line.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |_, window, cx| pick(card.clone(), window, cx))),
+            None => press::still(line),
+        }
+    })).gap(px(2.))
 }
 
 fn panel(builder: &Entity<Builder>, cx: &mut App) -> AnyElement {

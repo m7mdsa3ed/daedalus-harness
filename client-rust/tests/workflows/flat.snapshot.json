@@ -1,0 +1,43 @@
+{
+ "runs": [
+  {
+   "id": "r",
+   "name": "Ship it",
+   "finished": false,
+   "phases": [
+    {
+     "name": null,
+     "steps": [
+      {
+       "key": "subagent:s0",
+       "name": "A step of its own",
+       "state": "cancelled",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      },
+      {
+       "key": "subagent:s2",
+       "name": "C step",
+       "state": "failed",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": "failed"
+      },
+      {
+       "key": "subagent:s1",
+       "name": "B",
+       "state": "running",
+       "now": null,
+       "result": "2 findings · open",
+       "tokens": 0,
+       "said": "retrying"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

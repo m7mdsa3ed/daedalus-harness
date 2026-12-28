@@ -10,11 +10,12 @@ use super::{
     model::{self, list, nodes, text, trigger_of},
     picker,
     sides::{Edge, Node, Sides, Slot},
-    state::{Builder, Cue, Panel},
+    state::{Builder, Cue, NODE_TYPES, Panel},
 };
 use crate::{
+    chips::press,
     dock::go,
-    float::{self, From, Item},
+    float::{self, Contextual as _, From, Item, Menu},
     i, keys,
     pages::{failed, waiting},
     route::Route,
@@ -77,6 +78,8 @@ pub struct Page {
     narrow: bool,
     /// The panel whose card is closing on it.
     leaving: Option<Panel>,
+    /// The panel that went from in front of others, and the group it is still drawn over.
+    gone: Option<(u64, Panel, AnyView)>,
     gliders: HashMap<u64, crate::motion::Glider>,
 }
 
@@ -112,16 +115,19 @@ impl Page {
         }
         sides.front(None);
         let focus = cx.focus_handle();
-        Self { builder, canvas, focus, sides, views: HashMap::new(), strips: HashMap::new(), place: Default::default(), room: Rc::new(Cell::new(1200.)), bar: Rc::new(Cell::new(48.)), full: false, narrow: ui::narrow(), leaving: None, gliders: HashMap::new() }
+        Self { builder, canvas, focus, sides, views: HashMap::new(), strips: HashMap::new(), place: Default::default(), room: Rc::new(Cell::new(1200.)), bar: Rc::new(Cell::new(48.)), full: false, narrow: ui::narrow(), leaving: None, gone: None, gliders: HashMap::new() }
     }
 
     fn shut(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let last = !self.narrow && self.sides.alone(panel) && !crate::motion::calm();
         if last && self.leaving != Some(panel) {
             // The last one in its card closes the card, and is gone when that has.
-            self.leaving = Some(panel);
+            if let Some(old) = self.leaving.replace(panel) {
+                self.sides.close(old);
+                self.views.remove(&old);
+            }
             cx.spawn(async move |this, cx| {
-                crate::platform::sleep(240, cx).await;
+                crate::platform::sleep(ui::LEAVE, cx).await;
                 let _ = this.update(cx, |t, cx| {
                     if t.leaving == Some(panel) {
                         t.shut(panel, cx);
@@ -132,9 +138,24 @@ impl Page {
             .detach();
             return;
         }
-        self.leaving.take_if(|l| *l == panel);
+        let closed = self.leaving.take_if(|l| *l == panel).is_some();
+        let front = self.sides.groups.iter().find(|g| g.slots.get(g.active) == Some(&Some(panel))).map(|g| g.id);
         self.sides.close(panel);
-        self.views.remove(&panel);
+        let view = self.views.remove(&panel);
+        let over = front.filter(|g| !closed && !crate::motion::calm() && self.sides.group(*g).is_some());
+        if let (Some(group), Some(view)) = (over, view) {
+            // Drawn a little longer than it is there, so that it is seen going.
+            self.gone = Some((group, panel, view));
+            cx.spawn(async move |this, cx| {
+                crate::platform::sleep(ui::LEAVE, cx).await;
+                let _ = this.update(cx, |t, cx| {
+                    if t.gone.take_if(|g| g.1 == panel).is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
     fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.leaving == Some(panel) {
@@ -558,6 +579,57 @@ impl Page {
 
     // ---- the panels beside it ----
 
+    /// What a hand does with a tab by carrying it, and with the edge of its panel by pulling it.
+    fn tab_menu(this: &Entity<Self>, slot: Slot, group: u64, menu: Menu, cx: &App) -> Menu {
+        let page = this.read(cx);
+        let trigger = page.builder.read(cx).selected.as_deref().and_then(trigger_of).is_some();
+        let called = |slot: Slot| slot.map_or("Canvas", |p| p.face(trigger).0);
+        let Some(own) = page.sides.group(group) else { return menu };
+        let Some(at) = own.slots.iter().position(|s| *s == slot) else { return menu };
+        let count = own.slots.len();
+        let line = |label: SharedString, glyph: Glyph, f: Rc<dyn Fn(&mut Page, &mut Context<Page>)>| {
+            let this = this.clone();
+            Item::new(label).glyph(glyph).on_click(move |_, _, cx| {
+                this.update(cx, |t, cx| {
+                    f(t, cx);
+                    cx.notify();
+                })
+            })
+        };
+        let mut menu = menu.width(240.);
+        if count > 1 {
+            menu = menu
+                .item(line("Move left".into(), i!("arrow-left"), Rc::new(move |t, _| t.sides.into_group(slot, group, at.saturating_sub(1)))).disabled(at == 0))
+                .item(line("Move right".into(), i!("arrow-right"), Rc::new(move |t, _| t.sides.into_group(slot, group, at + 2))).disabled(at + 1 == count))
+                .separator();
+        }
+        if !page.narrow {
+            // Beside the ones it is among, or beside another group.
+            for other in page.sides.groups.iter().filter(|g| g.id != group || count > 1) {
+                let (id, end) = (other.id, other.slots.len());
+                let name = if id == group { "the others" } else { called(other.slots.get(other.active).copied().flatten()) };
+                if id != group {
+                    menu = menu.item(line(format!("Move to the tabs of {name}").into(), i!("app-window"), Rc::new(move |t, _| t.sides.into_group(slot, id, end))));
+                }
+                for (words, glyph, edge) in [("left of", i!("arrow-left"), Edge::Left), ("right of", i!("arrow-right"), Edge::Right), ("above", i!("arrow-up"), Edge::Top), ("under", i!("arrow-down"), Edge::Bottom)] {
+                    let words = if matches!(edge, Edge::Left | Edge::Right) { format!("Put to the {words} {name}") } else { format!("Put {words} {name}") };
+                    menu = menu.item(line(words.into(), glyph, Rc::new(move |t, _| t.sides.beside(slot, id, edge))));
+                }
+                menu = menu.separator();
+            }
+            if page.sides.cards() {
+                menu = menu
+                    .item(line("Make it larger".into(), i!("maximize-2"), Rc::new(move |t, _| t.sides.grow(group, 0.05))).stays())
+                    .item(line("Make it smaller".into(), i!("minimize-2"), Rc::new(move |t, _| t.sides.grow(group, -0.05))).stays())
+                    .separator();
+            }
+        }
+        match slot {
+            Some(p) => menu.item(line("Close this panel".into(), i!("x"), Rc::new(move |t, cx| t.shut(p, cx)))),
+            None => menu,
+        }
+    }
+
     fn tab(&self, group: u64, at: usize, slot: Slot, on: bool, ink: &Ink, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = ink.c;
         let trigger = self.builder.read(cx).selected.as_deref().and_then(trigger_of).is_some();
@@ -567,6 +639,10 @@ impl Page {
         let mark = icon(glyph, 15., if lit { c.primary } else if on { c.foreground } else { c.muted_fg });
         crate::panel::sign(SharedString::from(format!("panel-tab-{name}")).into(), mark, &name.into(), div().truncate().child(name).into_any_element(), on, &glider, &c, window, cx)
             .tooltip(ui::tip_of(name))
+            .context({
+                let this = cx.entity();
+                move |menu, _, cx| Self::tab_menu(&this, slot, group, menu, cx)
+            })
             .on_click(cx.listener(move |t, _, _, cx| {
                 t.sides.front(slot);
                 cx.notify();
@@ -590,6 +666,15 @@ impl Page {
         let Some(g) = self.sides.group(id) else { return Empty.into_any_element() };
         let (slots, active) = (g.slots.clone(), g.active);
         let bare = slots == [None];
+        // What comes to the front rises into its card.
+        let face = |p: Panel, view: AnyView| ui::enter(SharedString::from(format!("panel-in-{id}-{}", p.face(false).0)), 300, div().relative().size_full().bg(c.background).child(view));
+        let shown = slots.get(active).copied().flatten();
+        let gone = self.gone.as_ref().filter(|g| g.0 == id && Some(g.1) != shown).map(|(_, p, view)| {
+            let part = ui::left(SharedString::from(format!("panel-gone-{id}-{}", p.face(false).0)), true, window, cx);
+            // The strip over it went at once.
+            let top = px(if bare { 44. } else { 0. });
+            div().absolute().left_0().right_0().bottom_0().top(top).overflow_hidden().occlude().child(ui::leave(part, face(*p, view.clone())))
+        });
         let body = match slots.get(active).copied().flatten() {
             None => self.surface(ink, cx),
             Some(p) => {
@@ -601,8 +686,8 @@ impl Page {
                         v
                     }
                 };
-                // What comes to the front rises into its card.
-                ui::enter(SharedString::from(format!("panel-in-{id}-{}", p.face(false).0)), 300, div().relative().size_full().bg(c.background).child(view)).into_any_element()
+                let part = ui::left(SharedString::from(format!("panel-out-{id}-{}", p.face(false).0)), self.leaving == Some(p), window, cx);
+                ui::leave(part, face(p, view)).into_any_element()
             }
         };
         let zones = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom].map(|edge| {
@@ -638,6 +723,7 @@ impl Page {
             .when(card > 0., |d| d.bg(c.background))
             .on_mouse_down(MouseButton::Left, cx.listener(move |t, _, _, cx| if std::mem::replace(&mut t.sides.focused, id) != id { cx.notify() }))
             .when(!bare, |d| {
+                let (this, own, each) = (cx.entity(), slots.clone(), slots.clone());
                 let tabs: Vec<AnyElement> = slots.iter().enumerate().map(|(n, s)| self.tab(id, n, *s, n == active, ink, window, cx).into_any_element()).collect();
                 d.child(
                     row()
@@ -646,7 +732,20 @@ impl Page {
                         .w_full()
                         .px(px(8.))
                         .gap(px(6.))
-                        .child(crate::panel::capsule(("panel-strip", id).into(), lit, &glider, &c).track_scroll(&strip).children(tabs))
+                        .child({
+                            let turned = this.clone();
+                            // One stop of the Tab key: the arrows bring the next panel to the front, whose menu says the rest.
+                            press::choices(crate::panel::capsule(("panel-strip", id).into(), lit, &glider, &c), Some(active), own.len(), &c, move |n, _, cx| {
+                                turned.update(cx, |t, cx| {
+                                    t.sides.front(own[n]);
+                                    cx.notify();
+                                })
+                            })
+                            .track_scroll(&strip)
+                            .children(tabs)
+                            // After the tabs, which are scrolled to by their number.
+                            .context(move |menu, _, cx| Self::tab_menu(&this, each.get(active).copied().flatten(), id, menu, cx))
+                        })
                         .child(div().id(("panel-strip-end", id)).flex_1().h_full().rounded(px(12.)).drag_over::<Carried>(move |s, _, _, _| s.bg(c.tint.opacity(0.14))).on_drop(cx.listener(move |t, d: &Carried, _, cx| {
                             t.sides.into_group(d.0, id, end);
                             cx.notify();
@@ -657,7 +756,7 @@ impl Page {
                         })))),
                 )
             })
-            .child(div().relative().flex_1().min_h_0().w_full().child(body).when(cx.has_active_drag(), |d| d.children(zones)))
+            .child(div().relative().flex_1().min_h_0().w_full().child(body).children(gone).when(cx.has_active_drag(), |d| d.children(zones)))
             .children(crate::panel::frame(ink.canvas, card, &c))
             .into_any_element()
     }
@@ -731,16 +830,42 @@ fn writing(window: &Window) -> bool {
     window.context_stack().iter().any(|c| c.contains("Input"))
 }
 
+/// A flow before its steps are known: a few of its cards and the wires between them.
+fn shape(ink: &Ink) -> Div {
+    let c = &ink.c;
+    let step = |n: usize| {
+        let bar = |k: usize, w: f32, h: f32| ui::skeleton(("step-coming", n * 3 + k), w, h, c);
+        col()
+            .flex_shrink_0()
+            .w(px(meta::NODE_W))
+            .h(px(meta::HEADER_H))
+            .justify_center()
+            .px(px(12.))
+            .gap(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(c.border)
+            .bg(c.card)
+            .child(bar(0, 62., 14.))
+            .child(bar(1, 168. - 22. * n as f32, 12.))
+            .child(bar(2, 112. + 26. * n as f32, 9.))
+    };
+    let wire = || div().flex_shrink_0().w(px(60.)).h(px(1.5)).bg(ink.edge);
+    row().child(step(0)).child(wire()).child(step(1)).child(wire()).child(step(2))
+}
+
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let ink = Ink::new(&c);
         let page = div().size_full().relative().bg(c.background).text_color(c.foreground);
         if !self.builder.read(cx).ready() {
-            let path = self.builder.read(cx).path();
+            // None of its steps can be drawn without the kinds there are.
+            let kinds = self.builder.read(cx).types.is_empty() && failed(NODE_TYPES, cx).is_some();
+            let path = if kinds { NODE_TYPES.to_string() } else { self.builder.read(cx).path() };
             let gone = failed(&path, cx).is_some();
             return page.child(
-                col().size_full().justify_center().items_center().gap(px(12.)).child(waiting(&path, &c, cx)).when(gone, |d| d.child(button("back", "Back to signals").look(Look::Ghost).on_click(|e, window, cx| go(Route::Signals(None), e, window, cx)))),
+                col().size_full().overflow_hidden().justify_center().items_center().gap(px(12.)).when(!gone, |d| d.bg(ink.canvas)).child(waiting(&path, shape(&ink), &c, cx)).when(gone, |d| d.child(button("back", "Back to signals").look(Look::Ghost).on_click(|e, window, cx| go(Route::Signals(None), e, window, cx)))),
             );
         }
         let narrow = ui::narrow();
@@ -754,7 +879,7 @@ impl Render for Page {
         // Where a card stands there is air on its other sides too.
         let cards = !self.narrow && self.sides.cards();
         let air = crate::motion::follow(SharedString::from(format!("builder-air-{}", self.builder.entity_id())), if cards && self.leaving.is_none() { crate::panel::AIR } else { 0. }, crate::motion::MORPH, window, cx).max(0.);
-        page.track_focus(&self.focus)
+        press::home(page.track_focus(&self.focus), &self.focus)
             .key_context("SignalBuilder")
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &keys::TogglePalette, window, cx| this.pick(window, cx)))

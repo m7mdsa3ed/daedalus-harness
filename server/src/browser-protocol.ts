@@ -268,6 +268,11 @@ export interface BrowserHelloMessage {
       waits for room rather than queueing in the socket. Absent on an older
       server, whose viewers send no acks. */
   frameAcks?: boolean;
+  /** The server takes `compose` and `replace`, and says `field`. Absent on an
+      older server, which refuses both. */
+  typing?: boolean;
+  /** The server takes `touch` and `grip`. Absent on an older one. */
+  touch?: boolean;
 }
 
 /** Every open tab, in strip order. Absolute. */
@@ -312,6 +317,39 @@ export interface BrowserViewportMessage {
   owner: { kind: "viewer"; viewerId: string } | { kind: "agent"; sessionId: string };
 }
 
+/** The editable element the page's focus is in. Offsets are UTF-16 units from
+    the start of the whole text. */
+export interface BrowserField {
+  /** The part of the text around the selection, which starts at `offset`. Empty
+      for a password. */
+  text: string;
+  offset: number;
+  start: number;
+  end: number;
+  password: boolean;
+  multiline: boolean;
+}
+
+/** What the page's focus is in after this viewer's input, for a soft keyboard
+    and an input method: null when it is nothing that takes text. Sent to the
+    viewer that acted only. `seq` is the last `seq` of its commands that had been
+    carried out, so a panel that has typed on since then can leave it. */
+export interface BrowserFieldMessage {
+  type: "field";
+  tabId: BrowserTabId;
+  seq: number;
+  field: BrowserField | null;
+}
+
+/** The answer to a `grip`: which way a finger there is the page's to follow,
+    because it is on a slider, a map or the like. Null: it only scrolls. */
+export interface BrowserGripMessage {
+  type: "grip";
+  tabId: BrowserTabId;
+  ask: number;
+  takes: "all" | "x" | "y" | null;
+}
+
 export type BrowserErrorCode =
   /** The command did not parse or named a field wrongly. */
   | "bad_command"
@@ -334,13 +372,25 @@ export interface BrowserErrorMessage {
   tabId?: BrowserTabId;
 }
 
+/** Whether a desktop app holds this project's browser (`browser-hosts.ts`): its
+    agents drive the pages in that app then, and what this socket shows is the
+    server's own Chrome, which they are not in. Absolute, after `hello` and on
+    every change. Never sent by an older server. */
+export interface BrowserDesktopMessage {
+  type: "desktop";
+  held: boolean;
+}
+
 export type BrowserServerMessage =
   | BrowserHelloMessage
+  | BrowserDesktopMessage
   | BrowserTabsMessage
   | BrowserFrontMessage
   | BrowserDialogMessage
   | BrowserAgentMessage
   | BrowserViewportMessage
+  | BrowserFieldMessage
+  | BrowserGripMessage
   | BrowserErrorMessage;
 
 // ---------------------------------------------------------------------------
@@ -451,6 +501,8 @@ export interface BrowserKeyCommand {
   /** DOM `location` (0 standard, 1 left, 2 right, 3 numpad). */
   location?: number;
   repeat?: boolean;
+  /** Said back on the `field` that follows (`BrowserFieldMessage`). */
+  seq?: number;
 }
 
 /** Insert text at the focus (CDP `Input.insertText`): an IME commit or a paste. */
@@ -458,6 +510,51 @@ export interface BrowserTextCommand {
   type: "text";
   tabId: BrowserTabId;
   text: string;
+  seq?: number;
+}
+
+/** What an input method is still composing (CDP `Input.imeSetComposition`). It
+    takes the place of the last one, `range` of the field's text when it starts
+    over a word that was there. The next `text` commits it; empty takes it back. */
+export interface BrowserComposeCommand {
+  type: "compose";
+  tabId: BrowserTabId;
+  text: string;
+  range?: { start: number; end: number };
+  seq?: number;
+}
+
+/** Put `text` in place of a range of the field's text: an autocorrection, or a
+    word deleted (empty). Offsets are those of `BrowserField`. */
+export interface BrowserReplaceCommand {
+  type: "replace";
+  tabId: BrowserTabId;
+  text: string;
+  range: { start: number; end: number };
+  seq?: number;
+}
+
+/** Fingers on the page (CDP `Input.dispatchTouchEvent`): `points` are all that
+    are down after this, none for `end` and `cancel`. One finger of several going
+    up is a `move` without it. **These places are not CSS pixels of a zoomed page**
+    but of the picture (`deviceWidth` x `deviceHeight`, below `offsetTop`): the
+    zoom changes under a pinch, so the server divides by the one of that moment.
+    Scrolling is a `wheel`, which Chrome draws twice as often as a finger's. */
+export interface BrowserTouchCommand {
+  type: "touch";
+  tabId: BrowserTabId;
+  event: "start" | "move" | "end" | "cancel";
+  points: { id: number; x: number; y: number }[];
+  seq?: number;
+}
+
+/** Ask what a finger at this place of the picture is on (`BrowserGripMessage`). */
+export interface BrowserGripCommand {
+  type: "grip";
+  tabId: BrowserTabId;
+  x: number;
+  y: number;
+  ask: number;
 }
 
 /** Answer the tab's pending dialog. `promptText` only for a `prompt`. */
@@ -492,6 +589,10 @@ export type BrowserCommand =
   | BrowserWheelCommand
   | BrowserKeyCommand
   | BrowserTextCommand
+  | BrowserComposeCommand
+  | BrowserReplaceCommand
+  | BrowserTouchCommand
+  | BrowserGripCommand
   | BrowserDialogCommand
   | BrowserWatchCommand;
 
@@ -519,6 +620,16 @@ export function coalesceInput<T extends BrowserCommand>(prev: T, next: T): T | n
     a.tabId === b.tabId &&
     a.buttons === b.buttons &&
     a.modifiers === b.modifiers
+  )
+    return next;
+  if (
+    a.type === "touch" &&
+    b.type === "touch" &&
+    a.event === "move" &&
+    b.event === "move" &&
+    a.tabId === b.tabId &&
+    a.points.length === b.points.length &&
+    a.points.every((point, i) => point.id === b.points[i]!.id)
   )
     return next;
   return null;

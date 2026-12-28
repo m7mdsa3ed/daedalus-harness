@@ -9,6 +9,7 @@ use super::{
     words::text,
 };
 use crate::{
+    coming,
     dock::go,
     float::Item,
     i,
@@ -415,7 +416,14 @@ impl Render for Settings {
         let narrow = self.width.narrow();
         let answer = fetch(&self.path, cx);
         let Some(detail) = answer else {
-            let body = kit::unread("Couldn't read the signal", &self.path, cx).unwrap_or_else(|| crate::pages::waiting(&self.path, &c, cx));
+            let body = kit::unread("Couldn't read the signal", &self.path, cx).unwrap_or_else(|| {
+                let stat = |label| Stat { label, value: None, hint: String::new(), warn: false };
+                col()
+                    .child(kit::header(Head { glyph: Some(i!("settings-2")), title: "Signal settings".into(), ..Default::default() }, narrow, &c))
+                    .child(kit::stats(vec![stat("Published"), stat("This draft"), stat("In step")], narrow, &c))
+                    .child(kit::section(Section { label: "Settings", ..Default::default() }, &c, ruled(coming::rows("setting-coming", 4, px(76.), &c), narrow, &c)))
+                    .into_any_element()
+            });
             return div().size_full().child(kit::frame("signal-settings", &self.width, vec![body]));
         };
         if self.form.is_none() {
@@ -437,7 +445,7 @@ impl Render for Settings {
         let facts = vec![
             kit::status(state.clone(), match state.as_str() { "active" => Tone::Ok, "paused" => Tone::Warn, _ => Tone::Neutral }, true, &c).into_any_element(),
             div().child(if free { "no schema".into() } else { ui::plural(fields.len(), "setting") }).into_any_element(),
-            div().id("open-builder").cursor_pointer().hover(move |s| s.text_color(fg).underline()).child("Open the builder").on_click(move |e, window, cx| go(to.clone(), e, window, cx)).into_any_element(),
+            super::rows::stop(div().id("open-builder"), &c).role(Role::Link).cursor_pointer().hover(move |s| s.text_color(fg).underline()).child("Open the builder").on_click(move |e, window, cx| go(to.clone(), e, window, cx)).into_any_element(),
         ];
         let lead = if free { "This signal declares no settings schema, so its values are free-form. Add them below as they are read: every expression sees them as settings.*." } else { "The values every expression reads as settings.*, drawn from the signal's settings schema. Change them here and publish; the graph stays as it is." };
         let mut out = vec![kit::header(Head { glyph: Some(i!("settings-2")), title: format!("{} settings", text(&s["name"])).into(), lead: lead.into(), facts, ..Default::default() }, narrow, &c)];

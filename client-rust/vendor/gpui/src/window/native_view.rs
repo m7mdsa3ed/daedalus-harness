@@ -400,6 +400,27 @@ impl Window {
             self.focus(&view.focus_handle, cx);
         }
     }
+
+    /// Not in upstream: a hole in what the window draws, where something the app itself has put under
+    /// the window's content is seen. It is what a [`NativeView`] paints, for a platform that cannot
+    /// attach one: placing what is under it and giving it its input are the app's to do. What is
+    /// painted after the hole covers it. Only the Direct3D 11 renderer cuts it.
+    ///
+    /// `id` tells the holes of one window apart. This method should only be called as part of the
+    /// paint phase of element drawing.
+    pub fn paint_native_hole(&mut self, id: u64, hitbox: &Hitbox) {
+        self.invalidator.debug_assert_paint();
+        let bounds = self.snap_bounds(hitbox.bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintNativeView {
+            order: 0,
+            id: NativeViewId(id),
+            hitbox_id: hitbox.id,
+            bounds,
+            content_mask,
+            background: Hsla::transparent_black(),
+        });
+    }
 }
 
 #[cfg(test)]

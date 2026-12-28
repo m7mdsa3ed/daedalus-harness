@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voice morph: one shape that turns into whatever comes next</title>
+<!-- The fourth design of the assistant, after voice-pill.html. There is no bubble: there is ONE shape, and it replaces itself.
+     The pill turns into the words that are heard, those into Thinking, that into each step, the last step into the
+     answer or the question, and that back into the pill. Nothing opens beside it and nothing closes.
+     What two states share is carried over and not drawn again:
+       the three marks   level > hopping > working > a green check > the cursor of the answer > level
+       the words         "Listing tasks" > "Listed 4 tasks": what both say stays or slides, only the rest is changed
+       the two keys      mute and end > stop and end > Keep it and Delete > mute and end
+     A state can be asked for in the address: #s=start|idle|hear|think|work|did|say|ask|talk|muted, &top, &dark, &thread.
+     A moment can too: #act=thread&at=2300 plays one and stops there. -->
+<style>
+@font-face{font-family:Figtree;src:url(../../client-rust/assets/fonts/Figtree-Regular.ttf);font-weight:400}
+@font-face{font-family:Figtree;src:url(../../client-rust/assets/fonts/Figtree-Medium.ttf);font-weight:500}
+:root{--page:oklch(1 0 0);--ink:oklch(.145 0 0);--soft:oklch(.556 0 0);--float:oklch(1 0 0);--rim:oklch(.9 0 0);--lift:oklch(.145 0 0/.055);--fill:oklch(.97 0 0);--warn:oklch(.666 .179 58.318);--good:oklch(.627 .194 149.214);--bad:oklch(.577 .245 27.325);--main:oklch(.205 0 0);--on:oklch(.985 0 0);--shade:0 1px 2px #00000012,0 6px 14px -4px #00000014,0 20px 44px -14px #0000002e}
+:root.dark{--page:oklch(.145 0 0);--ink:oklch(.985 0 0);--soft:oklch(.708 0 0);--float:oklch(.225 0 0);--rim:oklch(.32 0 0);--lift:oklch(.985 0 0/.08);--fill:oklch(.19 0 0);--warn:oklch(.828 .189 84.429);--good:oklch(.723 .219 149.579);--bad:oklch(.6 .21 25);--main:oklch(.922 0 0);--on:oklch(.205 0 0);--shade:0 1px 2px #0000002e,0 6px 14px -4px #00000036,0 20px 44px -14px #00000080}
+*{box-sizing:border-box;margin:0}html,body{height:100%;overflow:hidden}
+body{background:var(--page);color:var(--ink);font:14px/20px Figtree,sans-serif}
+button,input{font:inherit;color:inherit;border:0;background:none}button{cursor:pointer}
+button:focus-visible{outline:2px solid var(--soft);outline-offset:-2px}
+svg.i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+header{height:48px;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid var(--rim)}header b{font-weight:500;flex:1}
+main{padding:16px;display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+main section{background:var(--fill);border-radius:12px;padding:12px;min-height:120px}
+main h2{font-size:12px;font-weight:500;color:var(--soft);margin-bottom:8px}
+main p{background:var(--page);border:1px solid var(--rim);border-radius:9px;padding:7px 10px;margin-bottom:6px;outline:1.5px solid transparent;outline-offset:1px;transition:outline-color .22s,background .22s}
+main p.at{outline-color:var(--ink)}main p.going{outline-color:var(--bad);background:color-mix(in oklch,var(--bad) 7%,var(--page))}
+#composer{position:fixed;left:50%;bottom:16px;width:min(720px,calc(100vw - 24px));transform:translateX(-50%);height:92px;border:1px solid var(--rim);border-radius:18px;padding:14px 16px;color:var(--soft);display:none}
+.thread main{display:block;max-width:720px;margin:auto}.thread main section{background:none}.thread #composer{display:block}
+
+.key{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--soft);flex:none}.key:hover{background:var(--lift);color:var(--ink)}
+#shape{position:fixed;left:0;top:0;overflow:hidden;background:var(--float);border:1px solid var(--rim);box-shadow:var(--shade);will-change:transform,width,height}
+/* Its faces. Each is laid out at its own size against the edge that stays put, and the shape goes to that size. */
+.in{position:absolute;left:0;bottom:0;opacity:0;visibility:hidden;transition:opacity .07s,visibility 0s .07s}.in.on{opacity:1;visibility:visible;transition:opacity .2s .06s}.docked .in{bottom:auto;top:0}
+#line{left:39px;right:66px;height:38px;overflow:hidden;font-size:13.5px;line-height:38px;cursor:pointer}.docked #line,.docked #bar{height:30px;line-height:30px}
+#line.long{mask-image:linear-gradient(90deg,#0000,#000 22px)}#line.long .t{left:auto;right:0}
+.t{position:absolute;left:0;top:0;white-space:pre}.t span{display:inline-block}.t .old{position:absolute;top:0}#line.quiet{color:var(--soft)}
+#say{width:max-content;max-width:min(358px,calc(100vw - 26px));padding:9px 90px 9px 14px;max-height:138px;overflow-y:auto;scrollbar-width:none;cursor:pointer;font-size:13.5px}.docked #say{padding-top:5px}
+#say i{font-style:normal;transition:opacity .25s,color .25s}#say i.new{opacity:0}#say.cut i{color:var(--soft)}#say.more{mask-image:linear-gradient(#0000 4px,#000 30px)}
+.spot{display:inline-block;width:18px;height:12px;vertical-align:-1px}#say .spot{margin:0 -22px 0 4px}
+#ask{width:max-content;min-width:216px;max-width:min(320px,calc(100vw - 26px));padding:11px 16px 48px 11px;display:grid;grid-template-columns:18px auto;column-gap:8px}#ask .spot{height:20px}#ask small{display:block;font-size:12px;line-height:17px;color:var(--soft)}
+#talk{width:min(358px,calc(100vw - 26px));display:flex;flex-direction:column}.docked #talk{flex-direction:column-reverse}
+#log{max-height:min(300px,45vh);overflow-y:auto;scrollbar-width:none;padding:12px;display:flex;flex-direction:column;gap:8px}#bar{height:38px;padding:0 66px 0 39px;flex:none;box-shadow:0 -1px var(--lift)}.docked #bar{box-shadow:0 1px var(--lift)}
+#log .me{align-self:flex-end;background:var(--lift);border-radius:13px;padding:5px 11px;max-width:86%}#log .step{color:var(--soft);font-size:12.5px}#log:empty::before{content:"Nothing was said yet.";color:var(--soft)}
+#type{width:100%;height:100%;outline:none;font-size:13.5px}#type::placeholder{color:var(--soft)}
+#marks{position:absolute;inset:0;pointer-events:none}#marks i{position:absolute;left:0;top:0;border-radius:2px;background:var(--ink);transition:background .2s}#marks.soft i{background:var(--soft)}#marks.warn i{background:var(--warn)}#marks.good i{background:var(--good)}
+#home{position:absolute;left:5px;width:28px;height:28px;bottom:5px}.docked #home{bottom:auto;top:1px}#home:hover{background:none}
+/* The two keys. They are the same two in every state: what they say, how wide they are and where they stand changes. */
+.k{position:absolute;left:0;top:0;height:28px;border-radius:14px;color:var(--soft);transition:background .2s,color .2s}.k:hover{background:var(--lift);color:var(--ink)}
+.k>*{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.5);opacity:0;transition:opacity .15s,transform .22s;white-space:nowrap;font-size:13px;font-weight:500}.k>.on{opacity:1;transform:translate(-50%,-50%)}.k:active>.on{transform:translate(-50%,-50%) scale(.9)}
+.asks .k{background:var(--lift);color:var(--ink)}.asks #end{background:var(--bad);color:#fff}.k .fill{fill:currentColor;stroke:none}
+#desk{position:fixed;left:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:4px;max-width:250px}#desk button{padding:4px 10px;border-radius:8px;background:var(--lift);font-size:12.5px}#desk .on{background:var(--main);color:var(--on)}
+</style>
+<header><b id="where">Board</b><button class="key" id="key" aria-label="Talk to the assistant"><svg class="i" viewBox="0 0 24 24"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg></button></header>
+<main id="page"></main><div id="composer">Message the agent</div><nav id="desk"></nav>
+<div id="shape" role="group" aria-label="Assistant">
+  <div class="in" id="line" aria-live="polite"><span class="t"></span></div>
+  <div class="in" id="say" role="button" aria-label="Show the conversation"></div>
+  <div class="in" id="ask"><span class="spot"></span><p><span id="asks"></span><small>This can't be undone</small></p></div>
+  <div class="in" id="talk"><div id="log"></div><div id="bar"><input id="type" placeholder="Write instead" aria-label="Write to the assistant"></div></div>
+  <button class="key" id="home" aria-label="Show the conversation"></button><div id="marks"><i></i><i></i><i></i></div>
+  <button class="k" id="mute"></button><button class="k" id="end"></button>
+</div>
+<script>
+const $=(id)=>document.getElementById(id),root=document.documentElement,asked=new URLSearchParams(location.hash.slice(1)),clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v))
+const icon=(d,c="")=>`<svg class="i ${c}" viewBox="0 0 24 24">${d}</svg>`
+const MIC=icon('<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>'),OFF=icon('<path d="M12 19v3M15 9.34V5a3 3 0 0 0-5.68-1.33M16.95 16.95A7 7 0 0 1 5 12v-2M18.89 13.23A7 7 0 0 0 19 12v-2M2 2l20 20M9 9v3a3 3 0 0 0 5.12 2.12"/>'),STOP=icon('<rect x="5" y="5" width="14" height="14" rx="3"/>',"fill"),X=icon('<path d="M18 6 6 18M6 6l12 12"/>')
+// shows: what it is now: nothing (the pill) | line | say | ask.  open: it is the conversation, whatever else goes on.
+// by: whose line it is: heard | quiet | think | work | did.
+const now={on:false,top:false,shows:null,by:"",text:"",open:false,muted:false,speaks:false,heard:0,near:false,asked:0}
+const TALL=40,DOCKED=32,EDGE=16
+
+// ---- springs: Feel(seconds, damping), as in motion.rs ----
+const MORPH=[.36,.82],QUICK=[.2,1],LEVEL=[.12,1],TRAIL=[[.3,.84],[.34,.84],[.38,.84]],springs={}
+let slow=1,calm=matchMedia("(prefers-reduced-motion:reduce)").matches
+function go(k,to,feel=MORPH){const s=springs[k]??={at:to,v:0};s.to=to;s.feel=feel}
+const at=(k)=>springs[k].at,put=(k,v)=>{springs[k]={at:v,to:v,v:0,feel:QUICK}}
+function step(dt){for(const s of Object.values(springs)){
+  if(calm&&s.feel!==QUICK&&s.feel!==LEVEL){s.at=s.to;s.v=0;continue}
+  const[r,d]=[2*Math.PI/s.feel[0],s.feel[1]],x=s.at-s.to
+  if(d<1){const w=r*Math.sqrt(1-d*d),f=Math.exp(-d*r*dt),b=(s.v+d*r*x)/w,S=Math.sin(w*dt),C=Math.cos(w*dt);s.at=s.to+f*(x*C+b*S);s.v=f*((b*w-d*r*x)*C-(x*w+d*r*b)*S)}
+  else{const f=Math.exp(-r*dt),b=s.v+r*x;s.at=s.to+f*(x+b*dt);s.v=f*(s.v-r*b*dt)}
+}}
+
+// ---- where everything belongs ----
+const wide=()=>Math.min(360,innerWidth-24)
+const face=()=>!now.on?null:now.open?"talk":now.shows
+// The assistant has the floor: it thinks, works, speaks or waits for a press.
+const floor=()=>now.shows==="ask"||(now.shows==="say"&&now.speaks)||(now.shows==="line"&&["think","work","did"].includes(now.by))
+function size(kind){
+  if(!kind)return[101,now.top?DOCKED:TALL]
+  if(kind==="line")return[Math.min(wide(),$("line").firstChild.offsetWidth+107),now.top?DOCKED:TALL]
+  const el=$(kind);let w=el.offsetWidth+2
+  // While words are still coming it is one of two widths, so it widens once and not with each of them.
+  if(kind==="say"&&now.speaks)w=w<=200?200:wide()
+  return[w,el.offsetHeight+2]
+}
+// From the foot of the page it grows up, from the header down. The edge that stays is the one all of it is placed from.
+let last=performance.now(),was=null,edge=false
+function frame(t){
+  const dt=Math.min(.05,(t-last)/1000)/slow;last=t
+  const S=$("shape"),kind=face()
+  if(edge!==now.top){edge=now.top;S.classList.toggle("docked",edge);for(const k of["my","kd"])if(springs[k])put(k,at("h")-at(k))}
+  if(kind!==was)for(const el of S.querySelectorAll(".in"))el.classList.toggle("on",el.id===kind)
+  const[w,h]=size(kind)
+  if(!now.on){const k=$("key").getBoundingClientRect();go("x",k.x+14);go("y",k.y+(edge?0:28));go("w",28);go("h",28)}
+  else{go("x",edge?innerWidth-12-w/2:innerWidth/2);go("y",edge?(48-DOCKED)/2:innerHeight-EDGE);go("w",w);go("h",h)}
+  go("seen",now.on?1:0,QUICK)
+  keys(kind,w,h);marks(t/slow,kind,h);was=kind;step(dt)
+  const W=Math.max(20,at("w")),H=Math.max(20,at("h")),y=edge?at("y"):at("y")-H
+  S.style.cssText=`transform:translate(${at("x")-W/2}px,${y}px);width:${W}px;height:${H}px;border-radius:${Math.min(20,H/2)}px;opacity:${clamp(at("seen")*1.6)};pointer-events:${now.on?"auto":"none"}`
+  draw(W,H)
+  requestAnimationFrame(frame)
+}
+// ---- the two keys ----
+function keys(kind,w,h){
+  const asks=kind==="ask",half=(w-2-20-6)/2,row=now.top?15:19
+  go("kd",asks?(now.top?h-2-24:24):row)
+  go("k0r",asks?16+half:34);go("k0w",asks?half:28);go("k1r",asks?10:5);go("k1w",asks?half:28)
+  const say=[asks?"keep":floor()?"stop":now.muted?"off":"mic",asks?"yes":"x"],names={keep:"Keep it",stop:"Stop",off:"Unmute",mic:"Mute",yes:"Delete",x:"End"}
+  ;["mute","end"].forEach((id,n)=>{const el=$(id);if(el.dataset.is===say[n])return;el.dataset.is=say[n];el.setAttribute("aria-label",names[say[n]]);for(const c of el.children)c.classList.toggle("on",c.dataset.is===say[n])})
+  $("shape").classList.toggle("asks",asks);$("home").style.display=asks||kind==="say"?"none":""
+}
+// ---- the three marks ----
+// As a check, the first is its short stroke and the other two lie on each other as the long one: x, y, height, turn.
+const TICK=[[-2.95,1.35,6.2,-45],[1.35,-.28,10.6,45],[1.35,-.28,10.6,45]]
+function marks(t,kind,h){
+  const box=$("shape").getBoundingClientRect(),spot=kind==="say"||kind==="ask"?$(kind).querySelector(".spot"):null
+  let x=19,d=now.top?15:19
+  if(spot){const r=spot.getBoundingClientRect();x=r.x-box.x-1+r.width/2;d=now.top?r.y-box.y-1+r.height/2:box.bottom-1-r.y-r.height/2}
+  // From one line of the answer to the next it does not fly over the words: it comes up again there.
+  const line=spot&&kind===was&&springs.my&&Math.abs(x-springs.mx1.to)>40
+  if(line){put("my",d);for(let n=0;n<3;n++){put("mx"+n,x);put("m"+n,0)}}
+  go("my",d,kind===was?QUICK:MORPH)
+  const beat=Math.abs(Math.sin(t/160)*Math.sin(t/67+1)),loud=(now.speaks&&kind==="say")||(now.speaks&&now.open)||t*slow<now.heard
+  const mine=now.shows==="line"?now.by:"",tick=mine==="did"
+  for(let n=0;n<3;n++){
+    const wave=Math.max(0,Math.sin(t/150-n*.95)),[tx,ty,th,tr]=TICK[n]
+    go("mx"+n,x,kind===was?QUICK:TRAIL[now.shows==="say"?2-n:n])
+    go("o"+n,tick?tx:(n-1)*6);go("oy"+n,tick?ty:mine==="think"&&!calm?-3.5*wave:0,mine==="think"?LEVEL:MORPH);go("r"+n,tick?tr:0)
+    go("m"+n,tick?th:loud?4+beat*(n===1?11:7)*(.7+.3*Math.sin(t/90+n*2)):mine==="work"?3+6*wave:3,tick?MORPH:LEVEL)
+  }
+  go("mw",tick?2.1:3)
+  $("marks").className=tick?"good":kind==="ask"?"warn":now.muted&&!floor()?"soft":""
+}
+function draw(W,H){
+  const down=(k)=>edge?at(k):H-2-at(k)
+  $("marks").style.opacity=clamp(at("seen")*2-1)
+  ;[...$("marks").children].forEach((i,n)=>{const h=Math.max(0,at("m"+n)),w=at("mw");i.style.cssText=`width:${w}px;height:${h}px;transform:translate(${at("mx"+n)+at("o"+n)-w/2}px,${down("my")+at("oy"+n)-h/2}px) rotate(${at("r"+n)}deg)`})
+  ;["mute","end"].forEach((id,n)=>{const w=at(`k${n}w`);$(id).style.cssText=`width:${w}px;transform:translate(${W-2-at(`k${n}r`)-w}px,${down("kd")-14}px);opacity:${clamp(at("seen")*2-1)}`})
+}
+
+// ---- what happens ----
+let run=0
+const wait=async(ms)=>{const mine=run;await new Promise((r)=>setTimeout(r,ms*slow));if(mine!==run)throw"over"}
+const begin=(f)=>async(...a)=>{run++;now.speaks=false;now.heard=0;try{await f(...a)}catch(e){if(e!=="over")throw e}}
+function add(kind,words){const d=document.createElement("div");d.className=kind;d.textContent=words;$("log").append(d);$("log").scrollTop=1e6}
+const slide=(el,from,to,ms=220)=>calm?null:el.animate([from,to],{duration:ms*slow,easing:"cubic-bezier(.2,.8,.2,1)"})
+// The line changes in place. What the old words and the new ones begin and end with is kept: the end slides to where it
+// is now, and only the middle is replaced. With nothing in common all of it is.
+function tell(words,by){
+  const box=$("line"),t=box.firstChild,old=now.shows==="line"?now.text:"",most=Math.min(old.length,words.length)
+  let p=0,s=0;while(p<most&&old[p]===words[p])p++;while(s<most-p&&old[old.length-1-s]===words[words.length-1-s])s++
+  if(!words.startsWith(old)&&p<3&&s<5)p=s=0
+  const lay=(w)=>{t.textContent="";const parts=[w.slice(0,p),w.slice(p,w.length-s),w.slice(w.length-s)].map((x)=>{const e=document.createElement("span");e.style.whiteSpace="pre";e.textContent=x;t.append(e);return e});return[...parts,parts[1].offsetLeft,parts[2].offsetLeft]}
+  const[,gone,,gx,sx]=lay(old),[,mid,end,,ex]=lay(words)
+  if(old&&gone.textContent){const g=document.createElement("span");g.className="old";g.style.whiteSpace="pre";g.style.left=gx+"px";g.textContent=gone.textContent;t.append(g);const a=slide(g,{opacity:1},{opacity:0,transform:"translateY(-11px)"},170);if(a)a.onfinish=()=>g.remove();else g.remove()}
+  if(old!==words)slide(mid,{opacity:0,transform:by==="heard"&&p?"none":"translateY(11px)"},{opacity:1,transform:"none"},230)
+  if(s&&sx!==ex)slide(end,{transform:`translateX(${sx-ex}px)`},{transform:"none"},260)
+  Object.assign(now,{shows:"line",text:words,by});$("type").placeholder=words
+  box.classList.toggle("quiet",by==="quiet"||by==="think");box.classList.toggle("long",t.offsetWidth+107>wide())
+}
+const rest=()=>{now.shows=null;$("type").placeholder="Write instead"}
+// What it is working on, marked where it is on the page.
+const card=(name)=>[...document.querySelectorAll("main p")].find((e)=>e.textContent===name)
+function points(name,how="at"){for(const e of document.querySelectorAll("main p"))e.classList.remove("at","going");if(name)card(name)?.classList.add(how)}
+function sweep(){[...document.querySelectorAll("main p")].forEach((e,n)=>{setTimeout(()=>e.classList.add("at"),n*110*slow);setTimeout(()=>e.classList.remove("at"),(n*110+330)*slow)})}
+function goes(name){const e=card(name);if(!e)return;const h=e.offsetHeight,a=slide(e,{height:h+"px",opacity:1,marginBottom:"6px",paddingTop:"7px",paddingBottom:"7px"},{height:0,opacity:0,marginBottom:"-2px",paddingTop:0,paddingBottom:0},300);if(a)a.onfinish=()=>e.remove();else e.remove()}
+const acts={
+  async start(){Object.assign(now,{on:true,top:root.classList.contains("thread"),shows:null,open:false});$("key").style.visibility="hidden";tell("Listening","quiet");await wait(1300);rest()},
+  async hear(words){if(!now.on)await acts.start();now.heard=performance.now()+(words.length*50+100)*slow;let so="";for(const w of words.split(" ")){so+=(so?" ":"")+w;tell(so,"heard");await wait(w.length*50+20)}await wait(380);add("me",words);tell("Thinking","think");await wait(1100)},
+  async work(doing,did,shown){tell(doing,"work");shown?.();await wait(1200);tell(did,"did");add("step",did);points();await wait(620)},
+  async say(words){
+    const box=$("say"),spot=document.createElement("span");box.textContent="";box.className="in"+(was==="say"?" on":"");$("type").placeholder="Write instead";spot.className="spot";box.append(spot)
+    add("it",words);now.cut=false;now.shows="say";now.speaks=true
+    for(const w of words.split(" ")){if(now.cut)break;const i=document.createElement("i");i.className="new";i.textContent=(spot.previousSibling?" ":"")+w;spot.before(i);i.offsetWidth;i.className="";box.scrollTop=1e6;box.classList.toggle("more",box.scrollTop>2);await wait(110+w.length*28)}
+    now.speaks=false;box.classList.toggle("cut",now.cut);if(now.cut)return
+    do await wait(3500);while(now.near);if(now.shows==="say")rest()},
+  async thread(){await acts.hear("Start a thread to fix the login bug");await acts.work("Creating a thread","Created a thread");now.open=false;now.top=true;thread();await wait(620);await acts.say("I started it. I'll tell you when it needs you.")},
+  async ask(){await acts.hear("Delete the old login copy");if(root.classList.contains("thread")){await acts.work("Opening the board","Opened the board",board)}else if(!card("Old login copy"))board();points("Old login copy","going");$("asks").textContent='Delete "Old login copy"?';now.shows="ask";now.asked=performance.now()},
+  async cutin(){await acts.hear("What is left on the board?");const said=acts.say(ANSWER);said.catch(()=>{});await wait(2300);now.cut=true;await said;await acts.hear("Just the login one");await acts.say("It is waiting for a review.")},
+  stop(){if(now.shows==="ask")return no();run++;now.speaks=false;if(now.shows==="say"){$("say").classList.add("cut");begin(async()=>{await wait(1200);rest()})()}else{rest();points()}},
+  async yes(){await acts.work("Deleting the task","Deleted the task",()=>goes("Old login copy"));await acts.say("Done, it's gone.")},
+  open(on=!now.open){now.open=on;if(on)$("type").focus({preventScroll:true});else $("type").blur();$("log").scrollTop=1e6},
+  mute(){now.muted=!now.muted;},
+  end(){run++;Object.assign(now,{on:false,open:false,shows:null,speaks:false,heard:0});points();setTimeout(()=>{if(!now.on)$("key").style.visibility=""},170*slow)},
+}
+function fill(cols){$("page").textContent="";for(const[h,...ps]of cols){const s=document.createElement("section");if(h){const e=document.createElement("h2");e.textContent=h;s.append(e)}for(const p of ps){const e=document.createElement("p");e.textContent=p;s.append(e)}$("page").append(s)}}
+const thread=()=>{root.classList.add("thread");$("where").textContent="Fix the login bug";fill([["","The agent is reading src/login.ts"]]);slide($("page"),{opacity:0},{opacity:1},260)}
+const board=()=>{root.classList.remove("thread");$("where").textContent="Board";fill([["To do","Login copy","Old login copy"],["Doing","Voice pill"],["Done","Usage page"]]);slide($("page"),{opacity:0},{opacity:1},260)}
+const ANSWER="Three tasks are left. The login one is waiting for a review, and the voice pill is under way."
+const play=begin(async()=>{Object.assign(now,{on:false,open:false,shows:null});board();$("log").textContent="";points();await wait(500);await acts.hear("What is left on the board?");await acts.work("Listing tasks","Listed 4 tasks",sweep);await acts.work("Reading the login one","Read the login one",()=>points("Login copy"));await acts.say(ANSWER);await wait(500);await acts.thread();await wait(500);await acts.ask()})
+const talk=begin(acts.start),yes=begin(acts.yes),no=begin(()=>{points();return acts.say("Fine, I left it.")})
+const put2=(id,all)=>{for(const[is,html]of all){const e=document.createElement("span");e.dataset.is=is;e.innerHTML=html;$(id).append(e)}}
+put2("mute",[["mic",MIC],["off",OFF],["stop",STOP],["keep","Keep it"]]);put2("end",[["x",X],["yes","Delete"]])
+// A press that was meant for End must not land on what End has just turned into.
+const fresh=()=>performance.now()-now.asked<500*slow
+$("mute").onclick=()=>({mic:acts.mute,off:acts.mute,stop:acts.stop,keep:()=>no()})[$("mute").dataset.is]()
+$("end").onclick=()=>$("end").dataset.is==="x"?acts.end():fresh()||yes()
+$("key").onclick=()=>talk();$("say").onclick=$("line").onclick=()=>acts.open(true)
+$("home").onclick=()=>acts.open()
+$("shape").onmouseenter=()=>now.near=true;$("shape").onmouseleave=()=>now.near=false
+$("type").onkeydown=(e)=>{if(e.key==="Enter"&&e.target.value.trim()){add("me",e.target.value);e.target.value="";begin(async()=>{await wait(700);await acts.say("Got it.")})()}}
+onkeydown=(e)=>{if(e.key==="Escape")now.open?acts.open(false):floor()?acts.stop():acts.end()}
+for(const[name,f]of[["Play it through",play],["Start a thread",begin(acts.thread)],["Ask to delete",begin(acts.ask)],["Talk over it",begin(acts.cutin)],["Board",board],["Slow",(b)=>b.classList.toggle("on",(slow=slow===1?5:1)>1)],["Calm",(b)=>{calm=!calm;root.classList.toggle("calm",calm);b.classList.toggle("on",calm)}],["Dark",(b)=>b.classList.toggle("on",root.classList.toggle("dark"))]]){const b=document.createElement("button");b.textContent=name;b.onclick=()=>f(b);$("desk").append(b)}
+board();root.classList.toggle("calm",calm)
+if(asked.has("dark"))root.classList.add("dark")
+if(asked.has("thread"))thread()
+document.fonts.ready.then(()=>{
+  const s=asked.get("s");if(s){$("desk").style.display="none";Object.assign(now,{on:true,top:asked.has("top")});$("key").style.visibility="hidden"
+    ;({start(){tell("Listening","quiet")},idle(){},hear(){now.heard=1e12;tell("What is left on the board?","heard")},think(){tell("Thinking","think")},work(){tell("Reading the login one","work");points("Login copy")},did(){tell("Listed 4 tasks","did")},say(){$("say").innerHTML=ANSWER+'<span class="spot"></span>';now.speaks=true;now.shows="say"},ask(){$("asks").textContent='Delete "Old login copy"?';points("Old login copy","going");now.shows="ask"},talk(){add("me","What is left on the board?");add("step","Listed 4 tasks");add("it",ANSWER);now.open=true},muted(){acts.mute()}})[s]()}
+  const act={thread:begin(acts.thread),ask:begin(acts.ask),cutin:begin(acts.cutin),play}[asked.get("act")]
+  if(act){$("desk").style.display="none";Object.assign(now,{on:true,top:asked.has("top")});$("key").style.visibility="hidden";act();if(asked.has("at"))setTimeout(()=>{run++;requestAnimationFrame=()=>0;for(const a of document.getAnimations())a.pause()},+asked.get("at"))}
+  requestAnimationFrame(frame)
+})
+</script>
+</html>

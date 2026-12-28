@@ -3,6 +3,7 @@ import { sandbox, type Handle, type SpawnSpec } from "./sandbox/index.js";
 import { performance } from "node:perf_hooks";
 import { Readable, Writable } from "node:stream";
 import * as acp from "./acp.js";
+import { CommandWatch, type LongCommand } from "./command-watch.js";
 import { DecodeClock, generationFromMeta, isModelOutput, spendFromError } from "./decode-clock.js";
 import { claudePauseSettings, setPauseGate } from "./pause-hooks.js";
 import { profileSupports, type Profile } from "./profiles.js";
@@ -27,6 +28,7 @@ import type {
   ConfigNoticeChange,
   RestoreState,
   SessionUpdate,
+  StagedConfig,
   ThreadEvent,
   ThreadGoal,
   ThreadHold,
@@ -42,7 +44,9 @@ import { AGENTS_SERVER_NAME, INBOX_SERVER_NAME, PLAN_SERVER_NAME } from "./workf
 import type { BuiltinToolOverrides } from "./db/schema.js";
 import type { AcpConnection, ConnectionRoute } from "./acp-connection.js";
 import type { OrphanPrompt, SavedSession, WireLedger } from "./adopt-state.js";
+import type { Waiting } from "./push-ask.js";
 import { OPENCODE_CHILD_UPDATE_METHODS, translateOpencodeChildUpdate } from "./subagent-update.js";
+import { thrownMessage } from "./thrown.js";
 
 /**
  * The ACP client, server-side.
@@ -193,13 +197,21 @@ export interface PersonaRequestFields {
       on a runtime whose live `initialize` advertised it. Spread into the
       request beside `cwd`/`mcpServers`. */
   systemPrompt?: acp.SystemPrompt;
-  /** The persona's share of `_meta` — `jetbrains.air.customInstructions` or
-      `systemPrompt.append` — empty when it rides `systemPrompt` or the env. */
+  /** The persona's share of `_meta` — `jetbrains.air.customInstructions`,
+      `systemPrompt.append` or `antigravity.systemPrompt.append` — empty when it
+      rides `systemPrompt` or the env. */
   meta: Record<string, unknown>;
   /** A row naming a door the runtime never advertised is rules going nowhere;
       worth one line in the log rather than none. */
   warn?: string;
 }
+
+/** What the `"antigravity-meta"` door says first. agy keeps every distinct
+    append a session was ever sent, so after a rules change the old text is
+    still in the prompt; this line is what makes the newest one win. Constant,
+    because agy keeps one copy of a text it already has and a revive resends it. */
+export const ANTIGRAVITY_PERSONA_LEAD =
+  "These are the current harness instructions. They replace every earlier version of them in this conversation.";
 
 /**
  * Place the persona on a session request, through exactly one door.
@@ -249,7 +261,35 @@ export function personaRequestFields(
   if (personaVia === "air-meta") {
     return air("agent did not advertise AIR customInstructions; this thread's rules may not reach it");
   }
+  if (personaVia === "antigravity-meta") {
+    const agy = (capabilities._meta as { antigravity?: { systemPrompt?: { append?: unknown } } } | null | undefined)?.antigravity;
+    return {
+      meta: { antigravity: { systemPrompt: { append: `${ANTIGRAVITY_PERSONA_LEAD}\n\n${persona.prompt}` } } },
+      ...(agy?.systemPrompt?.append === true
+        ? {}
+        : { warn: "agent did not advertise _meta.antigravity.systemPrompt.append; this thread's rules may not reach it" }),
+    };
+  }
   return { meta: { systemPrompt: { append: persona.prompt } } };
+}
+
+/**
+ * Whether a permission request is about one of the harness's own servers, on a
+ * runtime that takes no allow rule over ACP (`BuiltinToolOverrides.via`
+ * `"acp-permission"`). `servers` is the set the allow rule covers elsewhere:
+ * `harness`, `knowledge` and the user's own servers are not in it and ask.
+ * Read off the row, so no vendor's tool name is spelled here.
+ */
+export function asksForOwnServer(
+  request: Pick<acp.RequestPermissionRequest, "toolCall">,
+  builtin: BuiltinToolOverrides | null | undefined,
+  servers: ReadonlySet<string>,
+): boolean {
+  const call = builtin?.via === "acp-permission" ? builtin.mcpCall : undefined;
+  const asked = request.toolCall as { name?: unknown; rawInput?: unknown } | undefined;
+  if (!call || asked?.name !== call.name) return false;
+  const server = (asked.rawInput as Record<string, unknown> | null | undefined)?.[call.server];
+  return typeof server === "string" && servers.has(server);
 }
 
 /** The one line the log gets per handshake request saying which door the
@@ -261,7 +301,8 @@ export function describePersonaDoor(fields: PersonaRequestFields, personaInEnv: 
     return `systemPrompt (mode ${fields.systemPrompt.mode}, ${chars} chars)`;
   }
   if (personaInEnv) return "env (placed in the spawn env; nothing on the request)";
-  const meta = fields.meta as { jetbrains?: unknown; systemPrompt?: unknown };
+  const meta = fields.meta as { jetbrains?: unknown; systemPrompt?: unknown; antigravity?: unknown };
+  if (meta.antigravity) return "_meta.antigravity.systemPrompt.append";
   if (meta.jetbrains) return "AIR _meta.jetbrains.air.customInstructions";
   if (meta.systemPrompt) return "_meta.systemPrompt (acp-meta)";
   return "none";
@@ -901,13 +942,18 @@ export interface BridgeHost {
       is a code, not an explanation, and the explanation was only on stderr. */
   enrichError(error: WireError): WireError;
   /** Push hooks. Fired only when nobody is there to see the thread. */
-  onPermissionRequest(): void;
-  onElicitationRequest(): void;
+  onPermissionRequest(ask: Waiting): void;
+  onElicitationRequest(ask: Waiting): void;
   /** Apply an agent-authored session title to the thread row. */
   onSessionTitle(title: string): void;
   /** Prompt the thread with words nobody typed: a background shell job's
       `<task-notification>`, through the door a finished run's notice takes. */
   onBackgroundNotice(text: string): void;
+  /** A command a person could move to the background has held its turn for
+      `longCommandAfter` (`command-watch.ts`). `running` says whether it still does. */
+  onLongCommand(command: LongCommand, running: () => boolean): void;
+  /** How long that is, in milliseconds. */
+  longCommandAfter(): Promise<number>;
   /** How this session answers a permission or an elicitation for the user, or
       null for the ordinary park-and-wait (`autonomy.ts`).
 
@@ -985,15 +1031,22 @@ export interface BridgeHost {
   /** `session/load` was refused. The thread runs on a fresh session from here,
       but the id it failed on stays the thread's record of itself. */
   onHistoryLost(lost: HistoryLost): void;
-  onSpawnStateChange(next: {
-    model?: string;
-    effort?: string;
-    modeId?: string | null;
-    /** Absolute, never a patch: the whole of what the agent's other selectors
-        are set to right now. A delta would need a delete for a value that went
-        back to its default, and there is nothing to gain from having one. */
-    configChoices?: Record<string, string | boolean>;
-  }): void;
+  onSpawnStateChange(next: SpawnState): void;
+  /** What waits for this thread's next turn, for a process that outlives the
+      server (`SavedSession.staged`). */
+  stagedConfig?(): StagedConfig | null;
+}
+
+/** The settings a thread's row records, as the agent last confirmed them. */
+export interface SpawnState {
+  model?: string;
+  effort?: string;
+  modeId?: string | null;
+  /** Absolute, never a patch: what every other selector is set to, and the last
+      value of the ones the current model does not offer. A delta would need a
+      delete for a value that went back to its default, and there is nothing to
+      gain from having one. */
+  configChoices?: Record<string, string | boolean>;
 }
 
 export interface BridgeOptions {
@@ -1019,6 +1072,9 @@ export interface BridgeOptions {
       later respawn puts it back, exactly as if the user had clicked it. An
       agent with no modes, or without the one asked for, ignores it. */
   modeId?: string;
+  /** Every option value the thread's row holds (`sessions.config_choices`),
+      those the agent is not offering right now included — see `choices`. */
+  remembered?: Record<string, string | boolean>;
   /** The model and effort of a thread whose profile carries no catalog, to be
       put back over ACP rather than through the process env — see
       `applyAgentOwned`. Empty for a profile that owns the catalog: there these
@@ -1057,6 +1113,8 @@ export interface BridgeOptions {
       runtime but claude-code today — means its built-ins stay on beside ours,
       which is all the harness can honestly do without a door to close them. */
   builtinTools?: BuiltinToolOverrides | null;
+  /** When a mode change takes hold (`AgentDef.modeTakes`). */
+  modeTakes?: "next-turn" | null;
   /** The thread's env, for a runtime whose process is shared
       (`AgentDef.sharedProcess: "acp-meta"`): the process was spawned without
       it, and it reaches this session's CLI through `_meta` (`sessionMeta`). */
@@ -1083,6 +1141,16 @@ export class AcpBridge implements ConnectionRoute {
   acpSessionId: string | null = null;
   modes: acp.SessionModeState | null = null;
   configOptions: acp.SessionConfigOption[] = [];
+  /** The last value of every option this thread has had, by id (`choices`). */
+  private remembered: Record<string, string | boolean>;
+  /** What the handshake has said of the settings so far, null once it is over.
+      A fresh session answers with the agent's defaults and the thread's own
+      settings are put back one request at a time, so written as it arrived the
+      row would lose them to a process that died in between. */
+  private unsettled: SpawnState | null = {};
+  /** Saved settings this process would not take, until `sayRefused`. By
+      setting, because a restore and a replay may both ask for the same one. */
+  private readonly refused = new Map<string, { label: ConfigNoticeLabel; text: string }>();
   agentCapabilities: acp.AgentCapabilities = {};
   /** Held at a step boundary by `pause()`. Cleared by `resume()`, by
       `cancel()` (the agent drops its pause with the turn), and with the
@@ -1142,6 +1210,10 @@ export class AcpBridge implements ConnectionRoute {
   private readonly host: BridgeHost;
   /** What the running turn's output speed is measured on (decode-clock.ts). */
   private readonly decode = new DecodeClock();
+  private readonly commands = new CommandWatch(
+    (command, running) => this.host.onLongCommand(command, running),
+    () => this.host.longCommandAfter(),
+  );
   /** The process this session is on — its own, or one shared with other
       threads (`AcpConnection`). */
   private readonly conn: AcpConnection;
@@ -1275,9 +1347,13 @@ export class AcpBridge implements ConnectionRoute {
   /** Callers of `whenIdle()` waiting for `inflight` to reach zero. */
   private idleWaiters: (() => void)[] = [];
   private readonly suppressModelMetadataWarning: boolean;
+  private readonly modeTakes: BridgeOptions["modeTakes"];
   /** This thread is held through the harness's hooks rather than the
       runtime's own pause (`BridgeOptions.pauseHookUrl`). */
   private readonly pauseViaHooks: boolean;
+  private readonly builtinTools: BuiltinToolOverrides | null;
+  /** The harness servers on this thread that never ask (`asksForOwnServer`). */
+  private readonly ownServers: ReadonlySet<string>;
 
   /** `stream` is the transport, not the process: `agentStream(proc)` for a
       child on stdio (the only kind today), and whatever carries ndJSON frames
@@ -1290,10 +1366,19 @@ export class AcpBridge implements ConnectionRoute {
     this.mcpServers = opts.mcpServers;
     this.persona = opts.persona;
     this.personaVia = opts.personaVia;
+    this.modeTakes = opts.modeTakes;
+    this.builtinTools = opts.builtinTools ?? null;
+    this.ownServers = new Set([
+      ...(opts.websearchViaMcp ? [WEB_SEARCH_SERVER_NAME] : []),
+      ...(opts.workflowViaMcp ? [AGENTS_SERVER_NAME] : []),
+      ...(opts.planViaMcp ? [PLAN_SERVER_NAME] : []),
+      ...(opts.inboxViaMcp ? [INBOX_SERVER_NAME] : []),
+    ]);
     this.personaInEnv = opts.personaInEnv === true;
     this.suppressModelMetadataWarning = opts.suppressModelMetadataWarning === true;
     this.pauseViaHooks = !!opts.pauseHookUrl;
     this.callsVia = opts.callsVia;
+    this.remembered = { ...opts.remembered };
     this.conn = conn;
     this.connection = conn.rpc;
     // Owned from the first frame: an attached session is already talking.
@@ -1307,6 +1392,54 @@ export class AcpBridge implements ConnectionRoute {
 
   get promptActive(): boolean {
     return this.inflight > 0;
+  }
+
+  /** The handshake finished and the thread's settings are on this process, so
+      what it holds is the thread's. Before that it is the agent's defaults, and
+      the row is what knows better. */
+  get settled(): boolean {
+    return this.unsettled === null;
+  }
+
+  private reportState(next: SpawnState): void {
+    if (this.unsettled) Object.assign(this.unsettled, next);
+    else this.host.onSpawnStateChange(next);
+  }
+
+  private settleState(): void {
+    if (this.handshakeAbandoned()) return; // its wait is over, and so is its say
+    const held = this.unsettled;
+    this.unsettled = null;
+    if (!held || Object.keys(held).length === 0) return;
+    if (held.configChoices) held.configChoices = this.choices();
+    this.host.onSpawnStateChange(held);
+  }
+
+  /** A setting that failed because the process is gone, or was given up on, was
+      not refused: the handshake fails with it and the row keeps what it had. */
+  private handshakeLost(error: unknown): void {
+    if (this.settled) return;
+    if (this.handshakeAbandoned() || !this.conn.alive || !(error instanceof acp.RequestError)) throw error;
+  }
+
+  /** A saved setting this process would not take. The record moves to what the
+      agent runs on, so this is the one time it can be said. */
+  private refuse(id: string, label: ConfigNoticeLabel, text: string): void {
+    console.warn(`${label}: ${text}`);
+    if (this.settled) this.noteConfigChange(label, undefined, text);
+    else this.refused.set(id, { label, text });
+  }
+
+  /** Say what the handshake could not put back. The owner's call, because a
+      reload clears the journal and a row said before that would go with it. */
+  sayRefused(): void {
+    for (const { label, text } of this.refused.values()) this.noteConfigChange(label, undefined, text);
+    this.refused.clear();
+  }
+
+  /** Something `savedSession` answers with moved outside this bridge. */
+  savedStateChanged(): void {
+    this.conn.sessionChanged();
   }
 
   /**
@@ -1413,6 +1546,7 @@ export class AcpBridge implements ConnectionRoute {
 
     if (opts.attach) {
       await this.attachSession(opts.attach);
+      this.settleState();
       return;
     }
     if (opts.load?.resume && this.agentCapabilities.sessionCapabilities?.resume) {
@@ -1427,7 +1561,11 @@ export class AcpBridge implements ConnectionRoute {
     if (opts.restore) await this.applyRestore(opts.restore);
     if (opts.modeId) await this.applyDraftMode(opts.modeId);
     if (opts.agentOwned) await this.applyAgentOwned(opts.agentOwned);
-    if (opts.configChoices) await this.applyChoices(opts.configChoices, opts.modeId);
+    if (opts.configChoices) {
+      await this.applyChoices(opts.configChoices, opts.modeId ?? opts.restore?.modeId);
+      this.reportState({ configChoices: this.choices() });
+    }
+    this.settleState();
     /* This process's word on the goal, now that it has had its say: what a
        load re-published (Codex does, from its own store), or none. A goal held
        from the process before is not this one's unless it says so — Claude's
@@ -1448,8 +1586,8 @@ export class AcpBridge implements ConnectionRoute {
    * web-search server nor a persona.
    *
    * The **persona** rides here too, for an agent whose `personaVia` is
-   * `"acp-meta"` or `"air-meta"` (and `"acp-system-prompt"` falling back to
-   * the latter — the advertised case rides beside `_meta` as the spec's own
+   * `"acp-meta"`, `"antigravity-meta"` or `"air-meta"` (and
+   * `"acp-system-prompt"` falling back to the latter — the advertised case rides beside `_meta` as the spec's own
    * `systemPrompt`, `sessionSystemPrompt`), and it is why this is built once and used by both requests
    * rather than only by `newSession`: claude-agent-acp forwards `_meta` from
    * `session/load` into the same `createSession` path, so a respawn — which is
@@ -1728,6 +1866,7 @@ export class AcpBridge implements ConnectionRoute {
       Read by the connection when it writes its row. */
   savedSession(): SavedSession | null {
     if (!this.acpSessionId || this.closed) return null;
+    const staged = this.host.stagedConfig?.();
     return {
       acpSessionId: this.acpSessionId,
       threadId: this.host.threadId,
@@ -1736,6 +1875,7 @@ export class AcpBridge implements ConnectionRoute {
       ...(this.paused ? { hold: this.hold() } : {}),
       ...(this.goalSeen ? { goal: this.goalSeen } : {}),
       ...(this.children.size > 0 ? { children: [...this.children] } : {}),
+      ...(staged ? { staged } : {}),
     };
   }
 
@@ -1761,7 +1901,7 @@ export class AcpBridge implements ConnectionRoute {
        overwrites this again when a restore or a draft pick is applied next.
        Recorded so the row always names the last mode the agent confirmed,
        which is what a revive with no live process restores from. */
-    this.host.onSpawnStateChange({ modeId: modes?.currentModeId ?? null });
+    this.reportState({ modeId: modes?.currentModeId ?? null });
     await this.host.onAcpSessionId(acpSessionId, proven);
     this.emitConfig();
   }
@@ -1785,12 +1925,13 @@ export class AcpBridge implements ConnectionRoute {
     const modeIds = new Set(this.modes?.availableModes.map((m) => m.id) ?? []);
     if (restore.modeId && this.modes && this.modes.currentModeId !== restore.modeId) {
       if (!this.modes.availableModes.some((m) => m.id === restore.modeId)) {
-        console.warn(`couldn't restore mode ${restore.modeId} after the restart: the agent no longer offers it`);
+        this.refuse("mode", "Mode", `saved mode "${restore.modeId}" was not applied: the agent no longer offers it`);
       } else {
         try {
           await this.setMode(restore.modeId);
         } catch (error) {
-          console.warn(`couldn't restore mode ${restore.modeId} after the restart`, error);
+          this.handshakeLost(error);
+          this.refuse("mode", "Mode", `saved mode "${this.modeName(restore.modeId)}" was refused by the agent: ${errorText(error)}`);
         }
       }
     }
@@ -1801,7 +1942,8 @@ export class AcpBridge implements ConnectionRoute {
       try {
         await this.setConfigOption(option.id, option.currentValue);
       } catch (error) {
-        console.warn(`couldn't restore ${option.id} after the restart`, error);
+        this.handshakeLost(error);
+        this.refuse(option.id, "Profile", `saved ${option.name} was refused by the agent: ${errorText(error)}`);
       }
     }
   }
@@ -1841,9 +1983,18 @@ export class AcpBridge implements ConnectionRoute {
        Claude Code record still saying its old `default` effort was refused on
        every revive and never moved. */
     const model = state.model && !placed.model ? this.selectorFor("model") : undefined;
-    if (model?.type === "select") this.host.onSpawnStateChange({ model: model.currentValue });
+    if (model?.type === "select") {
+      this.reportState({ model: model.currentValue });
+      this.refuse("model", "Model", `saved model "${state.model}" was not taken, so this runs on ${selectValueName(model, model.currentValue)}`);
+    }
     const effort = state.effort && !placed.effort ? this.selectorFor("thought_level") : undefined;
-    if (effort?.type === "select") this.host.onSpawnStateChange({ effort: effort.currentValue });
+    if (effort?.type === "select") {
+      this.reportState({ effort: effort.currentValue });
+      // `default` is a row older adapters offered, not something a person picked.
+      if (state.effort !== "default") {
+        this.refuse("effort", "Effort", `saved effort "${state.effort}" was not taken, so this runs on ${selectValueName(effort, effort.currentValue)}`);
+      }
+    }
   }
 
   /** The agent's own selector for a category, if it advertises one. */
@@ -1904,22 +2055,28 @@ export class AcpBridge implements ConnectionRoute {
         await this.setConfigOption(option.id, value, origin);
         placed[field] = true;
       } catch (error) {
+        this.handshakeLost(error);
         console.warn(`couldn't set ${category} to ${value} ${context}`, error);
       }
     }
     return placed;
   }
 
-  /** A draft's mode pick. Guarded on the agent's own advertised list, so a
-      stale pick against an agent that renamed its modes costs a warning and
-      nothing else — the same bargain `applyChoices` makes for config ids. */
+  /** A draft's mode pick. Guarded on the agent's own advertised list: a stale
+      pick against an agent that renamed its modes costs the pick, and is said
+      (`refuse`) — a thread meant for a read-only mode must not start in another
+      one quietly. */
   private async applyDraftMode(modeId: string): Promise<void> {
-    if (!this.modes || !this.modes.availableModes.some((m) => m.id === modeId)) return;
-    if (this.modes.currentModeId === modeId) return;
+    if (this.modes?.currentModeId === modeId) return;
+    if (!this.modes?.availableModes.some((m) => m.id === modeId)) {
+      this.refuse("mode", "Mode", `"${modeId}" was not applied: the agent does not offer it`);
+      return;
+    }
     try {
       await this.setMode(modeId);
     } catch (error) {
-      console.warn(`couldn't apply the draft's mode ${modeId}`, error);
+      this.handshakeLost(error);
+      this.refuse("mode", "Mode", `"${this.modeName(modeId)}" was refused by the agent: ${errorText(error)}`);
     }
   }
 
@@ -1936,7 +2093,16 @@ export class AcpBridge implements ConnectionRoute {
        said it the only way it could — so it goes through the mode door
        rather than being dropped; anything else is replayed as usual. */
     const modeIds = new Set(this.modes?.availableModes.map((m) => m.id) ?? []);
-    for (const [configId, value] of Object.entries(choices)) {
+    /* Some options exist only while another has a value, so the offered ones are
+       placed first and the rest asked about again. What is still not offered is
+       not refused: it stays on the row for when it is (`choices`). */
+    const offered = (id: string) => this.configOptions.some((o) => o.id === id);
+    const waiting = Object.keys(choices);
+    for (;;) {
+      const next = waiting.findIndex(offered);
+      if (next < 0) break;
+      const configId = waiting.splice(next, 1)[0]!;
+      const value = choices[configId]!;
       const option = this.configOptions.find((o) => o.id === configId);
       /* The model and the effort are never replayed from here, whatever a
          caller sent: they have a channel of their own (`agentOwned`, applied
@@ -1960,7 +2126,8 @@ export class AcpBridge implements ConnectionRoute {
       try {
         await this.setConfigOption(configId, value);
       } catch (error) {
-        console.warn(`the agent rejected the remembered ${configId} setting`, error);
+        this.handshakeLost(error);
+        this.refuse(configId, "Profile", `saved ${option?.name ?? configId} was refused by the agent: ${errorText(error)}`);
       }
     }
   }
@@ -1981,13 +2148,41 @@ export class AcpBridge implements ConnectionRoute {
    * across whole (they are still the same agent's, and richer), while a revive
    * with no process to copy from replays this from the row. Sharing the filter
    * is what stops the two from disagreeing about whether the mode twin counts.
+   *
+   * An option the agent offers on one model only keeps its last value here while
+   * it is out of sight, and gets it back when it returns (`takeOptions`).
    */
   private choices(): Record<string, string | boolean> {
-    const out: Record<string, string | boolean> = {};
+    const out = { ...this.remembered };
+    for (const option of this.configOptions) delete out[option.id];
     for (const option of this.captureRestoreState().configOptions) {
       out[option.id] = option.currentValue;
     }
-    return out;
+    this.remembered = out;
+    return { ...out };
+  }
+
+  /** The agent restated its options. Answers the ones that have just come back
+      into sight on another value than the thread last had them on. */
+  private takeOptions(next: acp.SessionConfigOption[]): [string, string | boolean][] {
+    const shown = new Set(this.configOptions.map((o) => o.id));
+    this.configOptions = next;
+    if (!this.settled) return []; // the handshake replays the row itself
+    return this.captureRestoreState().configOptions.flatMap((option): [string, string | boolean][] => {
+      const held = this.remembered[option.id];
+      return shown.has(option.id) || held === undefined || held === option.currentValue ? [] : [[option.id, held]];
+    });
+  }
+
+  private async putBack(values: [string, string | boolean][]): Promise<void> {
+    for (const [id, value] of values) {
+      try {
+        await this.setConfigOption(id, value);
+      } catch (error) {
+        const name = this.configOptions.find((o) => o.id === id)?.name ?? id;
+        this.refuse(id, "Profile", `saved ${name} was refused by the agent: ${errorText(error)}`);
+      }
+    }
   }
 
   captureRestoreState(): RestoreState {
@@ -2052,16 +2247,17 @@ export class AcpBridge implements ConnectionRoute {
         /* Whoever moved it — the user or the agent itself — this is the last
            confirmed mode, and the row is what a revive with no live process
            restores from. */
-        this.host.onSpawnStateChange({ modeId: update.currentModeId });
+        this.reportState({ modeId: update.currentModeId });
         this.conn.sessionChanged();
       }
     } else if (own && update.sessionUpdate === "config_option_update") {
-      this.configOptions = update.configOptions;
+      const back = this.takeOptions(update.configOptions);
       /* An option the agent moved on its own (not through `set_config_option`)
          has to reach the row too, or a later revive and every cold menu would
          put it back to what the row last heard. */
-      this.host.onSpawnStateChange({ configChoices: this.choices() });
+      this.reportState({ configChoices: this.choices() });
       this.conn.sessionChanged();
+      if (back.length > 0) void this.putBack(back);
       /* The twin is the same knob as the mode, said on the other channel: when
          it moves, the mode moves with it, so a revive restores where the
          thread actually is rather than where the `modes` channel last said. */
@@ -2070,7 +2266,7 @@ export class AcpBridge implements ConnectionRoute {
       if (twin?.type === "select" && this.modes && twin.currentValue !== this.modes.currentModeId) {
         if (this.modes.availableModes.some((m) => m.id === twin.currentValue)) {
           this.modes = { ...this.modes, currentModeId: twin.currentValue };
-          this.host.onSpawnStateChange({ modeId: twin.currentValue });
+          this.reportState({ modeId: twin.currentValue });
           this.conn.sessionChanged();
         }
       }
@@ -2130,7 +2326,10 @@ export class AcpBridge implements ConnectionRoute {
        parent's step and are not what the parent's steer is waiting on. A
        replay is history and moves nothing. */
     const settled = own && !this.historyReplay ? this.trackToolCall(update) : false;
-    if (own && !this.historyReplay) this.decode.onUpdate(update);
+    if (own && !this.historyReplay) {
+      this.decode.onUpdate(update);
+      this.commands.onUpdate(update);
+    }
     /* The fork point a rewind to the NEXT turn will cut at (`turn_ended`'s
        `lastMessageId`) is the last messageId this turn actually produced —
        only the two content-chunk variants carry one, and a chunk that omits
@@ -2220,6 +2419,11 @@ export class AcpBridge implements ConnectionRoute {
    * after the fact there would be no record that the question was ever asked.
    * A standing grant that leaves no trace is the one thing this feature must
    * not ship. So: nothing is silent, and there is one code path.
+   *
+   * The one request that never gets here as a question is a harness server's own
+   * tool on a runtime that takes no allow rule (`asksForOwnServer`). It is that
+   * rule and not a policy's answer: where the rule can be sent the runtime asks
+   * nothing, and the call is in the transcript either way.
    */
   park<R>(
     kind: "permission" | "elicitation",
@@ -2230,6 +2434,11 @@ export class AcpBridge implements ConnectionRoute {
         caller's own deadline) settles it. Everything else about the park is unchanged. */
     opts: { humanOnly?: boolean } = {},
   ): Promise<R> {
+    if (kind === "permission" && !opts.humanOnly) {
+      const permission = request as acp.RequestPermissionRequest;
+      const yes = asksForOwnServer(permission, this.builtinTools, this.ownServers) ? optionFor(permission.options, "allow") : null;
+      if (yes) return Promise.resolve({ outcome: { outcome: "selected", optionId: yes.optionId } } as R);
+    }
     const requestId = `r${this.nextRequestId++}`;
     const policy = opts.humanOnly ? null : this.host.autonomy();
     const decided = policy ? this.decide(policy, kind, request) : null;
@@ -2273,8 +2482,8 @@ export class AcpBridge implements ConnectionRoute {
       }
       this.host.onParked?.(kind, requestId);
       if (this.host.watcherCount() === 0) {
-        if (kind === "permission") this.host.onPermissionRequest();
-        else this.host.onElicitationRequest();
+        if (kind === "permission") this.host.onPermissionRequest(entry);
+        else this.host.onElicitationRequest(entry);
       }
     });
   }
@@ -2698,6 +2907,7 @@ export class AcpBridge implements ConnectionRoute {
     const promptText = this.currentTurnPrompt ?? text;
     const reply = this.closingProse.trim();
     this.closingProse = "";
+    this.commands.clear();
     this.currentTurnId = null;
     this.currentTurnPrompt = null;
     if (!turnId) throw new Error("logical turn ended without an id");
@@ -2781,7 +2991,7 @@ export class AcpBridge implements ConnectionRoute {
        record; the mode is the same kind of spawn input — a revive with no live
        process to copy from (idle-retired, pre-restart) puts it back from the
        row instead of coming back on the agent's default. */
-    this.host.onSpawnStateChange({ modeId });
+    this.reportState({ modeId });
     /* A mode switch is part of what happened in this thread, so it gets a
        transcript row of its own (`noteConfigChange` for when it lands).
 
@@ -2793,7 +3003,10 @@ export class AcpBridge implements ConnectionRoute {
        respawn would have narrated its own bookkeeping back to the reader as
        changes they never made. */
     if (say && oldId !== undefined && oldId !== modeId) {
-      this.noteConfigChange("Mode", this.modeName(oldId), this.modeName(modeId));
+      /* The runtime reports the new mode either way. Said plainly it would claim
+         that a turn still running without questions had begun to ask. */
+      const later = this.promptActive && this.modeTakes === "next-turn" ? ", from the next turn" : "";
+      this.noteConfigChange("Mode", this.modeName(oldId), `${this.modeName(modeId)}${later}`);
     }
     this.emitConfig(origin);
   }
@@ -2818,7 +3031,7 @@ export class AcpBridge implements ConnectionRoute {
         ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
       } as acp.SetSessionConfigOptionRequest,
     );
-    if (response.configOptions) this.configOptions = response.configOptions;
+    const back = response.configOptions ? this.takeOptions(response.configOptions) : [];
     /* Model and reasoning effort are process env: `respawn` rebuilds them from
        the session record every time it revives a retired thread. A change made
        over ACP never touches that record, so without this the thread comes back
@@ -2826,16 +3039,16 @@ export class AcpBridge implements ConnectionRoute {
     const after = this.configOptions.find((o) => o.id === configId);
     const category = after?.category ?? before?.category;
     if (typeof value === "string" && category === "model") {
-      this.host.onSpawnStateChange({ model: value });
+      this.reportState({ model: value });
     } else if (typeof value === "string" && category === "thought_level") {
-      this.host.onSpawnStateChange({ effort: value });
+      this.reportState({ effort: value });
     } else {
       /* Everything else the agent offers — and this is the half that had no row
          to come back from. Model, effort and the mode have columns of their
          own and are reported above (and by `setMode`); the rest were readable
          only off the live process, so a thread revived without one came back
          on the agent's defaults with nothing saying it had. */
-      this.host.onSpawnStateChange({ configChoices: this.choices() });
+      this.reportState({ configChoices: this.choices() });
     }
     /* Like `setMode` above, and gated the same way: a model or effort switch a
        *person* made draws its own row (`Model: Fast → Smart`). A boolean
@@ -2864,6 +3077,7 @@ export class AcpBridge implements ConnectionRoute {
       this.noteConfigChange(label, from, to);
     }
     this.emitConfig(origin);
+    await this.putBack(back);
     return this.configOptions;
   }
 
@@ -3478,6 +3692,7 @@ export class AcpBridge implements ConnectionRoute {
        must not also swallow the last thing the user said. Before `settleAll`,
        so the bubble precedes the failure it ran into. */
     this.openToolCalls.clear();
+    this.commands.clear();
     this.flushSteers();
     this.settleAll();
     /* On a shared process the connection outlives this session, so nothing
@@ -3686,12 +3901,21 @@ function selectValueName(
 /** Flatten anything thrown into the wire shape. The code matters: `errors.ts`
     on the other end reads it for the title, and -32800 is how a cancellation
     stays a cancellation instead of becoming a failure. */
+const errorText = (error: unknown): string => toWireError(error).message;
+
 export function toWireError(error: unknown): WireError {
   if (error instanceof acp.RequestError) {
     return { code: error.code, message: error.message, data: error.data };
   }
   if (error instanceof Error) return { code: -32603, message: error.message };
-  return { code: -32603, message: String(error) };
+  /* An adopted turn's failure is the error frame itself (`adoptTurn`), never an
+     instance of anything, so its own code and data are read off it. */
+  const raw = (error && typeof error === "object" ? error : {}) as { code?: unknown; data?: unknown };
+  return {
+    code: typeof raw.code === "number" ? raw.code : -32603,
+    message: thrownMessage(error),
+    ...(raw.data !== undefined ? { data: raw.data } : {}),
+  };
 }
 
 /** JSON-RPC "Resource not found" — what `RequestError.sessionNotFound` builds. */

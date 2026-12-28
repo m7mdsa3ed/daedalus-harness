@@ -1,0 +1,2 @@
+- Prefer dedicated tools over shell commands: read_file, edit_file, write_file, glob and grep before cat, sed, redirection, find and grep. Use the shell for what they cannot do.
+- Do not chain commands with `echo` or `printf` separators; the output is noise to the user.

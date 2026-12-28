@@ -29,6 +29,7 @@ use crate::{
         document::ParsedDocument,
         editor_host::CaretAffinity,
         format, hit_test,
+        kept_blocks::{SharedHeights, unchanged_blocks},
         node::{self, NodeContext},
         range_highlight::{
             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
@@ -119,6 +120,8 @@ pub struct TextViewState {
     entity_id: EntityId,
     pub(super) focus_handle: FocusHandle,
     pub(super) list_state: ListState,
+    /// Not in upstream: how tall each block is while the view does not scroll by itself.
+    block_heights: SharedHeights,
 
     /// The bounds of the text view
     bounds: Bounds<Pixels>,
@@ -289,6 +292,7 @@ impl TextViewState {
             // as zero height until scrolled into view, which makes the
             // scrollbar jitter as more blocks get measured during scrolling.
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)).measure_all(),
+            block_heights: SharedHeights::default(),
             text_view_style: Arc::default(),
             code_block_actions: None,
             code_block_highlighter: None,
@@ -591,6 +595,7 @@ impl TextViewState {
     /// while keeping their old sizes as hints, so the scrollbar does not
     /// collapse in the frame before the next layout measures the real heights.
     fn invalidate_measured_heights(&self) {
+        self.block_heights.borrow_mut().forget();
         let count = self.list_state.item_count();
         if count > 0 {
             self.list_state.remeasure_items(0..count);
@@ -713,6 +718,15 @@ impl TextViewState {
                     && self.full_update_revision <= self.committed_revision
                 {
                     self.splice_appended_blocks(&content.document);
+                    let refs = &self.parsed_content.node_cx.link_refs;
+                    let unchanged = if content.node_cx.link_refs.len() == refs.len() {
+                        unchanged_blocks(&self.parsed_content.document.blocks, &content.document.blocks)
+                    } else {
+                        0
+                    };
+                    self.block_heights.borrow_mut().keep(unchanged);
+                } else {
+                    self.block_heights.borrow_mut().forget();
                 }
                 self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
                 self.stream_fade.record(
@@ -1005,16 +1019,7 @@ impl TextViewState {
         // The last block kept is always measured again: it was parsed again,
         // and it may no longer be the last one.
         let kept = old_count.min(new_count);
-        let unchanged = old
-            .iter()
-            .zip(new.blocks.iter())
-            .take(kept - 1)
-            .take_while(|(old_block, new_block)| {
-                old_block
-                    .span()
-                    .is_some_and(|span| new_block.span() == Some(span))
-            })
-            .count();
+        let unchanged = unchanged_blocks(old, &new.blocks);
         // Keeps the replaced blocks' heights as hints and the scroll offset
         // inside them, and has the next layout measure only the blocks that
         // are not measured.
@@ -1405,6 +1410,26 @@ pub(crate) enum TextViewMultiClickKind {
 }
 
 impl TextViewState {
+    /// Not in upstream: whether blocks out of sight can be left out. A selection is worked out from what
+    /// is painted, the Tab key and a screen reader go to what is drawn, and a reveal needs its line.
+    fn skips_blocks(&self, window: &Window, cx: &App) -> bool {
+        !self.scrollable
+            && self.max_lines.is_none()
+            && !self.hit_testable
+            && self.pending_reveal.is_none()
+            && !self.is_selecting
+            && !self.has_view_selection()
+            && !self.selection_adapter.has_selection_snapshot(cx)
+            && !window.last_input_was_keyboard()
+            && !window.is_a11y_active()
+    }
+
+    /// Not in upstream: how many blocks the last frame has laid out, of how many. For tests.
+    #[doc(hidden)]
+    pub fn blocks_drawn(&self) -> (usize, usize) {
+        (self.block_heights.borrow().drawn(), self.parsed_content.document.blocks.len())
+    }
+
     /// Starts a frame of the pending reveal: the line to hand to rendering,
     /// and the block a scrollable view has to scroll to first, because it is
     /// off screen or the reveal is of a whole block.
@@ -1475,6 +1500,7 @@ impl Render for TextViewState {
             }));
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
+        let skips = self.skips_blocks(window, cx);
         // Built every frame, so everything in it is shared, not copied.
         let node_cx = NodeContext {
             offset: self.parsed_content.node_cx.offset,
@@ -1508,6 +1534,8 @@ impl Render for TextViewState {
                     } else {
                         None
                     },
+                    &self.block_heights,
+                    skips,
                     &node_cx,
                     window,
                     cx,
@@ -1557,6 +1585,9 @@ impl Render for TextViewState {
                         state.preserve_inline_selection = true;
                     }
                     state.update_bounds(bounds, cx);
+                    if state.block_heights.borrow_mut().saw_width(bounds.size.width) {
+                        window.request_animation_frame();
+                    }
                     state.compatible_layout_update = false;
                 });
                 if !is_selecting

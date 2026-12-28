@@ -87,6 +87,7 @@ async function seed() {
     defaultUiGroups: ["layout", "numbers"],
     defaultPersonaId: "persona1",
     defaultAskProfiles: { fake: { profileId: "p1", model: "m1" } },
+    defaultHelperModels: [{ role: "review", model: "m1" }],
   });
   /* One project in two spaces: the join table is what the bundle has to carry. */
   await db.insert(spacesTable).values([
@@ -153,6 +154,16 @@ await test("a full export round-trips through the schema", async () => {
      profile whose picker headings were silently gone. */
   assert.equal(bundle.profiles[0]!.models[0]!.group, "Speed");
   assert.equal(bundle.profiles[0]!.models[0]!.iconUrl, "https://models.dev/logos/gw.svg");
+});
+
+await test("an agent's rules door survives a round trip, agy's own included", async () => {
+  await seed();
+  await db.update(agentsTable).set({ personaVia: "antigravity-meta" }).where(eq(agentsTable.id, "fake"));
+  const bundle = BundleSchema.parse(JSON.parse(JSON.stringify(await exportBundle({ includeSecrets: true, includeJournals: false }))));
+  await wipe();
+  await importBundle(bundle, "replace");
+  const [row] = await db.select().from(agentsTable).where(eq(agentsTable.id, "fake"));
+  assert.equal(row!.personaVia, "antigravity-meta");
 });
 
 await test("a legacy bundle's prompts import as slash commands with slugged names; personas stay personas", async () => {
@@ -331,6 +342,7 @@ await test("a project's start defaults survive export and import", async () => {
     classifyPersona: true,
     classifyModel: true,
     askProfiles: { fake: { profileId: "p1", model: "m1" } },
+    helperModels: [{ role: "review", model: "m1" }],
   });
   // Both classifier switches travel too, off as well as on.
   const noClassify = JSON.parse(JSON.stringify(bundle)) as typeof bundle;
@@ -359,6 +371,7 @@ await test("a project's start defaults survive export and import", async () => {
   assert.deepEqual(round.defaultUiGroups, ["layout", "numbers"]);
   assert.equal(round.defaultPersonaId, "persona1");
   assert.deepEqual(round.defaultAskProfiles, { fake: { profileId: "p1", model: "m1" } });
+  assert.deepEqual(round.defaultHelperModels, [{ role: "review", model: "m1" }]);
 
   // A bundle from before the set carried only the legacy switch: off is the empty set.
   const old = JSON.parse(JSON.stringify(bundle)) as { projects: { defaults: Record<string, unknown> }[] };

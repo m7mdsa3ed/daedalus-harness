@@ -63,6 +63,16 @@ test("a live run writes the knowledge entry and the card, and asks for a push", 
   assert.equal(h.store.notifications.at(-1)?.push, true);
 });
 
+test("a notify step asks for the whole screen only when it is told to", async () => {
+  const run = async (config: Record<string, unknown>) => {
+    const h = setup({ nodes: [{ id: "tell", type: "notify", config: { title: "Access is back", ...config } }], edges: [], triggers: [{ id: "m", type: "manual", entry: "tell" }] });
+    await h.runtime.start({ signal: "brief", subject: { type: "day", id: "1" }, runNow: true });
+    return h.store.notifications.at(-1);
+  };
+  assert.equal((await run({ fullScreen: true }))?.fullScreen, true);
+  assert.equal((await run({ level: "error" }))?.fullScreen, undefined);
+});
+
 test("a dry run writes neither", async () => {
   const h = setup(DEF, "dry_run");
   const inst = await h.runtime.start({ signal: "brief", subject: { type: "day", id: "1" }, input: { report: "All green." }, runNow: true });

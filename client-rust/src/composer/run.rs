@@ -10,7 +10,7 @@ use crate::{
     ui::blend,
 };
 use gpui_kit::*;
-use std::f32::consts::{PI, TAU};
+use std::{f32::consts::{PI, TAU}, time::Duration};
 
 /// A moment well into all of them, for one that is held.
 const STILL: f32 = 7.3;
@@ -22,8 +22,10 @@ pub struct Run {
     strength: Strength,
     hues: Hues,
     held: bool,
-    /// How round the box is that it is on, or nothing for the foot of the page.
+    /// How round the box is that it is on, or nothing for the page.
     round: Option<f32>,
+    /// All of the page, and not only its foot.
+    whole: bool,
     /// Words on the page itself have no outline to go round, only this.
     rule: Option<Rule>,
 }
@@ -31,12 +33,12 @@ pub struct Run {
 /// On a box, which has to be `relative`. It goes under what the box holds.
 pub fn on_box(look: &ComposerLook, held: bool, round: f32) -> Run {
     let rule = (look.layout() == Layout::Page).then_some(look.page.rule);
-    Run { round: Some(round), rule, ..on_page(look, held) }
+    Run { round: Some(round), whole: false, rule, ..on_page(look, held) }
 }
 
-/// Along the foot of the page.
+/// Along the foot of the page, or over all of it where the look `fills` it.
 pub fn on_page(look: &ComposerLook, held: bool) -> Run {
-    Run { effect: look.effect, pace: look.pace, strength: look.strength, hues: look.hues, held, round: None, rule: None }
+    Run { effect: look.effect, pace: look.pace, strength: look.strength, hues: look.hues, held, round: None, whole: look.fills(), rule: None }
 }
 
 impl RenderOnce for Run {
@@ -46,13 +48,16 @@ impl RenderOnce for Run {
         let strong = match self.strength { Strength::Soft => 0.55, Strength::Normal => 1., Strength::Strong => 1.6 };
         let brush = Brush {
             round: self.round.map(|r| f32::from(px(r))),
+            whole: self.whole,
             at: STILL,
             seen: strong * if self.held { 0.45 } else { 1. },
             hues: self.hues,
             c: colors(cx),
         };
+        // What is as large as the page is slow and soft: half of the steps look the same, for half of the work.
+        let every = if self.whole { motion::EVERY.max(Duration::from_millis(33)) } else { motion::EVERY };
         let effect = self.effect;
-        let rule = self.rule.filter(|_| matches!(effect, Effect::Orbit | Effect::Comet | Effect::Halo));
+        let rule = self.rule.filter(|_| matches!(effect, Effect::Orbit | Effect::Comet | Effect::Halo | Effect::Gemini));
         canvas(|_, _, _| {}, move |bounds, _, window, cx| {
             let paint = move |brush: &Brush, window: &mut Window| match rule {
                 None => draw(effect, bounds, brush, window),
@@ -69,7 +74,7 @@ impl RenderOnce for Run {
             if still {
                 return paint(&brush, window);
             }
-            window.paint_moving(motion::EVERY, move |window| {
+            window.paint_moving(every, move |window| {
                 // Read off the clock, and short of an hour so that it keeps its fractions.
                 let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
                 paint(&Brush { at: (now * speed % 3_600.) as f32, ..brush }, window)
@@ -82,6 +87,7 @@ impl RenderOnce for Run {
 #[derive(Clone, Copy)]
 struct Brush {
     round: Option<f32>,
+    whole: bool,
     at: f32,
     seen: f32,
     hues: Hues,
@@ -102,6 +108,27 @@ impl Brush {
         let turned = turned.rem_euclid(1.) * 5.;
         blend(self.hue(turned as usize % 5), self.hue((turned as usize + 1) % 5), turned.fract())
     }
+    /// The same round Gemini's colours: blue, violet, rose and back.
+    fn gem(&self, turned: f32) -> Hsla {
+        const GEM: [u32; 4] = [0x4285f4, 0x9b72cb, 0xd96570, 0x9b72cb];
+        if self.hues != Hues::Own {
+            return self.wheel(turned);
+        }
+        let turned = turned.rem_euclid(1.) * 4.;
+        let tone = |n: usize| Hsla::from(rgb(GEM[n % 4]));
+        blend(tone(turned as usize), tone(turned as usize + 1), turned.fract())
+    }
+}
+
+/// Going about, between -1 and 1, and never the same way twice. Near by in `at` is near by in what it says.
+fn wander(at: f32, seed: f32) -> f32 {
+    ((at + seed).sin() + 0.6 * (at * 1.618 + seed * 2.7).sin() + 0.4 * (at * 0.447 + seed * 5.1).sin()) / 2.
+}
+
+/// How far something is through its life, and which life that is, so that it can be another one each time.
+fn life(at: f32, seconds: f32, first: f32) -> (f32, usize) {
+    let lives = at / seconds + first;
+    (lives.fract(), lives as usize)
 }
 
 /// Two spreads from 0 to 1 that never fall into step, the same on every draw.
@@ -126,14 +153,32 @@ fn many(wide: Pixels, every: f32, least: usize, most: usize) -> usize {
 
 fn puff(middle: Point<Pixels>, wide: Pixels, high: Pixels, color: Hsla, window: &mut Window) {
     // The softness is the shadow's: a small core, and the rest of it blur.
-    let core = Bounds::centered_at(middle, size(wide * 0.55, high * 0.32));
-    window.paint_drop_shadows(core, Corners::all(core.size.height / 2.), &[BoxShadow::new(raw(0.), raw(0.), color).blur_radius(high * 0.4)]);
+    glow(Bounds::centered_at(middle, size(wide * 0.55, high * 0.32)), high * 0.4, color, window);
+}
+
+fn glow(core: Bounds<Pixels>, blur: Pixels, color: Hsla, window: &mut Window) {
+    window.paint_drop_shadows(core, Corners::all(core.size.width.min(core.size.height) / 2.), &[BoxShadow::new(raw(0.), raw(0.), color).blur_radius(blur)]);
 }
 
 /// A point of light: a hard middle in a soft ground.
 fn spark(middle: Point<Pixels>, wide: Pixels, color: Hsla, window: &mut Window) {
     puff(middle, wide * 5., wide * 5., color.opacity(0.4), window);
     window.paint_quad(fill(Bounds::centered_at(middle, size(wide, wide)), color).corner_radii(wide / 2.));
+}
+
+/// A star of four points with hollow sides.
+fn sparkle(middle: Point<Pixels>, high: Pixels, turn: f32, color: Hsla, window: &mut Window) {
+    let spot = |eighth: usize, far: Pixels| {
+        let a = turn + eighth as f32 * PI / 4.;
+        middle + point(far * a.sin(), far * a.cos())
+    };
+    let mut star = PathBuilder::fill();
+    star.move_to(spot(0, high / 2.));
+    (0..4).for_each(|n| star.curve_to(spot(n * 2 + 2, high / 2.), spot(n * 2 + 1, high * 0.07)));
+    star.close();
+    if let Ok(path) = star.build() {
+        window.paint_path(path, color);
+    }
 }
 
 fn draw(effect: Effect, b: Bounds<Pixels>, brush: &Brush, window: &mut Window) {
@@ -148,19 +193,43 @@ fn draw(effect: Effect, b: Bounds<Pixels>, brush: &Brush, window: &mut Window) {
     let edge = Edge { b, w, h, r };
     match effect {
         Effect::None => {}
+        Effect::Smoke if brush.whole => inside(window, &mut |window| {
+            // It climbs from under the page. Each puff is another one every time it comes: where it starts, how large
+            // it is, how high it gets and which way it curls. The words are on it, so it is faint, but it has more of
+            // a core than a puff: at this size the blur would leave next to nothing of one.
+            let gust = wander(at * 0.45, 1.);
+            for n in 0..many(b.size.width, 110., 6, 14) {
+                let (p, q) = spread(n);
+                let (gone, born) = life(at, 7. + 9. * p, q);
+                let (from, kind) = spread(n * 5 + born * 13 + 3);
+                let across = px((170. + 250. * kind) * (0.7 + 0.7 * gone)).min(b.size.width * 0.9);
+                let roll = 0.26 * wander(at * (0.7 + 0.8 * p), kind * TAU);
+                let (wide, high) = (across * (1. + roll), across * 0.6 * (1. - roll));
+                let x = b.left() + b.size.width * (0.02 + 0.96 * from + gone * (0.12 * gust + 0.2 * wander(at * (0.35 + 0.4 * q), from * TAU)));
+                let y = b.bottom() + across * 0.3 - (b.size.height * (0.5 + 0.6 * p) + across * 0.6) * gone.powf(0.7 + 0.6 * kind);
+                let seen = (gone * PI).sin() * (0.65 + 0.35 * wander(at * 1.3, q * TAU)) * seen;
+                glow(Bounds::centered_at(point(x, y), size(wide * 0.55, high * 0.5)), high * 0.34, brush.wheel(from + at / 40.).opacity(if brush.c.dark { 0.27 } else { 0.21 } * seen), window);
+            }
+        }),
         Effect::Smoke => {
-            // A slow bank of it, and quicker wisps in front.
-            let (middle, high, puffs) = if page { (b.bottom(), px(100.), many(b.size.width, 190., 4, 9)) } else { (b.top(), px(62.), many(b.size.width, 190., 3, 6)) };
-            for layer in 0..2 {
-                for n in 0..puffs {
-                    let (p, q) = spread(n + 1 + layer * 7);
-                    let breath = 0.3 + 0.6 * sway(at + p * 11., 3.5 - 1.2 * layer as f32 + 3. * q);
-                    let drift = 0.14 * (sway(at + q * 17., 9. - 3. * layer as f32) - 0.5);
-                    let x = b.left() + b.size.width * (((n as f32 + 0.5) / puffs as f32) + (q - 0.5) * 0.12 + drift).clamp(0.1, 0.9);
-                    let (wide, tall) = if layer == 0 { (1.5, high) } else { (0.7, high * 0.6) };
-                    let tone = if page { brush.hue(n) } else { brush.own(n) };
-                    puff(point(x, middle), b.size.width / puffs as f32 * (wide + 0.5 * p), tall, tone.opacity(if brush.c.dark { 0.28 } else { 0.2 } * breath * seen), window);
-                }
+            // A bank of it that is never still in the same way, and wisps torn off it, each from another place.
+            let (middle, high, puffs, lift) = if page { (b.bottom(), px(100.), many(b.size.width, 190., 4, 9), px(48.)) } else { (b.top(), px(62.), many(b.size.width, 190., 3, 6), px(14.)) };
+            let tone = |n: usize| if page { brush.hue(n) } else { brush.own(n) };
+            let (each, faint) = (b.size.width / puffs as f32, if brush.c.dark { 0.24 } else { 0.17 } * seen);
+            for n in 0..puffs {
+                let (p, q) = spread(n + 1);
+                let place = (n as f32 + 0.5) / puffs as f32;
+                // Neighbours swell one after the other, as where wind goes over.
+                let swell = 0.5 + 0.5 * wander(place * 5. - at * 1.1, 2.);
+                let x = b.left() + b.size.width * (place + 0.12 * wander(at * (0.4 + 0.4 * p), q * TAU)).clamp(0.1, 0.9);
+                puff(point(x, middle - lift * 0.35 * swell), each * (1.4 + 0.6 * p), high * (0.75 + 0.45 * swell), tone(n).opacity(faint * (0.25 + 0.65 * swell)), window);
+            }
+            for n in 0..puffs + 1 {
+                let (p, q) = spread(n + 8);
+                let (gone, born) = life(at, 2.8 + 3.6 * p, q);
+                let (from, kind) = spread(n * 5 + born * 13);
+                let x = b.left() + b.size.width * (from + (kind - 0.5) * 0.5 * gone + 0.03 * wander(at * 1.6, q * TAU)).clamp(0.08, 0.92);
+                puff(point(x, middle - lift * (0.4 + 0.8 * kind) * gone), each * (0.5 + 0.7 * gone), high * (0.45 + 0.35 * gone), tone(n + born).opacity(faint * 0.8 * (gone * PI).sin()), window);
             }
         }
         Effect::Orbit => {
@@ -200,17 +269,87 @@ fn draw(effect: Effect, b: Bounds<Pixels>, brush: &Brush, window: &mut Window) {
             }
         }
         Effect::Aurora => inside(window, &mut |window| {
-            // Curtains, tall and narrow ones over wide ones, each at a pace of its own.
-            for n in 0..6 {
-                let (p, q) = spread(n);
-                let tall = n % 2 == 1;
-                let x = 0.18 + 0.64 * (n as f32 / 5.) + 0.16 * (sway(at + p * 13., 5. + 5. * q) - 0.5);
-                let y = if page { 1.05 } else { 0.5 + 0.3 * (sway(at + q * 9., 7.) - 0.5) };
-                let glow = 0.6 + 0.4 * sway(at + p * 7., 2.6 + 2. * q);
-                let wide = b.size.width * if tall { 0.16 } else { 0.42 };
-                puff(point(b.left() + b.size.width * x, b.top() + b.size.height * y), wide, b.size.height * if tall { 1.7 } else { 1.1 }, brush.hue(n).opacity(if page { 0.34 } else { 0.26 } * glow * seen), window);
+            // Two curtains, each a row of folds that lean on one another, so what moves one moves the next a little
+            // later. Now and then a part of one flares up and runs along it. They hang from the top of a page, fill
+            // a box and stand on the foot. The softness is of the width where there is height for it.
+            const FOLDS: usize = 8;
+            let (middle, tall, soft, faint) = if brush.whole { (0.28, 0.32, 1., if brush.c.dark { 0.18 } else { 0.16 }) } else if page { (1.05, 0.4, 0.3, 0.26) } else { (0.5, 0.6, 0.45, 0.15) };
+            let blur = (b.size.width * 0.065).min(b.size.height * soft);
+            for curtain in 0..2 {
+                let (p, q) = spread(curtain + 1);
+                let first = curtain as f32 * 2.1;
+                let (gone, born) = life(at, 4.5 + 3. * p, q);
+                let (from, kind) = spread(curtain * 7 + born * 11);
+                let flare = from + (kind - 0.5) * 1.1 * gone;
+                for n in 0..FOLDS {
+                    let along = n as f32 / (FOLDS - 1) as f32;
+                    let way = if curtain == 0 { along * 3. - at * 0.5 } else { along * 3.6 + at * 0.37 };
+                    let ray = 0.5 + 0.5 * wander(way * 1.7, first);
+                    let lit = (gone * PI).sin() * (-((along - flare) / 0.16).powi(2)).exp();
+                    let x = along + 0.11 * wander(way, first + 1.);
+                    let y = middle + tall * (0.3 * curtain as f32 + 0.35 * wander(way * 0.8, first + 4.));
+                    let core = Bounds::centered_at(point(b.left() + b.size.width * x, b.top() + b.size.height * y), size(b.size.width * (0.05 + 0.05 * ray), b.size.height * tall * (0.7 + 0.7 * ray + 0.5 * lit)));
+                    glow(core, blur, brush.wheel(0.5 * curtain as f32 + 0.4 * along + at / 28.).opacity((faint * (0.25 + 0.6 * ray + 0.7 * lit) * seen).min(1.)), window);
+                }
             }
         }),
+        Effect::Gemini => {
+            // Light of three colours that keeps to the edge: round a page, round a box, or along the foot.
+            let round = edge.whole();
+            if brush.whole {
+                inside(window, &mut |window| {
+                    let across = px(320.).min(b.size.width * 0.7);
+                    for n in 0..14 {
+                        let (p, q) = spread(n);
+                        let lap = n as f32 / 14. + at / 60. + 0.06 * wander(at * (0.3 + 0.3 * q), p * TAU);
+                        let spot = edge.point(lap * round);
+                        let swell = 0.5 + 0.5 * wander(at * (0.6 + 0.5 * p), q * TAU);
+                        let wide = across * (0.7 + 0.6 * swell);
+                        // The most of it comes from below, where the box is.
+                        let low = 0.4 + 0.6 * ((spot.y - b.top()) / b.size.height);
+                        glow(Bounds::centered_at(spot, size(wide * 0.4, wide * 0.4)), wide * 0.3, brush.gem(lap - at / 11.).opacity(if brush.c.dark { 0.5 } else { 0.42 } * low * (0.25 + 0.75 * swell) * seen), window);
+                    }
+                });
+            } else if page {
+                inside(window, &mut |window| {
+                    for n in 0..7 {
+                        let (p, q) = spread(n);
+                        let place = (n as f32 / 7. + at / 24. + 0.05 * wander(at * 0.5, p * TAU)).rem_euclid(1.);
+                        let swell = 0.5 + 0.5 * wander(at * (0.7 + 0.5 * q), q * TAU);
+                        let middle = point(b.left() + b.size.width * (place * 1.2 - 0.1), b.bottom() + px(8. - 26. * swell));
+                        puff(middle, b.size.width * (0.3 + 0.2 * p), px(80. + 50. * swell), brush.gem(place * 0.7 - at / 9.).opacity(if brush.c.dark { 0.34 } else { 0.26 } * (place * PI).sin() * (0.35 + 0.65 * swell) * seen), window);
+                    }
+                });
+            } else {
+                // Two bright stretches that go opposite ways, the first one hurrying and holding back.
+                let head = at / 5. + 0.14 * wander(at * 0.7, 0.);
+                let crest = |lap: f32| 0.5 + 0.5 * (lap * TAU).cos();
+                for (thick, bright, step) in [(6., 0.1, 9.), (1.6, 0.7, 7.)] {
+                    edge.walk(0., round, step, |far| {
+                        let lap = far / round;
+                        let near = crest(lap - head).powi(3) + 0.5 * crest(lap + head * 0.6 + 0.4).powi(5);
+                        (f32::from(px(thick)), brush.gem(lap - at / 13.).opacity((bright * (0.08 + 0.92 * near) * seen).min(1.)))
+                    }, window);
+                }
+            }
+            // Its sparkles, each somewhere else every time: at the sides of a page, over the foot, on a box's edge.
+            // A narrow page has no sides, and on the words they would only be specks.
+            let sparkles = if brush.whole && b.size.width < px(640.) { 0 } else if brush.whole { 6 } else if page { 5 } else { 3 };
+            for n in 0..sparkles {
+                let (p, q) = spread(n + 2);
+                let (gone, born) = life(at, 2.6 + 2.8 * p, q);
+                let (x, y) = spread(n * 5 + born * 13);
+                let spot = if brush.whole {
+                    point(b.left() + b.size.width * if x < 0.5 { 0.02 + 0.24 * x } else { 0.74 + 0.24 * x }, b.top() + b.size.height * (0.08 + 0.8 * y))
+                } else if page {
+                    point(b.left() + b.size.width * (0.03 + 0.94 * x), b.top() + b.size.height * (0.12 + 0.7 * y))
+                } else {
+                    edge.point(x * round)
+                };
+                let shine = (gone * PI).sin();
+                sparkle(spot, px(if page { 9. + 9. * y } else { 6. + 5. * y }) * shine, (gone - 0.5) * 0.9, brush.gem(x + at / 13.).opacity((0.6 * shine * seen).min(1.)), window);
+            }
+        }
         Effect::Spectrum => {
             let long = w - r * 2.;
             let count = many(raw(long), 9., 14, 120);
@@ -461,17 +600,19 @@ fn along(far: f32, w: f32, h: f32, r: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::{Reach, Scope};
     use core::prelude::v1::test;
 
     struct Worn(ComposerLook);
     impl Render for Worn {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            // A box, one that is rounder than it is tall, and the foot of a page.
+            // A box, one that is rounder than it is tall, the foot of a page, and a page.
             div()
                 .size_full()
                 .child(div().relative().w(raw(600.)).h(raw(110.)).child(on_box(&self.0, false, 20.)))
                 .child(div().relative().w(raw(320.)).h(raw(36.)).child(on_box(&self.0, true, 24.)))
-                .child(div().relative().w_full().h(raw(96.)).child(on_page(&self.0, false)))
+                .child(div().relative().w_full().h(raw(96.)).child(on_page(&ComposerLook { reach: Reach::Foot, ..self.0.clone() }, false)))
+                .child(div().absolute().inset_0().child(on_page(&self.0, false)))
         }
     }
 
@@ -483,10 +624,10 @@ mod tests {
             crate::theme::apply(Option::None, cx);
         });
         use Effect::*;
-        for effect in [Smoke, Orbit, Aurora, Spectrum, Embers, Sonar, Comet, Halo, Tide, Stars, Rain, Shimmer, Pulse, None] {
+        for effect in [Smoke, Orbit, Aurora, Gemini, Spectrum, Embers, Sonar, Comet, Halo, Tide, Stars, Rain, Shimmer, Pulse, None] {
             for (pace, strength, hues) in [(Pace::Normal, Strength::Normal, Hues::Own), (Pace::Fast, Strength::Strong, Hues::Many), (Pace::Slow, Strength::Soft, Hues::Accent)] {
                 for layout in [Layout::Card, Layout::Page] {
-                    let look = ComposerLook { effect, pace, strength, hues, layout: Some(layout), ..Default::default() };
+                    let look = ComposerLook { effect, pace, strength, hues, layout: Some(layout), scope: Scope::Both, reach: Reach::Whole, ..Default::default() };
                     cx.add_window_view(|_, _| Worn(look)).1.run_until_parked();
                 }
             }

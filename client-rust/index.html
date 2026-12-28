@@ -14,11 +14,11 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link data-trunk rel="copy-file" href="web/manifest.webmanifest" />
     <link data-trunk rel="copy-file" href="web/sw.js" />
-    <link data-trunk rel="copy-file" href="../client/public/logo.svg" />
-    <link data-trunk rel="copy-file" href="../client/public/icon-192.png" />
-    <link data-trunk rel="copy-file" href="../client/public/icon-512.png" />
-    <link data-trunk rel="copy-file" href="../client/public/icon-512-maskable.png" />
-    <link data-trunk rel="copy-file" href="../client/public/apple-touch-icon.png" />
+    <link data-trunk rel="copy-file" href="../deprecated/client/public/logo.svg" />
+    <link data-trunk rel="copy-file" href="../deprecated/client/public/icon-192.png" />
+    <link data-trunk rel="copy-file" href="../deprecated/client/public/icon-512.png" />
+    <link data-trunk rel="copy-file" href="../deprecated/client/public/icon-512-maskable.png" />
+    <link data-trunk rel="copy-file" href="../deprecated/client/public/apple-touch-icon.png" />
     <link data-trunk rel="copy-file" href="assets/fonts/Figtree-Medium.ttf" />
     <link data-trunk rel="rust" data-bin="daedalus-client" data-initializer="web/boot.js" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" />
     <style>
@@ -48,6 +48,19 @@
       #boot .find { height: 33em; margin: 2em 8em 8em; border-radius: 99em; opacity: 0.05; }
       #boot .list { flex: 1; min-height: 0; overflow: hidden; padding-top: 16em; -webkit-mask: linear-gradient(#000, transparent 90%); mask: linear-gradient(#000, transparent 90%); }
       #boot .foot { height: var(--foot); }
+      /* Threads on two lines: src/thread_row.rs. */
+      #boot.double .list .line + .line { height: 52em; padding: 0 16em; }
+      #boot.double.roomy .list .line + .line { height: 56em; }
+      #boot.double .list .line + .line i:not(.key) { position: relative; top: -9em; }
+      #boot.double .list .line + .line i:not(.key)::after { content: ""; position: absolute; top: 19em; left: 0; width: 70%; height: 9em; border-radius: 5em; background: inherit; }
+      #boot.tiles .list .line + .line .key { width: 32em; height: 32em; border-radius: 10em; }
+
+      #boot nav { flex: none; display: none; flex-direction: column; align-items: center; gap: var(--rail-gap, 18em); width: var(--rail, 60em); background: color-mix(in srgb, #000 var(--deep, 5%), var(--chrome)); }
+      #boot.closed nav { border-right: 1px solid var(--border); }
+      #boot nav svg { width: 18em; height: 18em; margin: 10em 0 4em; color: var(--tint); }
+      #boot nav i { width: var(--face, 30em); height: var(--face, 30em); border-radius: var(--face-round, 99em); }
+      #boot.plain nav { border-right: 1px solid var(--border); }
+      #boot.rail nav { display: flex; } #boot.rail .brand svg { display: none; }
 
       #boot main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
       #boot header { flex: none; display: flex; align-items: center; gap: 16em; height: var(--head); padding: 0 12em; }
@@ -84,13 +97,13 @@
       #boot.fresh .page { justify-content: center; padding-bottom: 48em; }
       #boot.fresh .now { flex: none; margin-bottom: 28em; }
       #boot.closed aside { display: none; }
-      #boot.floating aside { border: 0; }
+      #boot.floating aside, #boot.floating nav { border: 0; }
       #boot.floating main { padding: 0 8em 8em 0; }
-      #boot.floating.closed main { padding-left: 8em; }
+      #boot.floating.closed:not(.rail) main { padding-left: 8em; }
       #boot.floating header, #boot.floating .brand { height: calc(var(--head) + 12em); padding-top: 8em; padding-bottom: 4em; }
       #boot.floating .page { border: 1px solid var(--border); border-radius: 14em; }
       /* No server yet: the card that asks for one. */
-      #boot.connect aside, #boot.connect header { display: none; }
+      #boot.connect nav, #boot.connect aside, #boot.connect header { display: none; }
       #boot.connect main { padding: 0; align-items: center; justify-content: center; }
       #boot.connect .page { flex: none; width: 432em; max-width: 92%; height: auto; align-items: stretch; gap: 18em; padding: 28em; border: 1px solid var(--border); border-radius: 22em; }
       #boot.connect .now { flex: none; }
@@ -107,7 +120,7 @@
       @media (max-width: 719.98px) {
         /* A phone has two pills over the page and no strip, and its new tab is the box at the foot. */
         #boot, #boot.roomy { --head: 48em; background: var(--background); }
-        #boot aside, #boot header > :not(.pill) { display: none; }
+        #boot nav, #boot.rail nav, #boot aside, #boot header > :not(.pill) { display: none; }
         #boot header { padding: 0 16em; }
         #boot .pill { display: block; }
         #boot .page { border-top: 0; }
@@ -123,15 +136,16 @@
   </head>
   <body>
     <div id="boot" class="waits" role="progressbar" aria-label="Loading Daedalus" aria-valuemin="0" aria-valuemax="100">
+      <nav aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" /></svg><i></i><i></i><i></i><i></i></nav>
       <aside aria-hidden="true">
         <div class="line brand"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" /></svg><i style="width: 72em"></i></div>
         <i class="find"></i>
         <div class="line"><i class="key"></i><i style="width: 74em"></i></div>
         <div class="line place"><i class="key"></i><i style="width: 38em"></i></div>
-        <div class="line place"><i class="key"></i><i style="width: 82em"></i></div>
+        <div class="line place"><i class="key"></i><i style="width: 48em"></i></div>
         <div class="line"><i class="key"></i><i style="width: 40em"></i></div>
         <div class="list">
-          <div class="line"><i style="width: 46em"></i></div>
+          <div class="line"><i style="width: 46em"></i><i class="key"></i></div>
           <div class="line"><i class="key"></i><i style="width: 150em"></i></div>
           <div class="line"><i class="key"></i><i style="width: 118em"></i></div>
           <div class="line"><i class="key"></i><i style="width: 164em"></i></div>
@@ -178,6 +192,10 @@
         const prefs = kept("daedalus.prefs"), asked = new URLSearchParams(location.search)
         const dark = prefs.theme === "dark" || (prefs.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
         const colors = kept("daedalus.look")[dark ? "dark" : "light"]
+        // In the Android app: light signs in the system's bars over a dark page, dark ones over a light page. Left alone
+        // they follow the phone's own setting, which need not be the app's. web::ground says it again for each theme.
+        globalThis.daedalusBars = (dark) => { globalThis.Capacitor?.nativePromise?.("SystemBars", "setStyle", { style: dark ? "DARK" : "LIGHT" })?.catch(() => {}) }
+        daedalusBars(dark)
         for (const [name, color] of Object.entries(colors ?? {})) boot.style.setProperty("--" + name, color)
         boot.style.fontSize = Math.min(Math.max(prefs.textSize ?? 100, 80), 140) / 100 + "px"
         if (prefs.sidebarWidth) boot.style.setProperty("--side", prefs.sidebarWidth + "px")
@@ -189,9 +207,21 @@
         turn("thread", known && /^\/t\/[^/]+\/?$/.test(location.pathname))
         turn("page-list", known && !boot.matches(".fresh, .thread"))
         turn("closed", prefs.sidebarOpen === false)
+        // The rail as it was asked for: `Cut` in src/project_rail.rs.
+        const rail = prefs.railLook ?? {}, [room, face] = { small: [36, 24], large: [54, 38] }[rail.size] ?? [44, 32]
+        boot.style.setProperty("--deep", rail.deep === false ? "0%" : dark ? "25%" : "5%")
+        boot.style.setProperty("--rail", room + (rail.names ? 28 : 16) + "em")
+        boot.style.setProperty("--rail-gap", room + 4 - face + (rail.names ? 15 : 0) + "em")
+        boot.style.setProperty("--face", face + "em")
+        if (rail.marks !== "circle") boot.style.setProperty("--face-round", face * 0.29 + "em")
+        turn("plain", rail.deep === false)
+        turn("rail", prefs.projectRail)
         turn("floating", prefs.floating)
         turn("roomy", prefs.compact === false)
         turn("calm", prefs.calmMotion)
+        const double = prefs.rowLook?.rows === "double"
+        turn("double", double)
+        turn("tiles", double && prefs.rowLook.tile !== false)
         if (prefs.sidebarPlaces === false) for (const line of boot.querySelectorAll(".place")) line.remove()
         if (prefs.hideTabs) boot.querySelector(".tab").remove()
         if (colors) {

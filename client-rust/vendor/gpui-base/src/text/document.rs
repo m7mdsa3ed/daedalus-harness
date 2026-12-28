@@ -10,6 +10,7 @@ use std::{
 
 use crate::text::{
     SelectionFormat,
+    kept_blocks::{self, SharedHeights},
     node::{BlockNode, NodeContext, SelectionStyles, SourceRangeSelection, Span},
 };
 
@@ -262,28 +263,21 @@ impl ParsedDocument {
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
+        heights: &SharedHeights,
+        skips: bool,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
         let Some(list_state) = list_state else {
-            let blocks_len = self.blocks.len();
-            return div().children(self.blocks.iter().enumerate().map(move |(ix, node)| {
-                let is_last = ix + 1 == blocks_len;
-                let (is_first, prev) = flow_position(&self.blocks, ix);
-                node.render_block(
-                    NodeRenderOptions {
-                        ix,
-                        is_last,
-                        is_first,
-                        prev,
-                        ..Default::default()
-                    },
-                    node_cx,
-                    window,
-                    cx,
-                )
-            }));
+            return div().children(kept_blocks::blocks(
+                &self.blocks,
+                heights,
+                skips,
+                node_cx,
+                window,
+                cx,
+            ));
         };
 
         let options = NodeRenderOptions {

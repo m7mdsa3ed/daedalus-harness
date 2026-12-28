@@ -11,20 +11,23 @@
 
 use crate::{
     browser::Browser,
-    float::{From, Item},
+    float::{Contextual as _, From, Item, Menu},
     i,
     ide::{Goal, Ide},
     keys,
+    live::LiveHandle,
+    local,
     motion,
     panel,
     platform::{self, load_json, save_json},
-    prefs,
+    prefs, refresh,
     splits::{self, Node, Side, side_at},
     store::store,
     terminal::{Spec, Terminal, TerminalEvent},
     theme::{Colors, colors, px},
     thread::ThreadView,
     ui::{self, Dim, Glyph, Look, col, icon, key, row},
+    wire::ThreadBrowser,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde::{Deserialize, Serialize};
@@ -124,6 +127,12 @@ impl Kind {
         .into()
     }
 
+    /// Whether a finger can pull it down to have it read again. The transcript sees to that itself, and in a
+    /// shell or a browser a finger moves what is in them.
+    fn pulls(&self) -> bool {
+        matches!(self, Kind::Ide(_) | Kind::Details | Kind::Trace | Kind::Turn(_))
+    }
+
     /// One panel each, except for shells and views of the browser.
     fn same(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -185,12 +194,32 @@ enum Saved {
 }
 
 const KEY: &str = "daedalus.thread-docks";
+/// The same where there is room for one pane only. It is kept apart, so that a window made narrow for a while does
+/// not cost a thread its splits.
+const NARROW: &str = "daedalus.thread-docks.narrow";
+/// When each thread's agent began in the browser it was last shown in on this device.
+const SHOWN: &str = "daedalus.browser-shown";
 /// The thread arranged longest ago goes when there are more than this.
 const KEEP: usize = 100;
 
 /// Each thread's by itself: one that cannot be read is not the end of the others.
-fn arranged() -> Vec<(String, Saved)> {
-    load_json::<Vec<(String, serde_json::Value)>>(KEY).unwrap_or_default().into_iter().filter_map(|(id, saved)| Some((id, serde_json::from_value(saved).ok()?))).collect()
+fn arranged(key: &str) -> Vec<(String, Saved)> {
+    load_json::<Vec<(String, serde_json::Value)>>(key).unwrap_or_default().into_iter().filter_map(|(id, saved)| Some((id, serde_json::from_value(saved).ok()?))).collect()
+}
+
+/// Whether this beginning of an agent's in a browser has not been shown on this device yet. It has been from now
+/// on: a panel the reader closes after that stays closed, also when the thread is opened again.
+fn unshown(session: &str, since: i64) -> bool {
+    let mut all = load_json::<Vec<(String, i64)>>(SHOWN).unwrap_or_default();
+    if all.iter().any(|(id, at)| id == session && *at == since) {
+        return false;
+    }
+    all.retain(|(id, _)| id != session);
+    all.push((session.into(), since));
+    let extra = all.len().saturating_sub(KEEP);
+    all.drain(..extra);
+    save_json(SHOWN, &all);
+    true
 }
 
 impl Saved {
@@ -268,21 +297,46 @@ pub struct ThreadDock {
     /// The reader's own switch for the details, as it last stood. Turning it is what counts.
     switch: (bool, bool),
     stacked: bool,
-    /// The last time an agent's browser was brought forward.
-    browsed: i64,
+    /// The last time the server looked for a browser on this device, and where the agent was in one when this
+    /// was last looked at.
+    asked: Option<i64>,
+    browser: Option<ThreadBrowser>,
     saving: Option<Task<()>>,
     /// How it was left, until the thread is known: its panels are about a project, and right after a
     /// reload nobody can say which.
     waiting: Option<Saved>,
     /// The panel that is on its way out, whose card is closing on it.
     leaving: Option<u64>,
+    /// The panel that went from in front of others, drawn over them until it is out of sight.
+    gone: Option<Gone>,
     /// The pointer is on the key in the corner.
     reached: bool,
     gliders: std::collections::HashMap<u64, motion::Glider>,
+    keys: std::collections::HashMap<u64, Keys>,
 }
 
-/// How long a card takes to close.
-const LEAVE: u64 = 240;
+/// Where the keyboard can be in a pane.
+#[derive(Clone)]
+struct Keys {
+    /// On its capsule, which is one stop of the Tab key. The sign in front wears it.
+    sign: FocusHandle,
+    /// On what stands at the other end of that line.
+    acts: FocusHandle,
+    /// Nowhere yet, right before the first thing of what it shows.
+    before: FocusHandle,
+    /// The same right after the last.
+    after: FocusHandle,
+}
+
+/// A panel that is closed already and is still seen going.
+struct Gone {
+    /// The pane it is drawn over, which is another one when its own went with it.
+    pane: u64,
+    moved: bool,
+    panel: u64,
+    view: AnyView,
+    pulls: bool,
+}
 
 impl ThreadDock {
     pub fn new(session: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -299,14 +353,18 @@ impl ThreadDock {
             mark: None,
             switch: (p.details, p.details_sheet),
             stacked: false,
-            browsed: 0,
+            asked: None,
+            browser: None,
             saving: None,
             waiting: None,
             leaving: None,
+            gone: None,
             reached: false,
             gliders: Default::default(),
+            keys: Default::default(),
         };
-        let saved = arranged().into_iter().find(|(id, _)| *id == this.session).map(|(_, s)| s);
+        let kept = |key: &str| arranged(key).into_iter().find(|(id, _)| *id == this.session).map(|(_, s)| s);
+        let saved = Self::tight(window).then(|| kept(NARROW)).flatten().or_else(|| kept(KEY));
         let untouched = saved.is_none();
         if this.project(cx).is_empty() {
             this.waiting = saved;
@@ -326,21 +384,88 @@ impl ThreadDock {
                 let saved = this.waiting.take();
                 this.restore(saved, window, cx);
             }
+            let live = this.thread.read(cx).live.clone();
+            this.heed(&live, window, cx);
             cx.notify();
         })
         .detach();
         let live = thread.read(cx).live.clone();
-        cx.observe_in(&live, window, |this, live, window, cx| {
-            // An agent's first look at the browser brings it forward, once: a panel the reader has
-            // since closed is not opened again by the same news.
-            let Some((at, tab)) = live.read(cx).data.browser_tab.clone().filter(|(at, _)| *at != this.browsed) else { return };
-            this.browsed = at;
-            if prefs::get(cx).browser_auto_open && store(cx).read(cx).has("browserMcp") {
-                this.open(Kind::Browser(tab), true, window, cx);
-            }
-        })
-        .detach();
+        cx.observe_in(&live, window, |this, live, window, cx| this.heed(&live, window, cx)).detach();
         this
+    }
+
+    /// Whether a thread has room for one pane only.
+    fn tight(window: &Window) -> bool {
+        // A page's first frame has no width yet, and folding is not undone.
+        ui::narrow() && platform::width(window) < 720.
+    }
+
+    /// The agent is in a browser: bring it to the reader the first time, and keep a panel that is with it with it.
+    fn heed(&mut self, live: &LiveHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let (asked, browser) = {
+            let data = &live.read(cx).data;
+            (data.browser_asked, data.browser.clone())
+        };
+        let auto = prefs::get(cx).browser_auto_open && store(cx).read(cx).has("browserMcp");
+        let project = self.project(cx);
+        // The row of the thread may arrive after what is said of it.
+        if project.is_empty() {
+            return;
+        }
+        if asked.is_some() && asked != self.asked {
+            self.asked = asked;
+            // The server waits a moment for this, and takes its own browser if nothing comes.
+            if local::willing(cx)
+                && let Ok(held) = local::open(&project, window, cx)
+            {
+                held.update(cx, |held, cx| held.ask(cx));
+                if auto {
+                    self.bring(Kind::Browser(None), window, cx);
+                }
+            }
+        }
+        if browser == self.browser {
+            return;
+        }
+        let was = std::mem::replace(&mut self.browser, browser.clone());
+        let Some(now) = browser else { return };
+        // In an app on another computer there is nothing of it to be seen here.
+        if now.on == "desktop" && !local::holds(&project, &now.tab_id, cx) {
+            return;
+        }
+        if auto && unshown(&self.session, now.since) {
+            return self.bring(Kind::Browser(Some(now.tab_id)), window, cx);
+        }
+        let open = self.panes.iter().flat_map(|p| &p.panels).filter_map(|p| p.view.clone().downcast::<Browser>().ok()).next();
+        if let Some(panel) = open {
+            panel.update(cx, |panel, cx| panel.follow(was.as_ref(), &now, window, cx));
+        }
+    }
+
+    /// Open a panel the reader did not ask for. On a phone it would be over what is being read, so there it only
+    /// comes up beside the conversation in the bar.
+    fn bring(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.fold_for(window, cx);
+        if !self.stacked {
+            return self.open(kind, true, window, cx);
+        }
+        let held = self.find(|p| p.kind.same(&kind)).and_then(|(pane, at)| Some(self.pane(pane)?.panels[at].view.clone()));
+        match (held, &kind) {
+            (Some(view), Kind::Browser(Some(tab))) => {
+                if let Ok(browser) = view.downcast::<Browser>() {
+                    browser.update(cx, |b, cx| b.look_at(tab.clone(), window, cx));
+                }
+            }
+            (Some(_), _) => {}
+            (None, _) => {
+                let panel = self.panel(kind, window, cx);
+                let home = self.home();
+                if let Some(pane) = home.and_then(|id| self.pane_mut(id)) {
+                    pane.panels.push(panel);
+                }
+            }
+        }
+        self.settle(window, cx);
     }
 
     /// Lay it out as it was left. The transcript is always somewhere in it.
@@ -357,6 +482,10 @@ impl ThreadDock {
         }
         // A phone puts it all in one pane again as it draws.
         (self.focused, self.filled, self.stacked) = (self.home().unwrap_or(0), None, false);
+        // Where one thing is seen at a time, that is the conversation.
+        if Self::tight(window) && let Some((home, at)) = self.find(|p| p.kind == Kind::Transcript) && let Some(pane) = self.pane_mut(home) {
+            pane.active = at;
+        }
     }
 
     fn mint(&mut self) -> u64 {
@@ -424,15 +553,16 @@ impl ThreadDock {
         self.saving = Some(cx.spawn(async move |this, cx| {
             platform::sleep(400, cx).await;
             let _ = this.update(cx, |this, cx| {
-                if this.stacked || this.waiting.is_some() || store(cx).read(cx).session(&this.session).is_none_or(|s| s.draft) {
+                if this.waiting.is_some() || store(cx).read(cx).session(&this.session).is_none_or(|s| s.draft) {
                     return;
                 }
-                let mut all = arranged();
+                let key = if this.stacked { NARROW } else { KEY };
+                let mut all = arranged(key);
                 all.retain(|(id, _)| *id != this.session);
                 all.push((this.session.clone(), this.pack(&this.root, cx)));
                 let extra = all.len().saturating_sub(KEEP);
                 all.drain(..extra);
-                save_json(KEY, &all);
+                save_json(key, &all);
             });
         }));
     }
@@ -465,6 +595,9 @@ impl ThreadDock {
         if let Some(pane) = self.pane_mut(pane) {
             pane.active = index;
         }
+        // Called back before it had gone.
+        let front = self.pane(pane).and_then(|p| p.panels.get(index)).map(|p| p.id);
+        self.leaving.take_if(|l| Some(*l) == front);
         self.settle(window, cx);
     }
 
@@ -480,7 +613,7 @@ impl ThreadDock {
         match (&kind, view) {
             (Kind::Browser(Some(tab)), Some(view)) => {
                 if let Ok(browser) = view.downcast::<Browser>() {
-                    browser.update(cx, |b, cx| b.look_at(tab.clone(), cx));
+                    browser.update(cx, |b, cx| b.look_at(tab.clone(), window, cx));
                 }
             }
             (Kind::Ide(Some(goal)), Some(view)) => {
@@ -558,7 +691,7 @@ impl ThreadDock {
         // The room there is, which nobody has measured before the first frame.
         let p = prefs::get(cx);
         let page = size(gpui_kit::px(platform::width(window)), window.viewport_size().height);
-        let whole = size(page.width - gpui_kit::px(if p.sidebar_open { p.sidebar_width } else { 0. }), page.height - crate::tabs::strip_h(cx));
+        let whole = size(page.width - gpui_kit::px(crate::project_rail::width(cx) + if p.sidebar_open { p.sidebar_width } else { 0. }), page.height - crate::tabs::strip_h(cx));
         let measured = self.pane(home).map(|p| p.bounds.get().size).filter(|s| s.width > gpui_kit::px(1.));
         let all = self.panes.iter().map(|p| p.bounds.get()).filter(|b| b.size.width > gpui_kit::px(1.)).reduce(|a, b| a.union(&b)).map_or(whole, |b| b.size);
         let room = measured.unwrap_or(whole);
@@ -601,19 +734,51 @@ impl ThreadDock {
         let last = self.panes.len() > 1 && self.panes.iter().any(|p| p.panels.len() == 1 && p.panels[0].id == id);
         if last && !self.stacked && self.filled.is_none() && !motion::calm() && self.leaving != Some(id) {
             // The last one in its card closes the card, and is gone when that has.
-            self.leaving = Some(id);
+            if let Some(old) = self.leaving.replace(id) {
+                self.take(old);
+                self.prune();
+            }
             cx.spawn_in(window, async move |this, cx| {
-                platform::sleep(LEAVE, cx).await;
-                let _ = this.update_in(cx, |this, window, cx| this.drop_panel(id, window, cx));
+                platform::sleep(ui::LEAVE, cx).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.leaving == Some(id) {
+                        this.drop_panel(id, window, cx);
+                    }
+                });
             })
             .detach();
             return cx.notify();
         }
-        self.leaving.take_if(|l| *l == id);
-        if self.take(id).is_some() {
-            self.prune();
-            self.settle(window, cx);
+        let closed = self.leaving.take_if(|l| *l == id).is_some();
+        let front = self.panes.iter().find(|p| p.panels.get(p.active).is_some_and(|p| p.id == id)).map(|p| p.id);
+        let seen = front.filter(|p| !closed && self.filled.is_none_or(|f| f == *p));
+        let Some(panel) = self.take(id) else { return };
+        self.prune();
+        if let Some(own) = seen {
+            let moved = self.pane(own).is_none();
+            if let Some(pane) = if moved { self.home() } else { Some(own) } {
+                self.fade(Gone { pane, moved, panel: id, pulls: panel.kind.pulls(), view: panel.view }, cx);
+            }
         }
+        self.settle(window, cx);
+    }
+
+    /// Draw a panel a little longer than it is there, so that it is seen going.
+    fn fade(&mut self, gone: Gone, cx: &mut Context<Self>) {
+        if motion::calm() {
+            return;
+        }
+        let id = gone.panel;
+        self.gone = Some(gone);
+        cx.spawn(async move |this, cx| {
+            platform::sleep(ui::LEAVE, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.gone.take_if(|g| g.panel == id).is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn take(&mut self, id: u64) -> Option<Panel> {
@@ -680,6 +845,21 @@ impl ThreadDock {
         }
     }
 
+    /// From a panel that covers the conversation back to it. False when none does.
+    #[cfg(target_family = "wasm")]
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((pane, index)) = self.find(|p| p.kind == Kind::Transcript).filter(|_| self.stacked) else { return false };
+        if self.pane(pane).is_some_and(|p| p.active == index) {
+            return false;
+        }
+        let gone = self.pane(pane).and_then(|p| p.panels.get(p.active)).map(|p| Gone { pane, moved: false, panel: p.id, view: p.view.clone(), pulls: p.kind.pulls() });
+        if let Some(gone) = gone {
+            self.fade(gone, cx);
+        }
+        self.show(pane, index, window, cx);
+        true
+    }
+
     /// Everything into the transcript's pane, for a window with no room for two.
     fn stack(&mut self, cx: &mut Context<Self>) {
         let Some(home) = self.home() else { return };
@@ -698,6 +878,95 @@ impl ThreadDock {
         }
         (self.root, self.focused, self.filled) = (Node::Pane(home), home, None);
         cx.notify();
+    }
+
+    // ---- the keyboard ----
+
+    fn keys_of(&mut self, pane: u64, cx: &App) -> Keys {
+        self.keys.entry(pane).or_insert_with(|| Keys { sign: cx.focus_handle().tab_stop(true), acts: cx.focus_handle(), before: cx.focus_handle(), after: cx.focus_handle() }).clone()
+    }
+
+    fn to_message(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.thread.update(cx, |thread, cx| thread.composer.update(cx, |composer, cx| composer.focus(window, cx)));
+    }
+
+    /// The keyboard goes to the capsule of this pane. A conversation that stands alone has none, and has it in its
+    /// message.
+    fn to_sign(&mut self, pane: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let signed = pane.filter(|id| self.pane(*id).is_some_and(|p| p.panels.iter().any(|p| p.kind != Kind::Transcript)));
+        match signed {
+            Some(pane) => {
+                let keys = self.keys_of(pane, cx).sign;
+                window.focus(&keys, cx);
+            }
+            None => self.to_message(window, cx),
+        }
+    }
+
+    /// The keyboard goes into what a pane shows: a shell and a browser have it whole, anything else on the first
+    /// thing in it. With nothing to press in there yet it stays on the sign.
+    fn enter(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, home)) = self.pane(pane).and_then(|p| p.panels.get(p.active)).map(|p| (p.view.clone(), p.kind == Kind::Transcript)) else { return };
+        self.focused = pane;
+        cx.notify();
+        if home {
+            return self.to_message(window, cx);
+        }
+        let shell = view.clone().downcast::<Terminal>().ok().map(|t| t.focus_handle(cx));
+        if let Some(own) = shell.or_else(|| view.downcast::<Browser>().ok().map(|b| b.focus_handle(cx))) {
+            return window.focus(&own, cx);
+        }
+        let keys = self.keys_of(pane, cx);
+        crate::dock::first_between(&keys.before, &keys.after, window, cx);
+        if keys.before.is_focused(window) {
+            window.focus(&keys.sign, cx);
+        }
+    }
+
+    /// The files of the thread, or what has changed in them, with the keyboard. Without a goal it is asked which file.
+    fn to_files(&mut self, goal: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Kind::Ide(goal.clone()), true, window, cx);
+        let ide = self.find(|p| matches!(p.kind, Kind::Ide(_))).and_then(|(pane, at)| self.pane(pane)?.panels.get(at)?.view.clone().downcast::<Ide>().ok());
+        if let Some(ide) = ide {
+            ide.update(cx, |ide, cx| ide.reach(goal, window, cx));
+        }
+    }
+
+    /// Close a panel by a key. The keyboard goes to what is left of its pane first, or it would go with it.
+    fn close_by_key(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.panes.iter().find(|p| p.panels.iter().any(|p| p.id == id)).filter(|p| p.panels.iter().any(|p| p.id != id && p.kind != Kind::Transcript)).map(|p| p.id);
+        self.to_sign(left, window, cx);
+        self.close(id, window, cx);
+    }
+
+    /// A key on the sign in front: the arrows go along the capsule, and the rest is about the panel.
+    fn on_sign(&mut self, pane: u64, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        let Some(p) = self.pane(pane).filter(|p| !p.panels.is_empty() && !e.keystroke.modifiers.modified()) else { return };
+        let (at, last) = (p.active, p.panels.len() - 1);
+        let (id, closes) = (p.panels[at].id, p.panels[at].kind != Kind::Transcript);
+        if let Some(to) = along(key, at, last) {
+            self.show(pane, to, window, cx);
+            return cx.stop_propagation();
+        }
+        match key {
+            // Held down, they would go on in whatever comes next.
+            "enter" | "space" | "down" | "delete" if e.is_held => {}
+            "enter" | "space" | "down" => self.enter(pane, window, cx),
+            "delete" if closes => self.close_by_key(id, window, cx),
+            "escape" => self.to_message(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The keys for a divider, while the keyboard is in a panel beside the conversation. In the conversation they are
+    /// those of the window's own panes.
+    fn push(&mut self, pane: u64, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stacked || self.filled.is_some() || self.home() == Some(pane) || !splits::nudge(&mut self.root, pane, side, 0.04) {
+            return cx.propagate();
+        }
+        self.settle(window, cx);
     }
 
     // ---- drawing ----
@@ -730,8 +999,17 @@ impl ThreadDock {
         let name = if running { ui::shimmer(("panel-name", id), title.clone(), tone).into_any_element() } else { div().truncate().child(title.clone()).into_any_element() };
         let glider = self.gliders.get(&pane_id).cloned().unwrap_or_default();
         let mark = motion::shared(("panel-mark", id), pane_id, mark).within(1.);
+        let keys = self.keys.get(&pane_id).filter(|_| front).map(|k| k.sign.clone());
+        let (this, ring) = (cx.entity().downgrade(), ui::ring_in(c));
         panel::sign(("panel", id).into(), mark, &title, name, front, &glider, c, window, cx)
             .tooltip(ui::tip_of(tip))
+            .when_some(keys, |d, keys| {
+                d.track_focus(&keys)
+                    .focus_visible(move |s| s.shadow(ring))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.on_sign(pane_id, e, window, cx)))
+            })
+            .context(move |menu, _, cx| moves(menu, &this, id, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.show(pane_id, index, window, cx)))
             .when(closes, |d| d.on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(id, window, cx))))
             .when(!self.stacked, |d| {
@@ -743,6 +1021,54 @@ impl ThreadDock {
             })
             .children(panel::dot(&said.status, c).map(|dot| div().pl(px(5.)).child(dot)))
             .into_any_element()
+    }
+
+    /// A phone's page has one pane, with every panel in it.
+    fn fold_for(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let narrow = Self::tight(window);
+        if narrow && !self.stacked {
+            self.stack(cx);
+        }
+        self.stacked = narrow;
+    }
+
+    /// The panels of a phone's thread, for the bar at the top of the screen. None while the
+    /// conversation stands alone, or where the panes have their own.
+    pub fn phone_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        // The bar is drawn before the page is, so the panes are folded here if they are not yet.
+        self.fold_for(window, cx);
+        let id = self.panes.first().filter(|_| self.stacked)?.id;
+        self.gliders.entry(id).or_default();
+        let keys = self.keys_of(id, cx);
+        let c = colors(cx);
+        let pane = self.pane(id)?;
+        if pane.panels.len() == 1 && pane.panels[0].kind == Kind::Transcript {
+            return None;
+        }
+        // It gets out of the way of what is being read, and only the conversation is read under it.
+        let tucked = pane.panels.get(pane.active).is_some_and(|p| p.kind == Kind::Transcript) && self.thread.read(cx).tucked.get();
+        let there = motion::follow(("switcher", id), if tucked { 0. } else { 1. }, motion::QUICK, window, cx).clamp(0., 1.);
+        // Gone, so that nothing unseen is pressed.
+        if there < 0.01 {
+            return None;
+        }
+        let pane = self.pane(id)?;
+        let tabs: Vec<AnyElement> = (0..pane.panels.len()).map(|n| self.tab(pane, n, &c, window, cx)).collect();
+        let glider = self.gliders.get(&id).cloned().unwrap_or_default();
+        let shown = pane.panels.get(pane.active).filter(|p| p.kind != Kind::Transcript).map(|p| p.id);
+        Some(
+            row()
+                .min_w_0()
+                .gap(px(2.))
+                .child(panel::capsule(("panels", id).into(), true, &glider, &c).children(tabs))
+                .children(shown.map(|panel| {
+                    row().flex_shrink_0().track_focus(&keys.acts).child(key(("panel-close", id), i!("x"), "Close this panel").dim(Dim::Xs).on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        if matches!(e, ClickEvent::Keyboard(_)) { this.close_by_key(panel, window, cx) } else { this.close(panel, window, cx) }
+                    })))
+                }))
+                .into_any_element(),
+        )
+        .map(|capsule| (capsule, there))
     }
 
     /// Whether there is more than one pane to see, as a number that takes its time.
@@ -768,14 +1094,24 @@ impl ThreadDock {
         ui::blend(c.background, c.foreground, if c.dark { 0.035 } else { 0.045 })
     }
 
+    /// What a panel shows. It rises into its card as it comes to the front, unless it is `still`.
+    fn face(&self, id: u64, view: AnyView, still: bool, pulls: bool, cx: &App) -> AnyElement {
+        let page = div().relative().size_full().child(view.cached(StyleRefinement::default().size_full()));
+        let page = if still { page.into_any_element() } else { ui::enter(("panel-in", id), 300, page).into_any_element() };
+        if pulls { refresh::pulled(("panel-pull", id), page).thread(self.thread.read(cx).live.clone()).into_any_element() } else { page }
+    }
+
     fn draw(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
         let apart = self.apart(window, cx);
         self.gliders.entry(id).or_default();
+        let keys = self.keys_of(id, cx);
+        let acts = keys.acts.contains_focused(window, cx);
         let Some(pane) = self.pane(id) else { return Empty.into_any_element() };
         // The thread is not a tab until there is something to tell it from.
         let bare = pane.panels.len() == 1 && pane.panels[0].kind == Kind::Transcript;
-        let strip = (!bare).then(|| {
+        // A phone has its capsule in the bar at the top of the screen.
+        let strip = (!bare && !self.stacked).then(|| {
             let tabs: Vec<AnyElement> = (0..pane.panels.len()).map(|n| self.tab(pane, n, &c, window, cx)).collect();
             let glider = self.gliders.get(&id).cloned().unwrap_or_default();
             let lit = self.focused == id;
@@ -797,8 +1133,9 @@ impl ThreadDock {
                 .child(div().flex_1())
                 .child(
                     row()
+                        .track_focus(&keys.acts)
                         .gap(px(2.))
-                        .opacity(if lit { 1. } else { ui::resting() })
+                        .opacity(if lit || acts { 1. } else { ui::resting() })
                         .group_hover("panel-head", |s| s.opacity(1.))
                         .when(fills, |d| {
                             d.child(key(("panel-fill", id), if filled { i!("minimize-2") } else { i!("maximize-2") }, if filled { "Restore the panels" } else { "Fill the thread" }).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| {
@@ -806,13 +1143,30 @@ impl ThreadDock {
                                 this.show(id, active, window, cx);
                             })))
                         })
-                        .children(shown.filter(|s| s.1).map(|(panel, _)| key(("panel-close", id), i!("x"), "Close this panel").dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| this.close(panel, window, cx))))),
+                        .children(shown.filter(|s| s.1).map(|(panel, _)| key(("panel-close", id), i!("x"), "Close this panel").dim(Dim::Xs).on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                            if matches!(e, ClickEvent::Keyboard(_)) { this.close_by_key(panel, window, cx) } else { this.close(panel, window, cx) }
+                        })))),
                 )
         });
         let front = pane.panels.get(pane.active);
         let view = front.map(|p| p.view.clone());
         let shown = front.map_or(0, |p| p.id);
         let transcript = front.is_some_and(|p| p.kind == Kind::Transcript);
+        let pulls = front.is_some_and(|p| p.kind.pulls());
+        // The last one in its card fades while the card closes on it.
+        let part = if transcript { 1. } else { ui::left(("panel-out", shown), self.leaving == Some(shown), window, cx) };
+        let gone = self.gone.as_ref().filter(|g| g.pane == id && g.panel != shown).map(|g| {
+            let part = ui::left(("panel-gone", g.panel), true, window, cx);
+            // The strip over it went at once, and the conversation is back in the whole of the pane.
+            let cover = panel::cover(self.thread.entity_id(), cx);
+            let top = match () {
+                _ if self.stacked => cover,
+                _ if bare => px(44.) + cover,
+                _ => Pixels::ZERO,
+            };
+            let page = div().size_full().bg(c.background).child(self.face(g.panel, g.view.clone(), g.moved, g.pulls, cx));
+            div().absolute().left_0().right_0().bottom_0().top(top).occlude().child(ui::leave(part, page))
+        });
         let measured = pane.bounds.clone();
         let own = cx.entity_id();
         let mark = self.mark.filter(|(p, _)| *p == id && cx.has_active_drag()).map(|(_, side)| side);
@@ -823,13 +1177,16 @@ impl ThreadDock {
             .min_h_0()
             .w_full()
             .overflow_hidden()
+            .child(div().absolute().size_0().track_focus(&keys.before))
             .when_some(view, |d, v| {
-                let page = div().relative().size_full().child(v.cached(StyleRefinement::default().size_full()));
-                // What comes to the front rises into its card. The conversation is always just there.
-                d.child(if transcript { page.into_any_element() } else { ui::enter(("panel-in", shown), 300, page).into_any_element() })
+                // The conversation is always just there.
+                let page = self.face(shown, v, transcript, pulls, cx);
+                d.child(if transcript { page } else { ui::leave(part, page).into_any_element() })
             })
+            .child(div().absolute().size_0().track_focus(&keys.after))
             // A phone has them in the menu at the top of the screen.
             .when(transcript && !self.stacked, |d| d.child(div().absolute().top(px(8.) + self.thread.read(cx).cover).right(px(10.)).child(self.launcher(&c, window, cx))))
+            .children(gone)
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Carried>, _, cx| {
                 if e.drag(cx).dock != own {
                     return;
@@ -860,6 +1217,10 @@ impl ThreadDock {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(move |this, _: &keys::PushLeft, window, cx| this.push(id, Side::Left, window, cx)))
+            .on_action(cx.listener(move |this, _: &keys::PushRight, window, cx| this.push(id, Side::Right, window, cx)))
+            .on_action(cx.listener(move |this, _: &keys::PushUp, window, cx| this.push(id, Side::Top, window, cx)))
+            .on_action(cx.listener(move |this, _: &keys::PushDown, window, cx| this.push(id, Side::Bottom, window, cx)))
             .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().inset_0())
             .children(strip)
             .child(body)
@@ -952,7 +1313,8 @@ impl ThreadDock {
                 let glyph = kind.glyph();
                 div()
                     .opacity(seen)
-                    .child(key(SharedString::from(format!("launch-{name}")), glyph, if on { format!("Close {name}") } else { format!("Open {name}") }).dim(Dim::Sm).tint(if on { c.primary } else { c.muted_fg }).when(on, |k| k.bg(c.primary.opacity(0.12))).on_click(cx.listener(move |this, _, window, cx| {
+                    // Out of sight until the pointer comes. The key beside them has them all in its menu.
+                    .child(key(SharedString::from(format!("launch-{name}")), glyph, if on { format!("Close {name}") } else { format!("Open {name}") }).dim(Dim::Sm).tint(if on { c.primary } else { c.muted_fg }).when(on, |k| k.bg(c.primary.opacity(0.12))).skip().on_click(cx.listener(move |this, _, window, cx| {
                         match this.find(|p| p.kind.same(&kind)) {
                             Some((pane, at)) if this.pane(pane).is_some_and(|p| p.active == at) => {
                                 if let Some(id) = this.pane(pane).map(|p| p.panels[at].id) {
@@ -990,6 +1352,94 @@ impl ThreadDock {
     }
 }
 
+/// Where an arrow leads along a capsule, round from one end to the other.
+fn along(key: &str, at: usize, last: usize) -> Option<usize> {
+    Some(match key {
+        "left" => at.checked_sub(1).unwrap_or(last),
+        "right" => if at >= last { 0 } else { at + 1 },
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
+}
+
+/// A line that does something to a panel. Taken by a key, it leaves the keyboard on the panel's sign, wherever that
+/// stands then.
+fn does(this: &WeakEntity<ThreadDock>, id: u64, label: impl Into<SharedString>, glyph: Glyph, f: impl Fn(&mut ThreadDock, &mut Window, &mut Context<ThreadDock>) + 'static) -> Item {
+    let this = this.clone();
+    Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
+        let typed = window.last_input_was_keyboard();
+        let _ = this.update(cx, |this, cx| f(this, window, cx));
+        if typed {
+            let this = this.clone();
+            // The menu gives the keyboard back to where the panel stood.
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let pane = this.find(|p| p.id == id).map(|(pane, _)| pane);
+                    this.to_sign(pane, window, cx);
+                });
+            });
+        }
+    })
+}
+
+/// What a sign can be dragged to, as the lines of its menu.
+fn moves(menu: Menu, this: &WeakEntity<ThreadDock>, id: u64, cx: &mut App) -> Menu {
+    let Some(dock) = this.upgrade() else { return menu };
+    let dock = dock.read(cx);
+    let Some((own, at)) = dock.find(|p| p.id == id) else { return menu };
+    let Some(pane) = dock.pane(own) else { return menu };
+    let (count, home) = (pane.panels.len(), pane.panels[at].kind == Kind::Transcript);
+    let mut menu = menu;
+    if at > 0 {
+        menu = menu.item(does(this, id, "Move left", i!("arrow-left"), move |t, window, cx| t.drop_on(id, own, None, Some(at - 1), window, cx)));
+    }
+    if at + 1 < count {
+        menu = menu.item(does(this, id, "Move right", i!("arrow-right"), move |t, window, cx| t.drop_on(id, own, None, Some(at + 2), window, cx)));
+    }
+    if !dock.stacked {
+        // Beside the conversation, or, for that itself, beside what it shares a pane with.
+        let beside = if home { Some(own).filter(|_| count > 1) } else { dock.home() };
+        if let Some(beside) = beside {
+            menu = menu.separator();
+            let sides = if home { ["Split to the left", "Split to the right", "Split above", "Split below"] } else { ["Left of the thread", "Right of the thread", "Above the thread", "Below the thread"] };
+            let ways = [(Side::Left, i!("panel-left")), (Side::Right, i!("panel-right")), (Side::Top, i!("panel-top")), (Side::Bottom, i!("panel-bottom"))];
+            for (label, (side, glyph)) in sides.into_iter().zip(ways) {
+                menu = menu.item(does(this, id, label, glyph, move |t, window, cx| t.drop_on(id, beside, Some(side), None, window, cx)));
+            }
+        }
+        for other in dock.panes.iter().filter(|p| p.id != own) {
+            let Some(front) = other.panels.get(other.active) else { continue };
+            let to = other.id;
+            menu = menu.item(does(this, id, format!("Join {}", front.kind.title()), i!("layers"), move |t, window, cx| t.drop_on(id, to, None, None, window, cx)));
+        }
+        if dock.panes.len() > 1 {
+            let filled = dock.filled == Some(own);
+            let (label, glyph) = if filled { ("Restore the panels", i!("minimize-2")) } else { ("Fill the thread", i!("maximize-2")) };
+            menu = menu.separator().item(does(this, id, label, glyph, move |t, window, cx| {
+                t.filled = Some(own).filter(|_| !filled);
+                t.show(own, at, window, cx);
+            }));
+            if !filled {
+                menu = menu.item(does(this, id, "Make the panels even", i!("columns-2"), move |t, window, cx| {
+                    splits::even_around(&mut t.root, own);
+                    t.settle(window, cx);
+                }));
+            }
+        }
+    }
+    if home {
+        return menu;
+    }
+    let this = this.clone();
+    menu.separator().item(Item::new("Close").glyph(i!("x")).on_click(move |_, window, cx| {
+        let (this, typed) = (this.clone(), window.last_input_was_keyboard());
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |t, cx| if typed { t.close_by_key(id, window, cx) } else { t.close(id, window, cx) });
+        });
+    }))
+}
+
 /// Everything that can stand beside a conversation, as the lines of a menu.
 pub(crate) fn panels(menu: crate::float::Menu, this: &WeakEntity<ThreadDock>, cx: &mut App) -> crate::float::Menu {
     let trace = store(cx).read(cx).has("modelCalls");
@@ -1010,12 +1460,7 @@ pub(crate) fn panels(menu: crate::float::Menu, this: &WeakEntity<ThreadDock>, cx
 
 impl Render for ThreadDock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A page's first frame has no width yet, and folding is not undone.
-        let narrow = ui::narrow() && platform::width(window) < 720.;
-        if narrow && !self.stacked {
-            self.stack(cx);
-        }
-        self.stacked = narrow;
+        self.fold_for(window, cx);
         let p = prefs::get(cx);
         let switch = (p.details, p.details_sheet);
         // The key and the composer's own button turn a switch that is every thread's. This is the one
@@ -1031,7 +1476,10 @@ impl Render for ThreadDock {
         }
         // A conversation on its own goes on under the strip of tabs. Cards and their capsules stand below it.
         let cover = panel::cover(cx.entity_id(), cx);
-        let alone = self.filled.or(if self.panes.len() == 1 { self.panes.first().map(|p| p.id) } else { None }).and_then(|id| self.pane(id)).is_some_and(|p| p.panels.len() == 1 && p.panels[0].kind == Kind::Transcript);
+        let alone = self.filled.or(if self.panes.len() == 1 { self.panes.first().map(|p| p.id) } else { None }).and_then(|id| self.pane(id)).is_some_and(|p| {
+            // On a phone the conversation goes on under the bar whatever else is open beside it.
+            (self.stacked || p.panels.len() == 1) && p.panels.get(p.active).is_some_and(|p| p.kind == Kind::Transcript)
+        });
         let under = if alone { cover } else { Pixels::ZERO };
         panel::set_cover(self.thread.entity_id(), under, cx);
         let body = match self.filled.filter(|f| self.pane(*f).is_some()) {
@@ -1040,7 +1488,12 @@ impl Render for ThreadDock {
         };
         let c = colors(cx);
         let apart = self.apart(window, cx);
-        div().size_full().p(px(panel::AIR * apart)).pt(px(panel::AIR * apart) + cover - under).bg(ui::blend(c.background, Self::ground(&c), apart)).child(body)
+        div().size_full().p(px(panel::AIR * apart)).pt(px(panel::AIR * apart) + cover - under).bg(ui::blend(c.background, Self::ground(&c), apart))
+            // In the workbench itself they are its own.
+            .on_action(cx.listener(|this, _: &keys::GoToFile, window, cx| this.to_files(None, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ShowExplorer, window, cx| this.to_files(Some(Goal::Files), window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ShowSourceControl, window, cx| this.to_files(Some(Goal::Changes), window, cx)))
+            .child(body)
     }
 }
 
@@ -1102,6 +1555,135 @@ mod tests {
 
         let plain = read(split(pane(json!([home]), 0), pane(json!([details]), 0)));
         assert_eq!(kinds(&plain).len(), 2);
+    }
+
+    #[test]
+    fn the_arrows_go_round_a_capsule() {
+        assert_eq!(["left", "right", "home", "end", "up"].map(|key| along(key, 0, 2)), [Some(2), Some(1), Some(0), Some(2), None]);
+        assert_eq!((along("right", 2, 2), along("left", 0, 0)), (Some(0), Some(0)));
+    }
+
+    /// What the menu of a sign does is what dragging it did.
+    #[gpui_kit::test]
+    fn a_panel_is_moved_and_sized_without_a_pointer(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(prefs::Prefs::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadDock::new("panel-keys".into(), window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.stacked = false;
+            view.open(Kind::Details, true, window, cx);
+            view.open(Kind::Trace, true, window, cx);
+            let (pane, at) = view.find(|p| p.kind == Kind::Trace).unwrap();
+            assert_eq!(at, 1);
+            let id = view.pane(pane).unwrap().panels[at].id;
+            // One place along, and back.
+            view.drop_on(id, pane, None, Some(0), window, cx);
+            assert_eq!(view.find(|p| p.id == id), Some((pane, 0)));
+            view.drop_on(id, pane, None, Some(2), window, cx);
+            assert_eq!(view.find(|p| p.id == id), Some((pane, 1)));
+            // Under the conversation, in a pane of its own.
+            let home = view.home().unwrap();
+            view.drop_on(id, home, Some(Side::Bottom), None, window, cx);
+            let own = view.find(|p| p.id == id).unwrap().0;
+            assert_eq!(splits::neighbour(&view.root, home, Side::Bottom), Some(own));
+            // Its divider goes up, and those of the conversation are not its to move.
+            let ratio = |view: &ThreadDock| {
+                let path = splits::path_to(&view.root, own).unwrap();
+                let Node::Split { ratio, .. } = splits::at(&view.root, &path[..path.len() - 1]) else { panic!("it stands alone") };
+                *ratio
+            };
+            let before = ratio(view);
+            view.push(own, Side::Top, window, cx);
+            assert!(ratio(view) < before);
+            let now = ratio(view);
+            view.push(home, Side::Top, window, cx);
+            assert_eq!(ratio(view), now);
+            // Closed, the keyboard is with what is left.
+            view.close_by_key(id, window, cx);
+            let own = view.thread.read(cx).composer.read(cx).input.focus_handle(cx);
+            assert!(own.is_focused(window));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_panel_is_seen_going_and_can_be_called_back(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(prefs::Prefs::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadDock::new("panel-goes".into(), window, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.stacked = false;
+            let at = |view: &ThreadDock, kind: Kind| view.find(|p| p.kind == kind).map(|(pane, n)| (pane, view.pane(pane).unwrap().panels[n].id));
+            view.open(Kind::Details, true, window, cx);
+            view.open(Kind::Trace, true, window, cx);
+            let (pane, trace) = at(view, Kind::Trace).unwrap();
+            view.drop_panel(trace, window, cx);
+            assert!(at(view, Kind::Trace).is_none());
+            assert_eq!(view.gone.as_ref().map(|g| (g.pane, g.panel, g.moved)), Some((pane, trace, false)));
+
+            // The last one in its card stays until the card has closed.
+            let (_, details) = at(view, Kind::Details).unwrap();
+            view.drop_panel(details, window, cx);
+            assert_eq!(view.leaving, Some(details));
+            view.open(Kind::Details, true, window, cx);
+            assert_eq!((view.leaving, at(view, Kind::Details).map(|d| d.1)), (None, Some(details)));
+
+            // One that filled the thread takes its pane with it, and goes over the conversation.
+            view.filled = at(view, Kind::Details).map(|d| d.0);
+            view.drop_panel(details, window, cx);
+            assert_eq!(view.gone.as_ref().map(|g| (Some(g.pane), g.panel, g.moved)), Some((view.home(), details, true)));
+        });
+    }
+
+    /// An agent's panel comes up once on a device, whenever that device first hears of it, and then goes along with
+    /// the agent. On a phone the conversation stays in front of it.
+    #[gpui_kit::test]
+    fn an_agents_browser_is_brought_once(cx: &mut gpui_kit::TestAppContext) {
+        use serde_json::json;
+        // What was shown is kept on the device, so another run is not to know this one's.
+        let id = format!("in-browser-{}", uuid::Uuid::new_v4());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(prefs::Prefs::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx).update(cx, |store, _| {
+                store.features.insert("browserMcp".into());
+                store.sessions.push(crate::wire::Session { id: id.clone(), project_id: "p".into(), draft: true, ..Default::default() });
+            });
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadDock::new(id.clone(), window, cx));
+        let told = |tab: &str, since: i64| json!({"ev": "browser_tab", "browser": {"sessionId": id, "tabId": tab, "on": "server", "since": since}});
+        let panel = |view: &ThreadDock| view.find(|p| matches!(p.kind, Kind::Browser(_)));
+        view.update_in(cx, |view, window, cx| {
+            let live = view.thread.read(cx).live.clone();
+            let tell = |event: serde_json::Value, view: &mut ThreadDock, window: &mut Window, cx: &mut Context<ThreadDock>| {
+                live.update(cx, |live, _| live.data.event(&event, 1, false));
+                view.heed(&live, window, cx);
+            };
+            view.stacked = false;
+            // What a device hears that was not there when the agent began.
+            tell(json!({"ev": "caught_up", "cursor": 1, "browser": told("T1", 5)["browser"]}), view, window, cx);
+            let (pane, at) = panel(view).expect("it was not brought");
+            let id = view.pane(pane).unwrap().panels[at].id;
+            view.drop_panel(id, window, cx);
+            view.leaving = None;
+            view.panes.iter_mut().for_each(|p| p.panels.retain(|p| p.id != id));
+            tell(told("T2", 5), view, window, cx);
+            assert!(panel(view).is_none(), "one that was closed came back");
+            // In another browser it has begun anew.
+            tell(told("T1", 9), view, window, cx);
+            assert!(panel(view).is_some());
+            // Where it is in no browser any more, the panel is the reader's to close.
+            tell(json!({"ev": "browser_tab", "browser": null}), view, window, cx);
+            assert!(panel(view).is_some());
+        });
     }
 
     /// Flush runs the panes to the edges of the thread, and Card puts air round each.

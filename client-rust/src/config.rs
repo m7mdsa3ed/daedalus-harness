@@ -158,7 +158,36 @@ fn lit(at: usize, of: usize) -> usize {
 }
 
 fn meter(filled: f32, of: usize, tone: Hsla) -> Div {
-    row().flex_shrink_0().h(px(8.)).gap(px(1.5)).children((0..of.min(5)).map(|n| div().w(px(2.)).h_full().rounded(px(1.)).bg(tone.opacity(0.25 + 0.75 * (filled - n as f32).clamp(0., 1.)))))
+    // Steps, so how high it is set reads from the shape too.
+    let bars = of.min(5);
+    row().flex_shrink_0().items_end().h(px(10.)).gap(px(1.5)).children((0..bars).map(move |n| div().w(px(2.5)).h(px(4. + 6. * (n + 1) as f32 / bars as f32)).rounded(px(1.)).bg(tone.opacity(0.25 + 0.75 * (filled - n as f32).clamp(0., 1.)))))
+}
+
+/// Which words the line has room for. The model's name comes first: the others have a mark that says
+/// them too, so they go before any of it is cut.
+#[derive(Debug, PartialEq)]
+struct Shows {
+    effort: bool,
+    mode: bool,
+    profile: bool,
+}
+
+impl Shows {
+    /// `effort` is its word and whether it has a mark.
+    fn of(room: f32, model: &str, effort: Option<(&str, bool)>, mode: Option<&str>, profile: Option<&str>) -> Self {
+        // About how wide words are at 12.
+        let wide = |s: &str| s.chars().count() as f32 * 6.3;
+        let mut left = room - 19. - wide(model) - effort.map_or(0., |(word, mark)| if mark { 28. } else { 10. + wide(word) }) - mode.map_or(0., |_| 22.);
+        let mut fits = |need: Option<f32>| {
+            let Some(need) = need.filter(|_| left >= 0.) else { return false };
+            left -= need;
+            left >= 0.
+        };
+        let effort = fits(effort.filter(|e| e.1).map(|(word, _)| 5. + wide(word)));
+        let mode = fits(mode.map(|name| 5. + wide(name)));
+        let profile = fits(profile.map(|name| 17. + wide(name)));
+        Self { effort, mode, profile }
+    }
 }
 
 /// A mode's mark from the words it goes by, and whether it is one to be careful with. The careful
@@ -180,20 +209,13 @@ fn mode_mark(words: &str) -> (Glyph, bool) {
 }
 
 /// A server on its own colour: a built-in's is given, anybody else's comes from its name.
-fn server_mark(server: &Value, size: f32, glyph_size: f32, round: f32, cx: &App) -> Div {
+pub(crate) fn server_mark(server: &Value, size: f32, glyph_size: f32, round: f32, cx: &App) -> Div {
     let c = colors(cx);
     let own = server["type"] == "builtin";
-    let (glyph, hue) = match server["builtin"].as_str().filter(|_| own) {
-        Some("web-search") => (i!("globe"), 243.),
-        Some("knowledge") => (i!("book-open"), 152.),
-        Some("agents") => (i!("users"), 38.),
-        Some("harness") => (i!("wrench"), 330.),
-        Some("plan") => (i!("list-checks"), 95.),
-        Some("inbox") => (i!("inbox"), 285.),
-        Some("browser") => (i!("app-window"), 195.),
-        _ => (if server["type"] == "http" { i!("globe") } else { i!("terminal") }, crate::theme::hue_of(server["name"].as_str().unwrap_or_default())),
-    };
-    let (disc, tone) = if c.dark { (oklch(0.32, 0.06, hue), oklch(0.72, 0.14, hue)) } else { (oklch(0.94, 0.045, hue), oklch(0.55, 0.15, hue)) };
+    let (glyph, hue) = server["builtin"].as_str().filter(|_| own).and_then(crate::mcp::own_mark).unwrap_or_else(|| {
+        (if server["type"] == "http" { i!("globe") } else { i!("terminal") }, crate::theme::hue_of(server["name"].as_str().unwrap_or_default()))
+    });
+    let (disc, tone) = (if c.dark { oklch(0.32, 0.06, hue) } else { oklch(0.94, 0.045, hue) }, crate::mcp::ink(hue, &c));
     let logo = if own { String::new() } else { text(&server["logoUrl"]) };
     let logo = if logo.is_empty() && !own { fetch(&catalog_path(server), cx).map(|v| text(&v["serverInfo"]["icon"])).unwrap_or_default() } else { logo };
     row().justify_center().flex_shrink_0().size(px(size)).rounded(px(round)).bg(disc).child(ui::picture(&logo, glyph_size, true, cx, || icon(glyph, glyph_size, tone).into_any_element()))
@@ -213,8 +235,28 @@ fn catalog_path(server: &Value) -> String {
     format!("/api/mcp-servers/{}/catalog", text(&server["id"]))
 }
 
-pub fn options_path(profile: &str, agent: &str) -> String {
-    format!("options:{profile}:{agent}")
+/// Where what an agent offers on a profile is kept. The project is part of it: an agent answers for the
+/// folder it is asked in.
+pub fn options_path(profile: &str, agent: &str, project: &str) -> String {
+    format!("options:{profile}:{agent}:{project}")
+}
+
+/// What another profile's answer says of this one too: the agent's own options and modes. Its models and
+/// their efforts are the other profile's, and picked here they would be refused.
+pub fn borrowed(answer: &Value) -> Value {
+    let own = |o: &&Value| !matches!(o["category"].as_str(), Some("model" | "thought_level"));
+    json!({"configOptions": answer["configOptions"].as_array().into_iter().flatten().filter(own).collect::<Vec<_>>(), "modes": answer["modes"]})
+}
+
+/// The options an answer has for a model. One the agent was not asked about may take other efforts than the
+/// model it answered on, so it is shown with none.
+pub fn options_for(answer: &Value, model: &str) -> Vec<ConfigOption> {
+    let on: Vec<ConfigOption> = read_list(&answer["byModel"][model]);
+    if !on.is_empty() {
+        return on;
+    }
+    let unknown = answer["unswept"].as_array().is_some_and(|l| l.iter().any(|m| m == model));
+    read_list::<ConfigOption>(&answer["configOptions"]).into_iter().filter(|o| !unknown || o.category.as_deref() != Some("thought_level")).collect()
 }
 
 fn chats(profile: &Profile) -> Vec<&crate::wire::Model> {
@@ -233,11 +275,10 @@ fn offers(option: &ConfigOption, value: &Value) -> bool {
 /// What an agent offers a thread that is not running: its set for the picked model, on this
 /// thread's own picks. The model and the effort are the row's, whatever they were last on.
 fn shown(probe: &Value, s: &Session) -> Vec<ConfigOption> {
-    let base: Vec<ConfigOption> = read_list(&probe["configOptions"]);
-    let own = base.iter().find(|o| o.category.as_deref() == Some("model")).and_then(|o| s.config_choices.get(&o.id)).map(text);
-    let model = Some(s.model.clone()).filter(|m| !m.is_empty()).or(own).unwrap_or_default();
-    let set = probe["byModel"].get(&model).map(read_list::<ConfigOption>).filter(|l| !l.is_empty()).unwrap_or(base);
-    set.into_iter()
+    let own = || probe["configOptions"].as_array()?.iter().find(|o| o["category"] == "model").and_then(|o| s.config_choices.get(o["id"].as_str()?)).map(text);
+    let model = Some(s.model.clone()).filter(|m| !m.is_empty()).or_else(own).unwrap_or_default();
+    options_for(probe, &model)
+        .into_iter()
         .map(|mut o| {
             if let Some(pick) = s.config_choices.get(&o.id).filter(|v| if o.kind == "boolean" { v.is_boolean() } else { offers(&o, v) }) {
                 o.current_value = pick.clone();
@@ -283,6 +324,10 @@ struct State {
     rest: Vec<ConfigOption>,
     /// Nothing has said yet what this agent offers.
     unanswered: bool,
+    /// Its process is there and says so itself.
+    live: bool,
+    /// This profile has answered, and nothing here is another's.
+    answered: bool,
     staged_links: Option<Value>,
 }
 
@@ -455,6 +500,65 @@ fn choose(menu: Menu, pick: Pick) -> Menu {
     }
 }
 
+// ---- a model for one small job ----
+
+/// A job the server does with a model of its own, and what may do it. It is picked from the same lines a
+/// thread's model is, under the profile each belongs to.
+pub struct Job {
+    pub title: &'static str,
+    /// What does it now, as the server names it.
+    pub now: Value,
+    /// Somebody picked that, and it is not what the job falls back to.
+    pub own: bool,
+    /// The line that gives the pick up, and what it comes to.
+    pub rest: (&'static str, String),
+    pub candidates: Vec<Value>,
+    pub set: Rc<dyn Fn(Option<Value>, &mut App)>,
+}
+
+/// A profile and a model as one value. Neither id has a line break in it.
+fn pair_key(of: &Value) -> String {
+    format!("{}\n{}", text(&of["profileId"]), text(&of["model"]))
+}
+
+impl Job {
+    fn choice(of: &Value, cx: &App) -> Choice {
+        let shared = store(cx);
+        let id = text(&of["model"]);
+        let model = shared.read(cx).profile(&text(&of["profileId"])).and_then(|p| p.models.iter().find(|m| m.id == id));
+        Choice { group: text(&of["profileName"]), details: model.map(model_details).unwrap_or_default(), ..Choice::new(pair_key(of), text(&of["label"])) }.mark(Mark::Model(model.map(|m| m.icon_url.clone()).unwrap_or_default()))
+    }
+
+    fn menu(&self, menu: Menu, cx: &App) -> Menu {
+        let rest = Choice { details: vec![self.rest.1.clone()], ..Choice::new("", self.rest.0) };
+        let set = self.set.clone();
+        choose(menu.width(340.), Pick {
+            label: "Models".into(),
+            value: if self.own { pair_key(&self.now) } else { String::new() },
+            choices: std::iter::once(rest).chain(self.candidates.iter().map(|m| Self::choice(m, cx))).collect(),
+            cost: None,
+            set: Rc::new(move |key, cx| set(key.split_once('\n').map(|(profile, model)| json!({"profileId": profile, "model": model})), cx)),
+            add: None,
+        })
+    }
+
+    pub fn button(self, id: impl Into<ElementId>, cx: &App) -> ui::Button {
+        let c = colors(cx);
+        let now = Self::choice(&self.now, cx);
+        // Where nothing does the job, that is all there is to say.
+        let tail = Some(if self.own { now.group } else { self.rest.0.to_string() }).filter(|tail| *tail != *now.name);
+        let says = format!("{}: {}{}", self.title, now.name, tail.as_ref().map(|t| format!(" \u{b7} {t}")).unwrap_or_default());
+        let face = row()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(7.))
+            .children(now.mark.map(|m| div().flex_shrink_0().child(m.draw(16., cx))))
+            .child(div().min_w_0().truncate().text_color(c.foreground).child(now.name))
+            .children(tail.map(|tail| div().min_w_0().truncate().text_color(c.muted_fg).child(tail)));
+        ui::Button::new(id).content(face).tip(says).look(ui::Look::Outline).trailing(i!("chevron-down")).max_w_full().menu(move |menu, _, cx| self.menu(menu, cx))
+    }
+}
+
 // ---- the panel ----
 
 #[derive(Clone)]
@@ -474,10 +578,12 @@ impl Config {
         let data = &self.live.read(cx).data;
         let staged = data.staged.as_ref();
         let s = overlaid(store.session(&self.id)?, staged);
-        let answer = |profile: &str| store.peek(&options_path(profile, &s.agent_id)).and_then(|q| q.value.clone()).filter(|v| v["configOptions"].as_array().is_some_and(|l| !l.is_empty()) || v["modes"].is_object());
-        // A profile only moves the model and the effort, so another's answer about the agent will do
-        // until this one's own has come.
-        let probe = answer(&s.profile_id).or_else(|| store.profiles.iter().filter(|p| serves(p, &s.agent_id)).find_map(|p| answer(&p.id)));
+        let answer = |profile: &str| store.peek(&options_path(profile, &s.agent_id, &s.project_id)).and_then(|q| q.value.clone()).filter(|v| v["configOptions"].as_array().is_some_and(|l| !l.is_empty()) || v["modes"].is_object());
+        // A profile only moves the model and the effort, so the rest of another's answer will do until
+        // this one's own has come.
+        let own = answer(&s.profile_id);
+        let answered = own.is_some();
+        let probe = own.or_else(|| store.profiles.iter().filter(|p| serves(p, &s.agent_id)).find_map(|p| answer(&p.id)).map(|v| Rc::new(borrowed(&v))));
         let live = !s.draft && !data.config_options.is_empty();
         let mut options = if live { data.config_options.clone() } else { probe.as_ref().map(|p| shown(p, &s)).unwrap_or_default() };
         for option in &mut options {
@@ -510,6 +616,8 @@ impl Config {
             profile: store.profile(&s.profile_id).cloned(),
             agent: store.agent(&s.agent_id).cloned(),
             unanswered: options.is_empty() && modes.is_none(),
+            live,
+            answered,
             modes: modes.filter(|m| m.available_modes.len() > 1),
             staged_links: staged.filter(|st| ["mcpServerIds", "skillIds", "commandIds"].iter().any(|k| st[*k].is_array())).cloned(),
             model,
@@ -528,9 +636,10 @@ impl Config {
         Rc::new(move |value, cx| this.set(patch(value), cx))
     }
 
-    /// Ask the agent what it offers, where nothing has said yet.
+    /// Ask the agent what it offers, where its own process is not there to say. The store asks only when it
+    /// has no answer that still stands.
     pub fn learn(&self, again: bool, cx: &mut App) {
-        let Some(s) = self.state(cx).filter(|st| again || st.s.draft || st.unanswered).map(|st| st.s).filter(|s| !s.profile_id.is_empty()) else { return };
+        let Some(s) = self.state(cx).filter(|st| again || !st.live).map(|st| st.s).filter(|s| !s.profile_id.is_empty()) else { return };
         store(cx).update(cx, |store, cx| store.probe_options(&s, again, cx));
     }
 
@@ -725,11 +834,7 @@ impl Config {
             menu = menu.note(None, "Nothing in the library yet. Add a server in Settings \u{203a} MCP servers.");
         }
         let needed = st.agent.as_ref().map(|a| a.required_mcp.clone()).unwrap_or_default();
-        for (name, own) in [("Library", false), ("Built-in", true)] {
-            let group: Vec<&Value> = all.iter().filter(|s| (s["type"] == "builtin") == own).collect();
-            if group.is_empty() {
-                continue;
-            }
+        for (name, group) in server_groups(&all) {
             menu = menu.section(name);
             for server in group {
                 let id = text(&server["id"]);
@@ -775,9 +880,12 @@ impl Config {
     fn skills(&self, menu: Menu, cx: &App) -> Menu {
         let Some(st) = self.state(cx) else { return menu };
         let all = list("/api/skills", cx);
+        let defaults: Vec<String> = store(cx).read(cx).project(&st.s.project_id).map(|p| p.defaults.skill_ids.clone()).unwrap_or_default();
         let mut menu = if all.len() > MANY { menu.search("Search skills...") } else { menu };
         if !self.reads(&st, "skills") {
             menu = menu.note(None, format!("{} does not read skills from the project \u{2014} these are linked, but it will not see them.", st.agent_name()));
+        } else {
+            menu = menu.note(None, "Linked skills are written into the shared project directory, so other live threads in the same folder and layout see them too (unless using a worktree).");
         }
         if all.is_empty() {
             return menu.note(None, "None in the library.");
@@ -785,6 +893,11 @@ impl Config {
         all.iter().fold(menu.section(""), |menu, s| {
             let id = text(&s["id"]);
             let says = Some(text(&s["path"])).filter(|p| !p.is_empty()).unwrap_or_else(|| text(&s["description"]));
+            let says = if defaults.contains(&id) {
+                if says.is_empty() { "project default".to_string() } else { format!("{says} \u{b7} project default") }
+            } else {
+                says
+            };
             menu.item(Item::new(text(&s["name"])).known_as(id.clone()).detail(says).mono().checked(st.s.skill_ids.contains(&id)).stays().on_click(self.toggler("skillIds", &st.s.skill_ids, id)))
         })
     }
@@ -1022,24 +1135,30 @@ impl Config {
         let Some(st) = self.state(cx) else { return menu };
         let mut menu = self.lately(menu, &st, cx).section(if st.s.draft { "Start this thread with" } else { "Session" });
         if st.s.draft {
-            menu = self.pick(i!("bot"), menu, Self::agent, cx);
+            // Until the agents have come there are none to pick from, and their page would be blank.
+            menu = if store(cx).read(cx).agents.is_empty() { menu.item(Item::new("Agent").glyph(i!("bot")).waiting()) } else { self.pick(i!("bot"), menu, Self::agent, cx) };
         }
         menu = self.pick(i!("plug"), menu, Self::profile, cx);
-        let asking = store(cx).read(cx).peek(&options_path(&st.s.profile_id, &st.s.agent_id)).map(|q| (q.loading, q.error.is_some()));
+        let (asking, refused) = store(cx).read(cx).peek(&options_path(&st.s.profile_id, &st.s.agent_id, &st.s.project_id)).map_or((false, false), |q| (q.loading, q.error.is_some()));
+        // Nothing at all is known of a draft's agent, which is said once, below.
+        let blank = st.s.draft && !st.overridden() && st.unanswered;
+        let coming = asking && !st.answered && !st.live && !st.overridden() && !blank;
         for (glyph, name, of) in [(i!("cpu"), "Model", Self::model as fn(&Self, &App) -> Option<Pick>), (i!("gauge"), "Effort", Self::effort)] {
-            menu = if of(self, cx).is_none() && !st.s.draft && st.unanswered && asking.is_some_and(|a| a.0) { menu.item(Item::new(name).glyph(glyph).waiting()) } else { self.pick(glyph, menu, of, cx) };
+            menu = if coming && of(self, cx).is_none() { menu.item(Item::new(name).glyph(glyph).waiting()) } else { self.pick(glyph, menu, of, cx) };
         }
         menu = self.servers(menu, cx);
         menu = self.pick(i!("drama"), menu, Self::persona, cx);
         menu = self.asks(menu, &st, cx);
         menu = self.helpers(menu, &st, cx);
         let this = self.clone();
-        if st.s.draft && !st.overridden() && st.unanswered {
+        if refused && !st.live {
+            // Whatever else is drawn came from somewhere else, or from before.
+            menu = menu.item(Item::new(format!("Couldn't reach {} \u{2014} try again", st.agent_name())).glyph(i!("refresh-cw")).stays().on_click(move |_, _, cx| this.learn(true, cx)));
+        } else if blank {
             menu = match asking {
                 _ if st.profile.is_none() => menu.note(None, "Pick a profile to start this thread."),
-                Some((true, _)) => [(i!("cpu"), "Model"), (i!("gauge"), "Effort"), (i!("shield"), "Mode")].into_iter().fold(menu, |menu, (glyph, name)| menu.item(Item::new(name).glyph(glyph).waiting())),
-                Some((_, true)) => menu.item(Item::new(format!("Couldn't reach {} \u{2014} try again", st.agent_name())).glyph(i!("refresh-cw")).stays().on_click(move |_, _, cx| this.learn(true, cx))),
-                _ => menu.note(None, format!("{} offers nothing to configure before the thread starts.", st.agent_name())),
+                true => [(i!("cpu"), "Model"), (i!("gauge"), "Effort"), (i!("shield"), "Mode")].into_iter().fold(menu, |menu, (glyph, name)| menu.item(Item::new(name).glyph(glyph).waiting())),
+                false => menu.note(None, format!("{} offers nothing to configure before the thread starts.", st.agent_name())),
             };
         }
         menu = self.answers(self.tools(menu, &st, cx), &st);
@@ -1057,7 +1176,7 @@ impl Config {
             }
         }
         if st.s.draft {
-            let (this, busy) = (self.clone(), asking.is_some_and(|a| a.0));
+            let (this, busy) = (self.clone(), asking);
             let item = Item::new("Refresh options").stays().disabled(busy).on_click(move |_, _, cx| this.learn(true, cx));
             menu = menu.item(if busy { item.lead(|_, cx| ui::spinner(16., colors(cx).muted_fg).into_any_element()) } else { item.glyph(i!("refresh-cw")) });
         }
@@ -1067,8 +1186,8 @@ impl Config {
     // ---- the line that opens it ----
 
     /// The model, the effort and the mode, in this much room. What there is no room for is dropped from the end, and
-    /// `whole` still says it.
-    pub fn face(&self, room: f32, window: &mut Window, cx: &mut App) -> Option<(AnyElement, String)> {
+    /// `whole` still says it. `drafted` is how much of a draft the thread still is, and `ground` what it stands on.
+    pub fn face(&self, room: f32, drafted: f32, ground: Hsla, window: &mut Window, cx: &mut App) -> Option<(AnyElement, String)> {
         let st = self.state(cx)?;
         let c = colors(cx);
         let (model, effort, mode) = (st.model_name(), st.effort_name(), st.mode().map(|m| (m.id.clone(), m.name.clone())));
@@ -1079,28 +1198,31 @@ impl Config {
             Some(url) => ui::picture(url, size, true, cx, || Mark::Profile(st.s.profile_id.clone(), st.s.agent_id.clone()).draw(size, cx)),
             None => Mark::Profile(st.s.profile_id.clone(), st.s.agent_id.clone()).draw(size, cx),
         };
-        // Before it starts, who answers is a choice too, so the agent stands beside the maker.
-        let marks = if st.s.draft && (logo.is_some() || st.profile.as_ref().is_some_and(|p| !p.logo_url.is_empty())) {
-            row().flex_shrink_0().child(Mark::Agent(st.s.agent_id.clone()).draw(16., cx)).child(div().my(px(-2.)).ml(px(-6.)).p(px(2.)).rounded_full().bg(c.composer).child(vendor(16.)))
+        // Before it starts, who answers is a choice too, so the agent stands beside the maker. Then it goes in behind it.
+        let maker = vendor(if drafted >= 1. { 16. } else { 14. });
+        let marks = if drafted > 0. && (logo.is_some() || st.profile.as_ref().is_some_and(|p| !p.logo_url.is_empty())) {
+            let agent = div().flex_shrink_0().w(px(16. * drafted)).overflow_hidden().opacity(drafted).child(Mark::Agent(st.s.agent_id.clone()).draw(16., cx));
+            row().flex_shrink_0().child(agent).child(div().my(px(-2. * drafted)).ml(px(-6. * drafted)).p(px(2. * drafted)).rounded_full().bg(ground).child(maker))
         } else {
-            row().flex_shrink_0().child(vendor(if st.s.draft { 16. } else { 14. }))
+            row().flex_shrink_0().child(maker)
         };
         let level = effort.as_ref().and_then(|e| e.1);
         let filled = motion::follow("effort-level", level.map_or(0., |(at, of)| lit(at, of) as f32), motion::GLIDE, window, cx);
+        let shows = Shows::of(room - if drafted > 0. { 10. * drafted } else { 0. }, &model, effort.as_ref().map(|e| (e.0.as_str(), e.1.is_some())), mode.as_ref().map(|m| m.1.as_str()), profile.as_deref());
+        // A mark is as close to its word in each of them, and they are twice that apart.
         let face = row()
-            .gap(px(6.))
+            .gap(px(10.))
             .min_w_0()
             .max_w(px(room.clamp(96., 448.)))
-            .child(marks)
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(c.foreground).child(model))
+            .child(row().min_w_0().gap(px(5.)).child(marks).child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(c.foreground).child(model)))
             .when_some(effort, |d, (word, level)| {
-                d.child(row().flex_shrink_0().gap(px(4.)).when_some(level, |d, (_, of)| d.child(meter(filled, of, c.muted_fg))).when(level.is_none() || room > 210., |d| d.child(word)))
+                d.child(row().flex_shrink_0().gap(px(5.)).when_some(level, |d, (_, of)| d.child(meter(filled, of, c.muted_fg))).when(level.is_none() || shows.effort, |d| d.child(word)))
             })
             .when_some(mode, |d, (id, name)| {
                 let (glyph, warn) = mode_mark(&format!("{id} {name}"));
-                d.child(row().flex_shrink_0().gap(px(4.)).child(icon(glyph, 12., if warn { c.warning } else { c.muted_fg })).when(room > 270., |d| d.child(name)))
+                d.child(row().flex_shrink_0().gap(px(5.)).child(icon(glyph, 12., if warn { c.warning } else { c.muted_fg })).when(shows.mode, |d| d.child(name)))
             })
-            .when_some(profile.filter(|_| room > 350.), |d, name| d.child(div().min_w_0().truncate().border_l_1().border_color(c.border).pl(px(6.)).child(name)));
+            .when_some(profile.filter(|_| shows.profile), |d, name| d.child(div().min_w_0().truncate().border_l_1().border_color(c.border).pl(px(6.)).child(name)));
         Some((face.into_any_element(), whole))
     }
 
@@ -1279,6 +1401,24 @@ fn server_status(server: &Value, c: &Colors, cx: &App) -> (Hsla, Option<String>,
     }
 }
 
+/// The servers as a list of them is parted: each named group, then what was added to none, then the harness's own.
+pub fn server_groups<'a>(all: impl IntoIterator<Item = &'a Value>) -> Vec<(String, Vec<&'a Value>)> {
+    let mut groups: Vec<(u8, String, Vec<&Value>)> = Vec::new();
+    for server in all {
+        let (rank, name) = match server["group"].as_str().filter(|g| !g.is_empty()) {
+            _ if server["type"] == "builtin" => (2, "Built-in"),
+            Some(group) => (0, group),
+            None => (1, "Added"),
+        };
+        match groups.iter_mut().find(|g| g.0 == rank && g.1 == name) {
+            Some(group) => group.2.push(server),
+            None => groups.push((rank, name.into(), vec![server])),
+        }
+    }
+    groups.sort_by_key(|g| (g.0, g.1.to_lowercase()));
+    groups.into_iter().map(|(_, name, servers)| (name, servers)).collect()
+}
+
 fn server_says(server: &Value) -> String {
     match (server["type"].as_str().unwrap_or_default(), server["builtin"].as_str().unwrap_or_default()) {
         ("builtin", "web-search") => "built-in \u{b7} web search + fetch".into(),
@@ -1303,7 +1443,10 @@ fn add_model(profile: String, set: Set, window: &mut Window, cx: &mut App) {
             let answer = call.await;
             cx.update(|cx| match answer {
                 Ok(_) => {
-                    shared.update(cx, |s, cx| s.load_catalog(cx));
+                    shared.update(cx, |s, cx| {
+                        s.load_catalog(cx);
+                        s.invalidate(&["options:"], cx);
+                    });
                     set(&id, cx);
                 }
                 Err(error) => shared.update(cx, |s, cx| s.failed("Couldn't add that model", &error, cx)),
@@ -1323,6 +1466,27 @@ mod tests {
     }
 
     #[test]
+    fn servers_are_parted_by_group_and_the_built_in_come_last() {
+        let all = [json!({"id": "a", "type": "builtin"}), json!({"id": "b", "type": "http"}), json!({"id": "c", "type": "http", "group": "Work"}), json!({"id": "d", "type": "http", "group": "Google"}), json!({"id": "e", "type": "stdio", "group": "Google"})];
+        let parted: Vec<(String, Vec<&str>)> = server_groups(&all).into_iter().map(|(name, of)| (name, of.iter().filter_map(|s| s["id"].as_str()).collect())).collect();
+        let part = |name: &str, of: &[&'static str]| (name.to_string(), of.to_vec());
+        assert_eq!(parted, vec![part("Google", &["d", "e"]), part("Work", &["c"]), part("Added", &["b"]), part("Built-in", &["a"])]);
+    }
+
+    /// What has a mark of its own gives up its words before the model's name is cut.
+    #[test]
+    fn the_name_of_the_model_is_the_last_to_be_cut() {
+        let at = |room: f32| {
+            let s = Shows::of(room, "Claude Opus 5.6", Some(("Medium", true)), Some("Bypass permissions"), Some("9router"));
+            (s.effort, s.mode, s.profile)
+        };
+        assert_eq!(at(420.), (true, true, true));
+        assert_eq!(at(340.), (true, true, false));
+        assert_eq!(at(250.), (true, false, false));
+        assert_eq!(at(170.), (false, false, false));
+    }
+
+    #[test]
     fn a_draft_reads_the_set_of_the_model_it_picked() {
         let probe = json!({
             "configOptions": [option("m", "model", "plain", &["plain", "deep"])],
@@ -1335,6 +1499,32 @@ mod tests {
         let now: Vec<String> = shown(&probe, &s).iter().map(|o| text(&o.current_value)).collect();
         // A pick the agent no longer offers is not drawn as one it is on.
         assert_eq!(now, ["deep", "high", "a"]);
+    }
+
+    #[test]
+    fn a_model_nobody_asked_about_is_not_given_anothers_efforts() {
+        let probe = json!({
+            "configOptions": [option("m", "model", "plain", &["plain", "late"]), option("e", "thought_level", "low", &["low", "high"]), option("x", "other", "a", &["a", "b"])],
+            "byModel": {},
+            "unswept": ["late"],
+        });
+        let ids = |model: &str| options_for(&probe, model).into_iter().map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids("late"), ["m", "x"]);
+        // One the agent would not select is asked about, and gets the set there is.
+        assert_eq!(ids("plain"), ["m", "e", "x"]);
+    }
+
+    #[test]
+    fn another_profiles_answer_says_nothing_of_the_models() {
+        let probe = json!({
+            "configOptions": [option("m", "model", "theirs", &["theirs"]), option("e", "thought_level", "low", &["low"]), option("x", "other", "a", &["a", "b"])],
+            "byModel": {"theirs": [option("e", "thought_level", "low", &["low"])]},
+            "modes": {"currentModeId": "plan", "availableModes": [{"id": "plan", "name": "Plan"}]},
+        });
+        let lent = borrowed(&probe);
+        let s = Session { draft: true, model: "theirs".into(), ..Default::default() };
+        assert_eq!(shown(&lent, &s).into_iter().map(|o| o.id).collect::<Vec<_>>(), ["x"]);
+        assert_eq!(read::<Modes>(&lent["modes"]).current_mode_id, "plan");
     }
 
     #[test]

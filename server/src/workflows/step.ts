@@ -32,11 +32,14 @@ import { commands as commandLibrary } from "../library.js";
 import { getProfile, listProfiles, type Profile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
 import type { ThreadEvent } from "../protocol.js";
-import { listAgents } from "../registry.js";
-import type { Session, SessionManager, TurnOutcome } from "../sessions.js";
+import { bareModelId, getAgent, listAgents, modelRoleDefs } from "../registry.js";
+import { listModelRoles } from "../model-roles.js";
+import { threadCwd, type Session, type SessionManager, type TurnOutcome } from "../sessions.js";
+import { handedContext, type RunText } from "./context.js";
 import { OutputError, describe, extractJsonOutput, validateOutput } from "./graph.js";
 import { estimateCostUsd } from "./limits.js";
-import { ENGINE_LIMITS, type AgentSpec, type JournalEvent, type JournalPayload, type OnRestart } from "./types.js";
+import { TRANSIENT_RETRY, isTransient } from "./transient.js";
+import { ENGINE_LIMITS, type AgentSpec, type JournalEvent, type JournalPayload, type OnRestart, type StepActivity } from "./types.js";
 
 type UpdateEvent = Extract<ThreadEvent, { ev: "update" }>;
 
@@ -108,6 +111,18 @@ export interface StepContext {
   defaultOnRestart: OnRestart;
   recovered: Recovered | null;
   placement(): Placement;
+  /** The other live run using this child thread, or null. Two runs on one child cancel each
+      other's turn, and the first to end retires the process under the second. */
+  heldBy?(childId: string): string | null;
+  /** Words the parent's agent sent this step while it was not in a turn. Asked before a prompt, and
+      once more (`last`) before the step ends: nothing sent after an empty last answer is taken. */
+  takeMessages?(last?: boolean): string[];
+  /** What the child was just seen doing. */
+  activity?(seen: Omit<StepActivity, "at">): void;
+  /** A run of this thread's as text, for `context.fromRuns`. */
+  runText?: RunText;
+  /** Test seam: the first wait after a transient failure (`TRANSIENT_RETRY.backoffSec`). */
+  transientBackoffSec?: number;
   /** Parks while the run is paused. */
   whenRunning(): Promise<void>;
   /** A clock that stands still while the run is paused. `clear()` before dropping it. */
@@ -133,6 +148,8 @@ export class StepError extends Error {
   toolUses = 0;
   costUsd = 0;
   sessionId: string | null = null;
+  /** The provider's bad moment, not the step's (`transient.ts`). */
+  transient = false;
 }
 
 /** A step the restart policy `fail` failed on purpose: its `step_failed` is already journaled. */
@@ -193,10 +210,45 @@ export async function listPairs(parent: Session): Promise<AgentPair[]> {
 const matches = (id: string, name: string, query: string) =>
   id === query || name.toLowerCase() === query.trim().toLowerCase();
 
+/**
+ * A helper role as a model id. The one resolver: the `agent` tool, a graph step and a script's
+ * `agent()` all come through here. A role names a model in the thread's OWN catalog, which is why
+ * it means nothing to another pair, and `modelRoleDefs` is the resolution the spawn itself uses.
+ * An unknown role is an answer naming the ones that exist, never a silent fallback.
+ */
+async function resolveRole(parent: Session, profile: Profile, role: string): Promise<string | undefined> {
+  const [agent, vocabulary] = await Promise.all([getAgent(parent.agentId), listModelRoles()]);
+  if (!agent) throw new StepConfigError("this thread's agent no longer exists");
+  const defs = modelRoleDefs(agent, profile, vocabulary, parent.helperModels, parent.model);
+  const wanted = role.trim().toLowerCase();
+  const def = defs.find((d) => d.id === role.trim()) ?? defs.find((d) => d.label.toLowerCase() === wanted);
+  if (!def) {
+    throw new StepConfigError(`unknown role "${role}" — this thread has: ${defs.map((d) => d.id).join(", ") || "none (no helper models are set)"}`);
+  }
+  // An unassigned role resolves to the session model, as it does at spawn.
+  return def.model || undefined;
+}
+
+/** What a step asked for by name has to exist: a model the profile does not list used to run on the
+    profile's default with nobody told. A profile with no catalog leaves both to the agent. */
+function checkPick(profile: Profile, spec: Pick<AgentSpec, "model" | "effort">, model: string | undefined): void {
+  const catalog = (profile.models ?? []).filter((m) => (m.kind ?? "chat") === "chat");
+  if (catalog.length === 0) return;
+  if (spec.model && !catalog.some((m) => m.id === bareModelId(profile, spec.model!))) {
+    throw new StepConfigError(`${profile.name} has no model "${spec.model}" — it has: ${catalog.map((m) => m.id).join(", ")}`);
+  }
+  if (!spec.effort) return;
+  const id = model || profile.defaultModel;
+  const efforts = id ? (catalog.find((m) => m.id === bareModelId(profile, id))?.reasoningEfforts ?? []) : [];
+  if (efforts.length && !efforts.includes(spec.effort)) {
+    throw new StepConfigError(`${id} has no effort "${spec.effort}" — it takes: ${efforts.join(", ")}`);
+  }
+}
+
 /** Where a spec's step runs: the parent's own pair unless it names another. */
-async function resolveTarget(
-  ctx: StepContext,
-  spec: AgentSpec,
+export async function resolveTarget(
+  parent: Session,
+  spec: Pick<AgentSpec, "profile" | "agent" | "model" | "role" | "effort" | "projectId">,
 ): Promise<{
   profile: Profile;
   agentId: string;
@@ -206,10 +258,13 @@ async function resolveTarget(
   sameAgent: boolean;
   samePair: boolean;
 }> {
-  const parent = ctx.parent;
+  if (spec.role && (spec.profile || spec.agent)) {
+    throw new StepConfigError(`a role cannot cross to another pair: "${spec.role}" names a model in this thread's own catalog. Name the \`model\` that profile serves instead`);
+  }
   let profileQuery = spec.profile;
   let agentQuery = spec.agent;
   let model = spec.model;
+  let picked = spec.model;
   let profile: Profile | undefined;
   let agentId = parent.agentId;
   if (profileQuery || agentQuery) {
@@ -223,6 +278,7 @@ async function resolveTarget(
       agentQuery = named.agentId;
       profileQuery = preset.profileId;
       model = preset.model ?? model;
+      if (preset.model) picked = undefined; // the person's choice, not the script's to be told off for
     }
     const wantAgent = agentQuery ?? parent.agentId;
     const wantProfile = profileQuery ?? parent.profileId;
@@ -242,6 +298,7 @@ async function resolveTarget(
   } else {
     profile = await getProfile(parent.profileId);
     if (!profile) throw new StepConfigError("this thread's profile no longer exists");
+    if (spec.role && !model) model = await resolveRole(parent, profile, spec.role);
   }
   const projectId = spec.projectId ?? parent.projectId;
   const project = await getProject(projectId);
@@ -250,11 +307,13 @@ async function resolveTarget(
   }
   const sameAgent = agentId === parent.agentId;
   const samePair = sameAgent && profile.id === parent.profileId;
+  const runsOn = model ?? (samePair ? parent.model : undefined);
+  checkPick(profile, { model: picked, effort: spec.effort }, runsOn);
   return {
     profile,
     agentId,
     project,
-    model: model ?? (samePair ? parent.model : undefined),
+    model: runsOn,
     effort: spec.effort ?? (samePair ? parent.effort : undefined),
     sameAgent,
     samePair,
@@ -282,6 +341,12 @@ function schemaInstruction(schema: Record<string, unknown>): string {
   );
 }
 
+/** What a `step_started` says the step runs on; empty when nothing was chosen. */
+const ranOn = (model: string | undefined, effort: string | undefined) => ({ ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+
+/** Words from the parent's agent, as the worker reads them. */
+export const parentMessage = (texts: string[]): string => `Message from the agent that started you:\n\n${texts.join("\n\n")}`;
+
 // ---- the step -------------------------------------------------------------
 
 export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: string, name: string): Promise<StepResult> {
@@ -304,6 +369,13 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
      restart). A step that fails before it ever spawns still gets one, so `usage.agents` and the
      card count it. */
   let startJournaled = !!ctx.recovered;
+  /* The child the parent was told of. That is before its agent has answered: a handshake takes seconds,
+     and one that never answers still has a row to end. */
+  let said: string | null = null;
+  const say = (made: Session): void => {
+    said = made.id;
+    announce(ctx, made, spec, name, rowName);
+  };
 
   const spent = () => ({
     tokens: acc.outputTokens || acc.totalTokens,
@@ -359,23 +431,41 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
     // ---- the prompt ----
     const lead = spec.agentType ? (await commandLibrary.list()).find((c) => c.name === spec.agentType) : undefined;
     if (spec.agentType && !lead) throw new StepConfigError(`agent(…, {agentType}): no slash command is named /${spec.agentType}`);
-    const body = [
+    let target: Target | null = null;
+    const targetOf = async (): Promise<Target> => (target ??= await resolveTarget(parent, spec));
+    const handed = async (): Promise<string> => {
+      if (!spec.context) return "";
+      const { project } = await targetOf();
+      const cwd = project.id === parent.projectId ? threadCwd(parent, project) : project.cwd;
+      try {
+        return await handedContext(spec.context, cwd, ctx.runText);
+      } catch (error) {
+        throw new StepConfigError(describe(error));
+      }
+    };
+    const bodyWith = (context: string): string => [
       spec.system ? `System instructions for this task:\n${spec.system}` : "",
       spec.tools ? toolPolicy(spec.tools) : "",
       lead ? lead.content.replaceAll("$ARGUMENTS", "").trim() : "",
+      context,
       spec.prompt,
       spec.schema ? schemaInstruction(spec.schema) : "",
     ]
       .filter(Boolean)
       .join("\n\n");
-
-    let target: Target | null = null;
-    const targetOf = async (): Promise<Target> => (target ??= await resolveTarget(ctx, spec));
+    /* A step continuing a conversation was handed its context when that began. */
+    let body = bodyWith(resumeId === undefined ? await handed() : "");
 
     // ---- the attempts ----
     let output: unknown;
     let lastError = "";
+    let dropped = false;
+    /** Transient failures in a row, and in all (`TRANSIENT_RETRY`). */
+    let drops = 0;
+    let allDrops = 0;
     let resumedFromScratch = false;
+    const holder = resumeId === undefined ? null : (ctx.heldBy?.(resumeId) ?? null);
+    if (holder) throw new StepConfigError(`that thread is already being worked on by run ${holder}: wait for it, or send it a message with agent_message`);
     let adopted: AdoptedTurn | null = null;
     for (;;) {
       await ctx.whenRunning();
@@ -394,6 +484,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
                names a missing thread is the script's mistake and fails. */
             if (spec.resumeSession || !(error instanceof StepConfigError)) throw error;
             resumedFromScratch = true;
+            body = bodyWith(await handed());
           }
         }
         if (!child) {
@@ -403,13 +494,13 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
              retire). Now the worst case is a `step_started` for a thread that was never made,
              which recovery already answers with a fresh spawn. */
           const id = randomUUID();
-          await ctx.append(key, { kind: "step_started", name, phase: spec.phase, sessionId: id, attempt, startedAt: Date.now() });
+          await ctx.append(key, { kind: "step_started", name, phase: spec.phase, sessionId: id, attempt, startedAt: Date.now(), ...ranOn(wantModel ?? t.model, t.effort) });
           startJournaled = true;
           journaledAttempt = attempt;
-          child = await spawnChild(ctx, spec, name, rowName, t, wantModel ?? t.model, id);
+          child = await spawnChild(ctx, spec, name, rowName, t, wantModel ?? t.model, id, say);
         }
         ctx.track(child);
-        announce(ctx, child, spec, name, rowName);
+        if (said !== child.id) say(child);
         unsubscribe = mirror(ctx, child, acc);
         await child.bridge!.ready;
         /* The agent outlived the restart and is still on this step's prompt, or
@@ -429,6 +520,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
           sessionId: child.id,
           attempt,
           startedAt: Date.now(),
+          ...ranOn(child.model, child.effort),
         });
         startJournaled = true;
       }
@@ -436,7 +528,9 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
       const fence = spec.schema ? `\n\n${schemaInstruction(spec.schema)}` : "";
       const first =
         attempt > 1 && !(continuing && attempt === recovered!.attempt)
-          ? `Your previous attempt failed: ${lastError}\n\nTry again and finish the task.${fence}`
+          ? dropped
+            ? `The connection to the model provider failed (${lastError}). Your work so far is intact. Continue where you left off and finish the task.${fence}`
+            : `Your previous attempt failed: ${lastError}\n\nTry again and finish the task.${fence}`
           : spec.resumeSession
             ? `${spec.prompt}${fence}`
             : continuing && !resumedFromScratch
@@ -444,6 +538,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
               : body;
       const surviving = adopted;
       adopted = null; // one attempt only: a retry prompts like any other
+      const usesBefore = acc.toolUses;
       try {
         output = await converse(ctx, child, first, spec, timeoutSec, acc, surviving);
         break;
@@ -451,8 +546,16 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
         if (error instanceof StepCancelled || error instanceof StepConfigError) throw error;
         if (ctx.signal.aborted) throw new StepCancelled("cancelled");
         lastError = describe(error);
-        if (attempt >= maxAttempts) throw error;
-        const backoffSec = (spec.retry?.backoffSec ?? 2) * 2 ** (attempt - 1);
+        /* A step that names its own `retry` is retried exactly as it says, `max: 0` included. */
+        dropped = !spec.retry && error instanceof StepError && error.transient;
+        if (dropped) {
+          drops = acc.toolUses > usesBefore ? 1 : drops + 1;
+          allDrops += 1;
+          if (drops > TRANSIENT_RETRY.max || allDrops > TRANSIENT_RETRY.total) throw error;
+        } else if (attempt >= maxAttempts) throw error;
+        const backoffSec = dropped
+          ? (ctx.transientBackoffSec ?? TRANSIENT_RETRY.backoffSec) * 2 ** (drops - 1)
+          : (spec.retry?.backoffSec ?? 2) * 2 ** (attempt - 1);
         await ctx.append(key, {
           kind: "step_retry",
           name,
@@ -498,7 +601,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
             toolUses: used.toolUses,
           })
           .catch(NOOP);
-        if (child) ctx.manager.emitOn(parent.id, stateUpdate(child.id, "cancelled"));
+        if (said) ctx.manager.emitOn(parent.id, stateUpdate(said, "cancelled"));
       }
     } else if (!(error instanceof StepRestartFailed)) {
       if (!startJournaled) {
@@ -522,7 +625,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
           toolUses: used.toolUses,
         })
         .catch(NOOP);
-      if (child) ctx.manager.emitOn(parent.id, stateUpdate(child.id, "failed"));
+      if (said) ctx.manager.emitOn(parent.id, stateUpdate(said, "failed"));
     }
     throw error;
   } finally {
@@ -558,6 +661,7 @@ async function spawnChild(
   target: Target,
   model: string | undefined,
   id: string,
+  onRow: (child: Session) => void,
 ): Promise<Session> {
   const { parent } = ctx;
   /* A step inherits how its parent was configured — the permission mode above
@@ -576,6 +680,7 @@ async function spawnChild(
     undefined,
     parent.links,
     {
+      onRow,
       parentSessionId: parent.id,
       childKind: ctx.ask ? "ask" : ctx.subagent ? "subagent" : "workflow",
       ...(ctx.ask || ctx.subagent ? {} : { childRun: { id: ctx.runId, name: ctx.runName } }),
@@ -720,10 +825,14 @@ function mirror(
     ctx.manager.emitOn(ctx.parent.id, { ...event, seq: 0, sessionId: event.sessionId ?? child.id });
     if (event.sessionId) return;
     const u = event.update;
-    if (u.sessionUpdate === "tool_call") acc.toolUses += 1;
+    if (u.sessionUpdate === "tool_call") {
+      acc.toolUses += 1;
+      if (u.title) ctx.activity?.({ tool: u.title });
+    }
     if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text" && acc.bytes < ENGINE_LIMITS.outputBytes) {
       acc.text += u.content.text;
       acc.bytes += Buffer.byteLength(u.content.text);
+      ctx.activity?.({ text: acc.text.slice(-400) });
     }
   });
 }
@@ -748,18 +857,34 @@ async function converse(
   adopted: AdoptedTurn | null = null,
 ): Promise<unknown> {
   let next = first;
+  let surviving = adopted;
   for (let turn = 1; ; turn += 1) {
     // Between prompts (the repair turn) as well as before the first: a step does
     // not put a prompt into a held run.
     await ctx.whenRunning();
     acc.text = "";
     acc.bytes = 0;
-    const outcome =
-      turn === 1 && adopted ? await awaitAdopted(ctx, child, adopted, timeoutSec, acc) : await promptAndWait(ctx, child, next, timeoutSec);
+    const said = surviving ? [] : (ctx.takeMessages?.() ?? []);
+    if (said.length) next = `${next}\n\n${parentMessage(said)}`;
+    const outcome = surviving
+      ? await awaitAdopted(ctx, child, surviving, timeoutSec, acc)
+      : await promptAndWait(ctx, child, next, timeoutSec);
+    surviving = null;
     if (outcome.kind === "cancelled") throw new StepCancelled("cancelled");
     if (outcome.kind === "timeout") throw new StepError(`timed out after ${timeoutSec}s`);
-    if (outcome.error) throw new StepError(outcome.error.message);
+    if (outcome.error) {
+      const failure = new StepError(outcome.error.message);
+      failure.transient = isTransient(outcome.error);
+      throw failure;
+    }
     if (outcome.interrupted) throw new StepError("the step's turn was cancelled");
+    /* Said too late to join the turn that just ended: answered before the step is over. */
+    const late = ctx.takeMessages?.(true) ?? [];
+    if (late.length) {
+      next = `${parentMessage(late)}${spec.schema ? `\n\n${schemaInstruction(spec.schema)}` : ""}`;
+      turn = 0;
+      continue;
+    }
     if (!spec.schema) return acc.text;
     let issue: string;
     try {

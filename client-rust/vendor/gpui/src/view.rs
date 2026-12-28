@@ -4,7 +4,7 @@ use crate::{
     LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, SideFade, Size, Style,
     StyleRefinement, TextStyle, WeakEntity,
 };
-use crate::{Empty, Window};
+use crate::{Empty, Enclosing, Window};
 use anyhow::Result;
 use gpui_util::collections::FxHashSet;
 use refineable::Refineable;
@@ -328,12 +328,34 @@ impl<V: View> ViewElement<V> {
 struct ViewElementState {
     /// Not in upstream: the draw the ranges below were last true in.
     drawn: u64,
+    /// Not in upstream: the draw its contents are from.
+    rendered: u64,
+    /// Not in upstream: the contents of the cached view around it that it was drawn with, by the draw they
+    /// are from, and where that view began then.
+    within: Option<(u64, PrepaintStateIndex, PaintIndex)>,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
+}
+
+impl ViewElementState {
+    /// Not in upstream: where it is in the frame before. While the view around it was drawn from cache nobody
+    /// moved its ranges along, but it is still in the same place in that view.
+    fn place(&self, window: &Window) -> Option<(Range<PrepaintStateIndex>, Range<PaintIndex>)> {
+        if self.drawn + 1 == window.draws {
+            return Some((self.prepaint_range.clone(), self.paint_range.clone()));
+        }
+        let (drawn_with, prepaint, paint) = self.within.as_ref()?;
+        let (rendered, to_prepaint, to_paint) = window.enclosing.as_ref()?.was.as_ref()?;
+        (drawn_with == rendered).then_some(())?;
+        Some((
+            PrepaintStateIndex::carry(&self.prepaint_range, prepaint, to_prepaint)?,
+            PaintIndex::carry(&self.paint_range, paint, to_paint)?,
+        ))
+    }
 }
 
 struct ViewElementCacheKey {
@@ -558,8 +580,15 @@ fn prepaint_view(
                 let opacity = window.element_opacity();
                 let side_fades = window.next_frame.scene.side_fades.clone();
 
+                let place = element_state.as_ref().and_then(|state| state.place(window));
+                let within = window
+                    .enclosing
+                    .as_ref()
+                    .map(|view| (view.rendered, view.prepaint.clone(), PaintIndex::default()));
+
                 // Opacity is compared by bits so that a NaN opacity still matches itself
                 // and the view keeps using its cache.
+                let last = element_state.as_ref().map(|state| state.rendered);
                 if let Some(mut element_state) = element_state
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
@@ -568,13 +597,22 @@ fn prepaint_view(
                     && element_state.cache_key.side_fades == side_fades
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
-                    // While the view it is in was drawn from cache, nobody moved its ranges along.
-                    && (!window.rerendering
-                        || kept && element_state.drawn + 1 == window.draws)
+                    && (!window.rerendering || kept)
+                    && let Some((prepaint_range, paint_range)) =
+                        place.clone().or_else(|| {
+                            (!window.rerendering).then(|| {
+                                (
+                                    element_state.prepaint_range.clone(),
+                                    element_state.paint_range.clone(),
+                                )
+                            })
+                        })
                 {
                     element_state.drawn = window.draws;
+                    element_state.within = within;
+                    element_state.paint_range = paint_range;
                     let prepaint_start = window.prepaint_index();
-                    window.reuse_prepaint(element_state.prepaint_range.clone());
+                    window.reuse_prepaint(prepaint_range);
                     cx.entities
                         .extend_accessed(element_state.accessed_entities.iter().copied());
                     let prepaint_end = window.prepaint_index();
@@ -585,6 +623,15 @@ fn prepaint_view(
 
                 let rerendering = mem::replace(&mut window.rerendering, true);
                 let prepaint_start = window.prepaint_index();
+                let enclosing = window.enclosing.replace(Enclosing {
+                    rendered: window.draws,
+                    bounds,
+                    prepaint: prepaint_start.clone(),
+                    paint: PaintIndex::default(),
+                    was: last
+                        .zip(place)
+                        .map(|(rendered, (prepaint, paint))| (rendered, prepaint, paint)),
+                });
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
                     element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
@@ -594,11 +641,14 @@ fn prepaint_view(
 
                 let prepaint_end = window.prepaint_index();
                 window.rerendering = rerendering;
+                window.enclosing = enclosing;
 
                 (
                     Some(element),
                     ViewElementState {
                         drawn: window.draws,
+                        rendered: window.draws,
+                        within,
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -648,6 +698,14 @@ fn paint_view(
 
                     let paint_start = window.paint_index();
                     let opacity = window.element_opacity();
+                    if let Some((drawn_with, _, paint)) = &mut element_state.within
+                        && let Some(view) = &window.enclosing
+                        && view.rendered == *drawn_with
+                    {
+                        *paint = view.paint.clone();
+                    } else {
+                        element_state.within = None;
+                    }
 
                     // Prepaint can only predict the opacity paint applies: an ancestor's
                     // hover or drag-over style depends on this frame's hit test, which
@@ -656,10 +714,18 @@ fn paint_view(
                     // redrawn on the next frame.
                     if let Some(element) = element {
                         let rerendering = mem::replace(&mut window.rerendering, true);
+                        let enclosing = window.enclosing.replace(Enclosing {
+                            rendered: element_state.rendered,
+                            bounds: element_state.cache_key.bounds,
+                            prepaint: element_state.prepaint_range.start.clone(),
+                            paint: paint_start.clone(),
+                            was: None,
+                        });
                         let ((), accessed_entities) =
                             cx.detect_accessed_entities(|cx| element.paint(window, cx));
                         element_state.accessed_entities.extend(accessed_entities);
                         window.rerendering = rerendering;
+                        window.enclosing = enclosing;
                         element_state.cache_key.opacity = opacity;
                     } else {
                         window.reuse_paint(element_state.paint_range.clone());

@@ -116,6 +116,31 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     params: id,
   },
 
+  /* ── Local speech-to-text ──────────────────────────────────────────────── */
+  {
+    name: "local_speech_status",
+    title: "Local speech models",
+    description: "The speech-to-text models that run on the server itself: whether each is stopped, installing, starting or ready, how far it is, and why it last failed.",
+    method: "GET",
+    path: "/api/local-speech",
+  },
+  {
+    name: "local_speech_start",
+    title: "Start a local speech model",
+    description: "Bring a local speech model up ahead of use. A recording starts its model by itself, so this only saves the wait. Answers at once; local_speech_status says how far it is.",
+    method: "POST",
+    path: "/api/local-speech/:id/start",
+    params: id,
+  },
+  {
+    name: "local_speech_stop",
+    title: "Stop a local speech model",
+    description: "Stop a local speech model and give its memory back. The next recording starts it again.",
+    method: "POST",
+    path: "/api/local-speech/:id/stop",
+    params: id,
+  },
+
   /* ── Profiles (providers) ──────────────────────────────────────────────── */
   {
     name: "profiles_list",
@@ -349,7 +374,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     name: "library_create",
     title: "Add a library row",
     description:
-      "Create a row: an MCP server ({type:\"stdio\"|\"http\"|\"builtin\", name, ...}), a skill ({source:\"external\", name, path, description?} for a directory that already exists on the server, or {source:\"managed\", name, description, content, files?} to author one here), a command ({name, description, content, argumentHint?}), a persona ({name, prompt, description?, sortOrder?}), or a model prompt.",
+      "Create a row: an MCP server ({type:\"stdio\"|\"http\"|\"builtin\", name, group?, ...}; servers of one `group` are listed together), a skill ({source:\"external\", name, path, description?} for a directory that already exists on the server, or {source:\"managed\", name, description, content, files?} to author one here), a command ({name, description, content, argumentHint?}), a persona ({name, prompt, description?, sortOrder?}), or a model prompt.",
     method: "POST",
     path: "/api/:resource",
     params: resource,
@@ -874,6 +899,16 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     data: true,
   },
   {
+    name: "signals_delete",
+    title: "Delete a signal",
+    description: "Delete a signal, by id or slug, with its versions, runs and history. Refused (409) while it has live runs or another signal runs it as a subflow, unless `force` is \"1\": then its live runs are cancelled first. A signal's own Agent turn needs `force` to delete it, because that run is live; the turn itself carries on.",
+    method: "DELETE",
+    path: "/api/signals/:id",
+    params: id,
+    query: { force: z.enum(["1"]).optional().describe("Pass \"1\" to delete it even with live runs or a signal that runs it.") },
+    destructive: true,
+  },
+  {
     name: "signals_trigger_secret",
     title: "Set a webhook trigger's credential",
     description: "Mint or replace a webhook trigger's credential: {kind: token | hmac, secret?}. Without `secret` a new one is generated and returned once; an hmac trigger may be given the secret its sender generated (ClickUp), which is not echoed. Answers the trigger's path, /sg/<slug>/<triggerId>. Replacing it breaks the sender's old one.",
@@ -1111,6 +1146,23 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     params: id,
     query: { before: z.number().int().min(0).describe("Return events older than this seq.") },
     readOnly: true,
+  },
+  {
+    name: "threads_message",
+    title: "Message a thread",
+    description: "Say something to a thread's agent ({text}), as a person typing there would. A running turn takes it in at its next step, an idle thread starts a turn. Answers once it is sent, not once it is answered: read the thread for that.",
+    method: "POST",
+    path: "/api/sessions/:id/message",
+    params: id,
+    data: true,
+  },
+  {
+    name: "threads_stop",
+    title: "Stop a thread's turn",
+    description: "Cancel the turn a thread's agent is running. What it did so far stays. Answers {stopped: false} when nothing was running.",
+    method: "POST",
+    path: "/api/sessions/:id/stop",
+    params: id,
   },
   {
     name: "threads_pending_list",

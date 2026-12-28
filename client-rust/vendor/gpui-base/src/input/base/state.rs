@@ -1063,7 +1063,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                 }
             }),
             // Observe the blink cursor to repaint the view when it changes.
-            cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
+            // Not in upstream: `focus` starts it at once, and an input that loses the focus again
+            // before a frame was drawn with it is never told of a blur. It would blink for good.
+            cx.observe_in(&blink_cursor, window, |input, blink_cursor, window, cx| {
+                if !input.focus_handle.is_focused(window) && !M::is_context_menu_open(input, cx) {
+                    blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+                }
+                cx.notify();
+            }),
             // Blink the cursor when the window is active, pause when it's not.
             cx.observe_window_activation(window, |input, window, cx| {
                 if !window.is_window_active() {
@@ -1399,8 +1406,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.placeholder = placeholder.into();
-        cx.notify();
+        // Not in upstream, here and in the two setters below: nothing is said when nothing changes. A
+        // view that sets these while it is drawn would be drawn again in every frame after that.
+        let placeholder = placeholder.into();
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
     }
 
     /// Find which line and sub-line the given offset belongs to, along with the position within that sub-line.
@@ -1685,8 +1697,10 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub fn set_submit_on_enter(&mut self, submit: bool, cx: &mut Context<Self>) {
-        self.submit_on_enter = submit;
-        cx.notify();
+        if self.submit_on_enter != submit {
+            self.submit_on_enter = submit;
+            cx.notify();
+        }
     }
 
     /// Set the action a software keyboard shows on its enter key, like Search
@@ -3669,11 +3683,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Clamp the deferred target into the same safe range that
         // `update_scroll_offset` enforces on persist, so paint never shows an
         // over-scrolled frame before the post-paint clamp pulls it back.
-        target_y_f64 = super::element::clamp_vertical_scroll_offset_f64(
-            target_y_f64,
-            self.content_height_f64(),
-            f64::from(f32::from(self.input_bounds.size.height)),
+        //
+        // Against this text's rows, not the last frame's: a set that grew the
+        // text (`set_value`), or a rewrap at a new width, has its rows counted
+        // already and the recorded height is still the old one's. Clamping
+        // against that pins the caret's scroll to 0, and the next paint takes
+        // the deferred value as given, so the tail is never revealed.
+        let viewport = f64::from(f32::from(bounds.size.height));
+        let empty_bottom = super::element::empty_bottom_height(
+            self.is_code_editor(),
+            self.scroll_beyond_last_line,
+            bounds.size.height,
+            line_height,
         );
+        let content =
+            self.display_map.display_row_count() as f64 * line_height_f64 + f64::from(f32::from(empty_bottom));
+        let height = content.max(viewport);
+        target_y_f64 = super::element::clamp_vertical_scroll_offset_f64(target_y_f64, height, viewport);
         scroll_offset.x = scroll_offset.x.min(px(0.));
         scroll_offset.y = px(target_y_f64 as f32);
         self.deferred_scroll_offset = Some(scroll_offset);
@@ -8573,6 +8599,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_input_that_lost_focus_before_a_frame_does_not_blink(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        cx.update(crate::init);
+        let mut inputs = Vec::new();
+        cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            // As a layout with several message boxes opens: each takes the focus from the last.
+            for _ in 0..2 {
+                let input = cx.new(|cx| crate::input::InputState::new(window, cx));
+                input.update(cx, |state, cx| state.focus(window, cx));
+                inputs.push(input);
+            }
+            gpui::EmptyView
+        });
+        cx.run_until_parked();
+
+        let counts: Vec<_> = inputs.iter().map(|_| Rc::new(Cell::new(0))).collect();
+        let _subscriptions: Vec<_> = cx.update(|cx| {
+            inputs
+                .iter()
+                .zip(&counts)
+                .map(|(input, count)| {
+                    let count = count.clone();
+                    cx.observe(input, move |_, _| count.set(count.get() + 1))
+                })
+                .collect()
+        });
+        for _ in 0..4 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        }
+
+        assert_eq!(counts[0].get(), 0, "it blinks without the focus");
+        assert!(counts[1].get() > 0, "the one with the focus stopped blinking");
+    }
+
+    #[gpui::test]
     fn test_set_value_on_unfocused_input_stays_quiet(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
 
@@ -9005,6 +9069,61 @@ mod tests {
         cx.update(|_, cx| input.update(cx, |state, cx| state.set_auto_grow(1, 4, cx)));
         cx.run_until_parked();
         cx.update(|_, cx| input.read_with(cx, |state, _| assert_eq!(state.mode.rows(), 4)));
+    }
+
+    /// Regression test: a capped auto-grow box given more text than it shows
+    /// scrolls to the caret. `scroll_to` clamped its target against the height
+    /// the last frame recorded, which was still the old text's, so the deferred
+    /// scroll was pinned at 0 and the tail was never revealed.
+    #[gpui::test]
+    fn a_capped_auto_grow_textarea_reveals_the_caret_after_setting_long_text(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut input = None;
+        let window = cx.open_window(size(px(240.), px(600.)), |window, cx| {
+            cx.set_global(Theme::default());
+            let state = cx.new(|cx| crate::input::TextareaState::new(window, cx).auto_grow(1, 4));
+            input = Some(state.clone());
+            // The shape a message box has: as tall as its rows, not the window.
+            FittedHarness(state)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let input = input.unwrap();
+
+        // A short first text, so the frame's height is its own and the box fits it.
+        cx.update(|window, cx| input.update(cx, |state, cx| state.set_value("hello", window, cx)));
+        cx.run_until_parked();
+
+        // The composer's own path: the text is replaced and the caret put at its end.
+        let text = long_text();
+        let end = text.len();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_selected_range(end..end, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        input.read_with(&cx, |state, _| {
+            let rows = state.display_map().display_row_count();
+            assert!(rows > 4, "the text must overflow the four rows shown: {rows}");
+            let last = state.display_map().buffer_line_count() - 1;
+            let seen = state.visible_row_range().expect("the box has been laid out");
+            assert!(
+                seen.contains(&last),
+                "the last line {last} must be in sight, saw {seen:?}"
+            );
+            assert!(state.scroll_offset().y < px(0.), "it scrolled to the caret");
+        });
+    }
+
+    /// A textarea as tall as the rows it grows to, like a message box.
+    struct FittedHarness(Entity<crate::input::TextareaState>);
+
+    impl Render for FittedHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(240.)).child(crate::input::Textarea::new(&self.0))
+        }
     }
 
     /// Regression test: `scroll_to` at end-of-buffer must produce a deferred
@@ -16849,9 +16968,59 @@ impl InputBaseState<crate::input::TextareaMode> {
     }
 
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {
+        let was = self.mode.is_auto_grow().then(|| (self.mode.rows(), self.mode.min_rows(), self.mode.max_rows()));
         self.mode = LayoutMode::auto_grow(min_rows, max_rows.max(min_rows));
         self.mode.update_auto_grow(&self.display_map);
+        if was != Some((self.mode.rows(), self.mode.min_rows(), self.mode.max_rows())) {
+            cx.notify();
+        }
+    }
+
+    /// Paint `text` as ghost text at the caret — never part of the value or the undo history, and never
+    /// a token. The owner decides when it is still true; anything that edits the text, moves the caret,
+    /// loses focus or presses Escape drops it.
+    pub fn set_inline_completion(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.inline_completion() == text.as_deref() {
+            return;
+        }
+        self.extras.inline_completion = text.map(|text| lsp_types::InlineCompletionItem {
+            insert_text: text.to_string(),
+            filter_text: None,
+            range: None,
+            command: None,
+            insert_text_format: None,
+        });
         cx.notify();
+    }
+
+    /// The ghost text currently drawn at the caret, if any.
+    pub fn inline_completion(&self) -> Option<&str> {
+        self.extras.inline_completion.as_ref().map(|item| item.insert_text.as_str())
+    }
+
+    /// Drop the ghost without asking anyone.
+    pub fn clear_inline_completion(&mut self, cx: &mut Context<Self>) {
+        if self.extras.inline_completion.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether a ghost is drawn at the caret.
+    pub fn has_inline_completion(&self) -> bool {
+        self.extras.inline_completion.is_some()
+    }
+
+    /// Take the ghost into the text at the caret, as a silent edit: the value becomes the message the
+    /// owner already reads, and no completion provider is asked to run on it.
+    pub fn accept_inline_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(item) = self.extras.inline_completion.take() else {
+            return false;
+        };
+        cx.notify();
+        let cursor = self.cursor();
+        let range_utf16 = self.range_to_utf16(&(cursor..cursor));
+        self.replace_text_in_range_silent(Some(range_utf16), &item.insert_text, window, cx);
+        true
     }
 
     /// Set the number of rows for the multi-line Textarea.

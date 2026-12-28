@@ -2,7 +2,7 @@
 //! the keys do is the web client's `PathInput` (`client/src/components/ui/suggesting-input.tsx`).
 
 use crate::{
-    i,
+    coming, i,
     motion::{Glider, Ground},
     pages::{failed, fetch},
     store::store,
@@ -187,8 +187,8 @@ impl FolderInput {
             .overflow_hidden()
             .child(self.glider.ground(Ground::new(c.lift, 10.)))
             .child(
-                div().id("folders").role(Role::ListBox).aria_label("Folders on the server").flex().flex_col().p(px(5.)).max_h(gpui_kit::px(below.clamp(LEAST, TALL))).overflow_y_scroll().track_scroll(&self.scroll).children(lines).when(none, |d| {
-                    let words = if waiting { "Loading\u{2026}" } else if blank { "Type a path on the server." } else { "Nothing here." };
+                div().id("folders").role(Role::ListBox).aria_label("Folders on the server").flex().flex_col().p(px(5.)).max_h(gpui_kit::px(below.clamp(LEAST, TALL))).overflow_y_scroll().track_scroll(&self.scroll).children(lines).when(waiting, |d| d.children(coming::names("folder-coming", 5, px(32.), &c))).when(none && !waiting, |d| {
+                    let words = if blank { "Type a path on the server." } else { "Nothing here." };
                     d.child(div().px(px(10.)).py(px(7.)).text_size(px(13.)).text_color(c.muted_fg).child(words))
                 }),
             )

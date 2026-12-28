@@ -11,19 +11,24 @@
  * a throw) is no pick, said with a reason.
  */
 import assert from "node:assert/strict";
+import sharp from "sharp";
 import { createAheadCache, factsKey, type AheadFacts } from "../src/classify/ahead.js";
 import { questionGate, typedText, worthClassifying } from "../src/classify/gate.js";
+import { MAX_PICTURE_SIDE, shrinkPicture } from "../src/classify/images.js";
 import { judgeChoice, type DecisionThresholds } from "../src/classify/judge.js";
 import { KEEP_LABEL, cannotTake, modelCandidates, modelQuestion } from "../src/classify/model.js";
 import { NONE_LABEL, PERSONA_WORDS, personaQuestion } from "../src/classify/persona.js";
 import { STAY_LABEL, describeProject, projectQuestion, readmeHead } from "../src/classify/project.js";
 import { classifyFirstMessage, classifyState, type DraftFacts, type PipelineDeps } from "../src/classify/pipeline.js";
 import { NEEDS_INPUT_MIN, classifyTurnEnd, closingLine, readableProse, type TurnEndDeps } from "../src/classify/turn-end.js";
+import { BACKGROUND_MIN, classifyLongCommand, commandLabel, type LongCommandDeps } from "../src/classify/long-command.js";
+import { CommandWatch } from "../src/command-watch.js";
 import type { ModelDef } from "../src/db/index.js";
 import type { DecisionCall, DecisionResult } from "../src/decide.js";
 import { HttpError } from "../src/http-error.js";
 import { personaSwitchBlock } from "../src/personas.js";
 import type { Profile } from "../src/profiles.js";
+import type { SessionUpdate } from "../src/protocol.js";
 import { DECISION_DEFAULTS } from "../src/side-models.js";
 
 const personas = [
@@ -118,6 +123,7 @@ const deps = (answers: DecisionResult["answers"] | Error): PipelineDeps => ({
   },
   lane: async () => ({ profile, model: "judge" }),
   combine: async () => true,
+  images: async () => false,
   personas: async () => personas,
   thresholds: async (name) => DECISION_DEFAULTS[name],
 });
@@ -230,11 +236,91 @@ assert.match(partial.model.said ?? "", /no decision model is available/);
 assert.equal(partial.persona.picked, "writer");
 assert.equal(calls.length, 1);
 
+/* ── The pictures attached to it ── */
+const eyes = {
+  ...profile,
+  id: "eyes",
+  models: [...models, { id: "seer", label: "Seer", reasoningEfforts: [], kind: "decision", wire: "gemini", modalities: ["text", "image"] }],
+} as Profile;
+const picture = { mimeType: "image/jpeg", data: "AAAA" };
+let shrunk = 0;
+const shot: DraftFacts = { ...base, image: true, pictures: async () => (shrunk++, [picture]) };
+const seeing = (on = true, lane: PipelineDeps["lane"] = async () => ({ profile: eyes, model: "seer" })): PipelineDeps => ({
+  ...deps({ persona: { choice: { writer: 0.9, none: 0.1 } }, model: { choice: { big: 0.9, keep: 0.1 } } }),
+  images: async () => on,
+  lane,
+});
+const ask = async (facts: DraftFacts, using: PipelineDeps) => {
+  calls.length = 0;
+  shrunk = 0;
+  return await classifyFirstMessage(facts, {}, using);
+};
+
+await ask(shot, seeing());
+assert.deepEqual(calls[0]!.images, [picture]);
+assert.equal(shrunk, 1, "made small once for every question");
+// The switch is off, or the model reads no images: the call is the one it always was.
+for (const using of [seeing(false), seeing(true, async () => ({ profile, model: "judge" }))]) {
+  await ask(shot, using);
+  assert.equal("images" in calls[0]!, false);
+  assert.equal(calls[0]!.state, classifyState("harness", base.text));
+  assert.equal(shrunk, 0, "nothing is read that will not be sent");
+}
+// Too few words, or none, are asked about when the picture is shown.
+for (const text of ["fix this", "", "@src/a.ts"]) {
+  const got = await ask({ ...shot, text }, seeing());
+  assert.equal(got.persona.picked, "writer", JSON.stringify(text));
+}
+await ask({ ...shot, text: "" }, seeing());
+assert.match(String(calls[0]!.state), /No words/);
+// And only then: every way it is not shown leaves them as they were.
+for (const [why, facts, using] of [
+  ["off", shot, seeing(false)],
+  ["a text-only model", shot, seeing(true, async () => ({ profile, model: "judge" }))],
+  ["no model at all", shot, seeing(true, async () => null)],
+  ["a picture that cannot be read", { ...shot, pictures: async () => [] }, seeing()],
+] as const) {
+  const few = await ask({ ...facts, text: "fix this" }, using);
+  assert.equal(few.persona.said, "not classified — the message is too short", why);
+  const none = await ask({ ...facts, text: "" }, using);
+  assert.deepEqual(none.persona, { picked: null, said: null }, why);
+  assert.equal(calls.length, 0, why);
+}
+for (const text of ["/review", "!ls"]) {
+  await ask({ ...shot, text }, seeing());
+  assert.deepEqual([calls.length, Number(shrunk)], [0, 0], `${text} stays a command`);
+}
+// Two models, one of which reads images: only it is sent them, and only it can go on few words.
+const mixed = seeing(true, async (q) => (q === "persona" ? { profile: eyes, model: "seer" } : { profile, model: "judge" }));
+await ask(shot, mixed);
+assert.deepEqual(calls.map((c) => [c.model, c.images?.length ?? 0]).sort(), [["judge", 0], ["seer", 1]]);
+const half = await ask({ ...shot, text: "fix this" }, mixed);
+assert.equal(half.persona.picked, "writer");
+assert.match(half.model.said ?? "", /too short/);
+// Making them small is paid for out of the call's own time.
+await classifyFirstMessage({ ...shot, pictures: async () => (await new Promise((r) => setTimeout(r, 40)), [picture]) }, { timeoutMs: 1_000 }, seeing());
+assert.ok(calls.at(-1)!.timeoutMs! <= 965, String(calls.at(-1)!.timeoutMs));
+
+const wide = await sharp({ create: { width: 3000, height: 1500, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+  .withExif({ IFD0: { Copyright: "secret-place" } })
+  .png()
+  .toBuffer();
+const small = await shrinkPicture(wide);
+const smallBytes = Buffer.from(small.data, "base64");
+const seen = await sharp(smallBytes).metadata();
+assert.deepEqual([small.mimeType, seen.format, seen.width, seen.height], ["image/jpeg", "jpeg", MAX_PICTURE_SIDE, MAX_PICTURE_SIDE / 2]);
+assert.ok(!seen.exif && !smallBytes.includes("secret-place"), "what a photo says about itself stays here");
+assert.ok((await sharp(smallBytes).stats()).channels.every((c) => c.mean > 250), "nothing behind it reads as white, not black");
+const tiny = await shrinkPicture(await sharp({ create: { width: 40, height: 20, channels: 3, background: "red" } }).png().toBuffer());
+assert.equal((await sharp(Buffer.from(tiny.data, "base64")).metadata()).width, 40, "a small one is not made larger");
+await assert.rejects(shrinkPicture(Buffer.from("not a picture")));
+
 /* ── Ahead of the send ── */
-const facts: AheadFacts = { profileId: "p", agentId: "a", projectId: "j", draftModel: "", draftPersonaId: null, text: "hello there world", image: false };
+const facts: AheadFacts = { profileId: "p", agentId: "a", projectId: "j", draftModel: "", draftPersonaId: null, text: "hello there world", images: [] };
 assert.equal(factsKey(facts), factsKey({ ...facts, text: "  hello there world  " }), "whitespace at the ends is not a different message");
 assert.notEqual(factsKey(facts), factsKey({ ...facts, draftModel: "big" }));
-assert.notEqual(factsKey(facts), factsKey({ ...facts, image: true }));
+assert.notEqual(factsKey(facts), factsKey({ ...facts, images: ["one"] }));
+assert.notEqual(factsKey({ ...facts, images: ["one"] }), factsKey({ ...facts, images: ["two"] }), "another picture is another message");
 
 const answer = (tag: string) => ({
   persona: { picked: tag, said: tag },
@@ -374,5 +460,53 @@ const turnRefused = await classifyTurnEnd("Which one?", turnDeps(new HttpError("
 assert.ok(!turnRefused.needsInput && turnRefused.failed, "a refusal is the plain notice, flagged");
 const garbage = await classifyTurnEnd("Which one?", turnDeps({ score: 3 }));
 assert.ok(!garbage.needsInput && garbage.failed, "an answer with no probability is no verdict");
+
+/* ── A command that has run for a minute: does it have to be waited for? ── */
+const longCalls: DecisionCall[] = [];
+const longDeps = (answer: DecisionResult["answers"][string] | Error, lane = true): LongCommandDeps => ({
+  lane: async () => (lane ? { profile, model: "judge" } : null),
+  call: async (_p, call) => {
+    longCalls.push(call);
+    if (answer instanceof Error) throw answer;
+    return { answers: { background: answer }, model: "judge" };
+  },
+});
+const devServer = { command: "pnpm dev", description: "Start the dev server", ranMs: 90_000 };
+assert.equal((await classifyLongCommand(devServer, longDeps({ probability: BACKGROUND_MIN }))).background, true);
+assert.equal(longCalls[0]!.questions.background?.type, "noul", "one noul question");
+assert.match(String(longCalls[0]!.state), /90 seconds[\s\S]*Start the dev server[\s\S]*pnpm dev/);
+const mustWait = await classifyLongCommand(devServer, longDeps({ probability: BACKGROUND_MIN - 0.01 }));
+assert.ok(!mustWait.background && !mustWait.failed, "under the minimum nobody is told");
+longCalls.length = 0;
+const longNoLane = await classifyLongCommand(devServer, longDeps({ probability: 1 }, false));
+assert.ok(!longNoLane.background && !longNoLane.failed && longCalls.length === 0, "no lane is no call");
+for (const broken of [new HttpError("429", 502), { score: 3 }]) {
+  const got = await classifyLongCommand(devServer, longDeps(broken));
+  assert.ok(!got.background && got.failed, "a refusal or an unreadable answer is no advice, flagged");
+}
+assert.equal(commandLabel(devServer), "Start the dev server");
+assert.equal(commandLabel({ command: "make \\\n  all" }), "make \\ all");
+assert.equal(commandLabel({ command: "x".repeat(400) }).length, 120);
+
+const told: { id: string; command: string; running: () => boolean }[] = [];
+const watch = new CommandWatch((c, running) => told.push({ id: c.toolCallId, command: c.command, running }), async () => 20);
+const say = (toolCallId: string, more: Record<string, unknown>) =>
+  watch.onUpdate({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", ...more } as SessionUpdate);
+const movable = { _meta: { daedalus: { canBackground: true } } };
+const pause = () => new Promise((r) => setTimeout(r, 60));
+for (const id of ["stays", "ends", "unmarked"]) say(id, { rawInput: { command: `run ${id}` } });
+say("stays", movable);
+say("stays", movable);
+say("ends", movable);
+say("ends", { status: "completed" });
+await pause();
+assert.deepEqual(told.map((t) => [t.id, t.command]), [["stays", "run stays"]], "only a marked command that still runs, once");
+assert.equal(told[0]!.running(), true);
+say("stays", { status: "completed" });
+assert.equal(told[0]!.running(), false, "a command that ended while the model was asked is not offered");
+say("cleared", { rawInput: { command: "run cleared" }, ...movable });
+watch.clear();
+await pause();
+assert.equal(told.length, 1, "the turn's end stops the clock");
 
 console.log("classify: ok");

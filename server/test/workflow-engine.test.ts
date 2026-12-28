@@ -865,6 +865,9 @@ interface Rig {
   emitted: unknown[];
   retired: unknown[];
   stepCalls: StepCall[];
+  /** Child threads `manager.get` knows, by id. */
+  children: Map<string, unknown>;
+  manager: Record<string, unknown>;
   /** Resolve the step named `name`. */
   finish(name: string, output?: unknown): void;
 }
@@ -877,6 +880,7 @@ function rig(o: { stepMode?: "pending" | "auto"; scheduler?: { acquire: FlowSche
   const retired: unknown[] = [];
   const stepCalls: StepCall[] = [];
   const waiting = new Map<string, (v: unknown) => void>();
+  const children = new Map<string, unknown>();
   const parent: Record<string, unknown> = {
     id: "parent-1",
     projectId: "proj",
@@ -889,9 +893,9 @@ function rig(o: { stepMode?: "pending" | "auto"; scheduler?: { acquire: FlowSche
     deletedAt: null,
     worktree: null,
   };
-  const manager = {
+  const manager: Record<string, unknown> = {
     ready: Promise.resolve(),
-    get: (id: string) => (id === "parent-1" ? parent : undefined),
+    get: (id: string) => (id === "parent-1" ? parent : children.get(id)),
     setRunsActive: (id: string, active: boolean) => void runsActive.push([id, active]),
     emitOn: (_id: string, event: unknown) => void emitted.push(event),
     retire: (child: unknown) => void retired.push(child),
@@ -911,8 +915,9 @@ function rig(o: { stepMode?: "pending" | "auto"; scheduler?: { acquire: FlowSche
     lookups: { project: async () => ({ id: "proj", cwd: tmpdir() }) as never, profile: async () => ({ id: "prof" }) },
     notify: (_id, text) => void notes.push(text),
     ...(o.unwindMs ? { unwindMs: o.unwindMs } : {}),
+    noticeMs: 5,
   });
-  return { engine, store, parent, runsActive, notes, emitted, retired, stepCalls, finish: (name, out = `out:${name}`) => waiting.get(name)?.(out) };
+  return { engine, store, parent, runsActive, notes, emitted, retired, stepCalls, children, manager, finish: (name, out = `out:${name}`) => waiting.get(name)?.(out) };
 }
 
 const SCRIPT = META + "return await agent('hello', {label: 'one'});";
@@ -1030,6 +1035,136 @@ await test("B9 a wait() during finalize waits for the end and is told, so the no
   const second = await r.engine.start(r.parent as never, { script: SCRIPT + " ", notify: true });
   await until(() => e.runs.get(second.id)!.settled, "second run to settle");
   assert.equal(r.notes.length, 1);
+});
+
+await test("one child, one run: a continue naming an older run of a busy child is refused, not started on top", async () => {
+  const r = rig({ stepMode: "pending" });
+  const e = privately(r.engine);
+  r.children.set("child-subagent", { id: "child-subagent", parentSessionId: "parent-1" });
+  const first = await r.engine.subagent(r.parent as never, { prompt: "work" });
+  await until(() => r.stepCalls.length === 1, "the first run's step");
+  await tick(5);
+  r.finish("subagent");
+  await until(() => e.runs.get(first.id)!.settled, "the first run to settle");
+  const second = await r.engine.continueRun(r.parent as never, first.id, "more");
+  await until(() => r.stepCalls.length === 2, "the continue's step");
+  await tick(5);
+  // The older run HAS ended; what matters is that the child is busy.
+  await assert.rejects(r.engine.continueRun(r.parent as never, first.id, "and more"), (x: unknown) => x instanceof WorkflowError && x.status === 409 && x.message.includes(second.id));
+  assert.equal(r.stepCalls.length, 2, "nothing was started on the busy child");
+  r.finish("subagent");
+  await until(() => e.runs.get(second.id)!.settled, "the second run to settle");
+  const both = await Promise.allSettled([r.engine.continueRun(r.parent as never, first.id), r.engine.continueRun(r.parent as never, second.id)]);
+  assert.equal(both.filter((x) => x.status === "fulfilled").length, 1, "two continues at once: one gets the child");
+  r.engine.shutdown();
+});
+
+await test("a message to a running worker joins its turn, or waits for its next prompt; it never opens a second one", async () => {
+  const r = rig({ stepMode: "pending" });
+  const said: { id: string; text: string; opts: unknown }[] = [];
+  const child = { id: "child-subagent", parentSessionId: "parent-1", bridge: { promptActive: true, currentTurnId: "t1" } };
+  r.children.set(child.id, child);
+  r.manager.prompt = async (id: string, text: string, _peer: unknown, opts: unknown) => (said.push({ id, text, opts }), { turnId: "t1" });
+  const run = await r.engine.subagent(r.parent as never, { prompt: "work" });
+  await until(() => r.stepCalls.length === 1, "the step");
+  await tick(5);
+  const now = await r.engine.continueRun(r.parent as never, run.id, "look at b.ts too");
+  assert.equal(now.delivered, "now");
+  assert.equal(now.id, run.id, "the same run, not a new one");
+  assert.match(said[0]!.text, /look at b\.ts too/);
+  assert.deepEqual(said[0]!.opts, { steer: true, steerDelayMs: 0, keepClosed: true });
+  child.bridge.promptActive = false;
+  assert.equal((await r.engine.continueRun(r.parent as never, run.id, "later")).delivered, "next");
+  assert.equal(said.length, 1, "nothing is sent beside the step's own prompt");
+  child.bridge.promptActive = true;
+  r.manager.prompt = async () => ({ turnId: "t2" });
+  await assert.rejects(r.engine.continueRun(r.parent as never, run.id, "too late"), /finished before the message/);
+  await assert.rejects(r.engine.continueRun(r.parent as never, run.id), /still going/);
+  r.engine.shutdown();
+});
+
+await test("notifyOn tells the parent of a failure and a gate while the run goes on, in one message, and says it is not the end", async () => {
+  const r = rig();
+  const e = privately(r.engine);
+  const run = await r.engine.start(r.parent as never, { script: META + "await waitFor('go');", notify: true, notifyOn: ["gate"] });
+  await until(() => r.notes.length === 1, "the notice");
+  assert.match(r.notes[0]!, /<status>running<\/status>/);
+  assert.match(r.notes[0]!, /waiting for the signal "go"/);
+  assert.match(r.notes[0]!, /this is not its result|is not its result/);
+  await r.engine.signal("parent-1", run.id, "go", 1);
+  await until(() => e.runs.get(run.id)!.settled, "the run to settle");
+  assert.equal(r.notes.length, 2);
+  assert.match(r.notes[1]!, /<status>completed<\/status>/);
+});
+
+await test("dryRun checks a plan and starts nothing; a script that does not parse is refused before there is a run", async () => {
+  const r = rig();
+  const plan = await r.engine.plan(r.parent as never, { script: SCRIPT });
+  assert.equal(plan.steps, null);
+  await assert.rejects(r.engine.plan(r.parent as never, { definition: { name: "x", steps: [{ name: "a", prompt: "{{steps.b.output}}" }] } }), /does not depend on "b"/);
+  await assert.rejects(r.engine.start(r.parent as never, { script: META + "const x = ;" }), /does not parse/);
+  assert.equal(r.store.headers.size, 0);
+});
+
+await test("an edited plan built on an ended run re-runs only what changed", async () => {
+  const r = rig();
+  const e = privately(r.engine);
+  const plan = (b: string) => ({ name: "p", steps: [{ name: "a", prompt: "same" }, { name: "b", prompt: b }] });
+  const first = await r.engine.start(r.parent as never, { definition: plan("one") });
+  await until(() => !!e.runs.get(first.id)?.settled, "the first run");
+  assert.equal(r.stepCalls.length, 2);
+  const second = await r.engine.start(r.parent as never, { definition: plan("two"), resumeFromRunId: first.id });
+  await until(() => !!e.runs.get(second.id)?.settled, "the second run");
+  assert.deepEqual(r.stepCalls.slice(2).map((c) => c.name), ["b"]);
+  const view = (await r.engine.status(second.id))!;
+  assert.deepEqual(view.steps.map((s) => [s.name, !!s.reused]).sort(), [["a", true], ["b", false]]);
+});
+
+await test("a long result is shared out between its parts, so the last step is not the one that is lost", async () => {
+  const { excerpt } = await import("../src/workflows/excerpt.js");
+  const { notification } = await import("../src/workflows/engine.js");
+  const value = { steps: { read: "r".repeat(40_000), verdict: "SHIP IT" } };
+  const { text, cut } = excerpt(value, 8_192);
+  assert.ok(cut && text.length < 9_000);
+  assert.match(text, /\[verdict\]\nSHIP IT/);
+  assert.deepEqual(excerpt({ a: 1 }, 100), { text: '{\n  "a": 1\n}', cut: false });
+  const said = notification({ ...foldRun({ id: "r", name: "n", status: "completed", error: null, createdAt: 0, endedAt: 1, spec: specOf("") }, []), result: value });
+  assert.match(said, /SHIP IT/);
+  assert.match(said, /step: "NAME"/);
+});
+
+await test("a new option does not move the key of a call that does not use it", () => {
+  const plain = { prompt: "p", label: "l", phase: null };
+  assert.equal(keyFields(plain).length, 11, "the keys journaled before role and context existed");
+  assert.notEqual(callHash(keyFields({ ...plain, role: "small" })), callHash(keyFields(plain)));
+  assert.notEqual(callHash(keyFields({ ...plain, context: { files: ["a"] } })), callHash(keyFields(plain)));
+});
+
+await test("a wait whose caller went away does not count as the parent being told", async () => {
+  const r = rig({ stepMode: "pending" });
+  const e = privately(r.engine);
+  const run = await r.engine.start(r.parent as never, { script: SCRIPT, notify: true });
+  const gone = new AbortController();
+  const waited = r.engine.wait(run.id, 60_000, gone.signal);
+  gone.abort();
+  assert.equal((await waited)?.status, "running", "the abandoned wait ends at once");
+  await until(() => r.stepCalls.length === 1, "the step");
+  await tick(5);
+  r.finish("one");
+  await until(() => e.runs.get(run.id)!.settled, "the run to settle");
+  assert.equal(r.notes.length, 1, "so the outcome is sent as a notification");
+});
+
+await test("the loopback key speaks for one thread; the old shared key only for an adopted process", async () => {
+  const { derive } = await import("../src/loopback-secret.js");
+  const r = rig();
+  r.children.set("other", { id: "other", deletedAt: null });
+  const [, , , , key, id] = r.engine.urlFor({ id: "parent-1" }).split("/");
+  assert.equal(r.engine.resolveCaller(key!, id!)?.id, "parent-1");
+  assert.equal(r.engine.resolveCaller(key!, "other"), null, "the id in the path cannot be swapped");
+  assert.equal(r.engine.resolveCaller(derive("wf"), "parent-1"), null);
+  r.parent.adoptedProcess = true;
+  assert.equal(r.engine.resolveCaller(derive("wf"), "parent-1")?.id, "parent-1");
 });
 
 await test("B7 pause's status write is ordered before the run's final status", async () => {

@@ -1,11 +1,12 @@
 import { recordAgentCapabilities } from "./agent-capabilities.js";
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import * as acp from "./acp.js";
 import { createHash } from "node:crypto";
 import { agentOptions as agentOptionsTable, db } from "./db/index.js";
 import { AcpBridge, CLIENT_CAPABILITIES, type SessionNotification, agentStream, resolveAgentSpawn, spawnProcess } from "./acp-bridge.js";
 import { AcpPool, SINK, pool } from "./acp-connection.js";
 import { emptyLinks } from "./db/links.js";
+import { evictOptions, optionsGeneration, supersedeOptions } from "./option-cache.js";
 import { ensureProjectDir, materializeModelAllowlist, materializeWorkspace } from "./materialize.js";
 import { getConfig } from "./config.js";
 import { getAgent, modelAllowlistFor } from "./registry.js";
@@ -20,6 +21,10 @@ export const PROBE_TIMEOUT_MS = 25_000;
     the agent, so this is cheap — but an agent offering hundreds of models
     should not turn one probe into a hundred round trips. */
 const MAX_MODEL_SWEEP = 40;
+
+/** What the sweep leaves of `PROBE_TIMEOUT_MS` for the answer itself: an agent
+    that is slow to change models costs the rest of the sweep, not the probe. */
+const SWEEP_MARGIN_MS = 4_000;
 
 /** When an answer probed at `probedAt` stops standing — null for never
     (`agentOptionsTtlHours: 0`). The key catches every change the harness makes
@@ -47,6 +52,10 @@ export interface AgentOptions {
    * silently fail to reveal its effort selector.
    */
   byModel: Record<string, acp.SessionConfigOption[]>;
+  /** The models the sweep did not get to — too many, or out of time. What they
+      bring with them is unknown, which is not the same as nothing: a model the
+      agent would not select is in neither place. */
+  unswept?: string[];
   /**
    * What the runtime can carry in a prompt — the agent's half of the
    * attachment decision (delivery.ts).
@@ -104,8 +113,11 @@ function flattenChoices(option: acp.SessionConfigOption): { value: string }[] {
 }
 
 /** In-flight probes, keyed like the cache. Two tabs opening the same menu at
-    once must not spawn two agents — the second waits on the first's answer. */
-const inflight = new Map<string, Promise<ProbedOptions>>();
+    once must not spawn two agents — the second waits on the first's answer,
+    unless something evicted that answer meanwhile (`option-cache.ts`), or the
+    second is a refresh and the first is not: it was pressed to get past exactly
+    what the first one is reading. */
+const inflight = new Map<string, { generation: string; refresh: boolean; answer: Promise<ProbedOptions> }>();
 
 /* `PROBE_SHAPE` is hashed in too: it names the client capabilities the answer
    was given under. Answers cached before the probe declared AIR's
@@ -123,15 +135,22 @@ const PROBE_SHAPE = "air-recommended-2-commands";
  * catalog invalidates the sibling profiles whose allowlist it widens, where
  * `updateProfile`'s own eviction only reaches the profile that was edited.
  *
+ * And so does the profile as it was read: a request that read it just before a
+ * save asks with the old endpoint after the eviction, and must not answer for
+ * the new one.
+ *
  * Hashed, not spelled out: a union of forty gateway ids is not a database key,
  * and the list itself is on the row's answer anyway. The prefix stays
- * `<profileId>:<agentId>:` because both evictions match on it with LIKE.
+ * `<profileId>:<agentId>:` because both evictions match on it.
  */
-const cacheKey = (profile: Profile, agentId: string, project: Project, allowlist: string[]) =>
-  `${profile.id}:${agentId}:${project.cwd}:${createHash("sha1")
-    .update([PROBE_SHAPE, ...[...allowlist].sort()].join("\0"))
+const keyPrefix = (profile: Profile, agentId: string, project: Project) => `${profile.id}:${agentId}:${project.cwd}:`;
+const cacheKey = (profile: Profile, agentId: string, project: Project, allowlist: string[]) => {
+  const { baseUrl, apiKey, models, defaultModel, smallModel, agents } = profile;
+  return `${keyPrefix(profile, agentId, project)}${createHash("sha1")
+    .update(JSON.stringify([PROBE_SHAPE, [...allowlist].sort(), baseUrl, apiKey, models, defaultModel, smallModel, agents[agentId]]))
     .digest("hex")
-    .slice(0, 8)}`;
+    .slice(0, 12)}`;
+};
 
 /** The `availableModels` a probe of this pair would spawn behind — empty for
     every agent that does not build its picker from one. */
@@ -156,7 +175,8 @@ export async function probeAgentOptions(
   profile: Profile,
   agentId: string,
   project: Project,
-  { refresh = false } = {},
+  /** `sweepMs`: how long the model sweep may take, for a test that cannot wait. */
+  { refresh = false, sweepMs = PROBE_TIMEOUT_MS - SWEEP_MARGIN_MS } = {},
 ): Promise<ProbedOptions> {
   const allowlist = await allowlistFor(profile, agentId);
   const key = cacheKey(profile, agentId, project, allowlist);
@@ -171,27 +191,38 @@ export async function probeAgentOptions(
       return { ...(hit.options as AgentOptions), expiresAt: expires ?? null };
     }
   }
+  const present = () => optionsGeneration(profile.id, agentId, key);
   const running = inflight.get(key);
-  if (running) return running;
+  if (running && running.generation === present() && (running.refresh || !refresh)) return running.answer;
+  if (refresh) supersedeOptions(key);
 
-  const run = runProbe(profile, agentId, project, allowlist)
+  const generation = present();
+  const answer = runProbe(profile, agentId, project, allowlist, Date.now() + sweepMs)
     .then(async (options) => {
-      const row = { key, options, probedAt: Date.now() };
+      const probedAt = Date.now();
+      // Overtaken: still the best answer there is for who asked, and already due for another.
+      if (present() !== generation) return { ...options, expiresAt: probedAt };
+      const row = { key, options, probedAt };
       await db.insert(agentOptionsTable)
         .values(row)
         .onConflictDoUpdate({ target: agentOptionsTable.key, set: row });
-      return { ...options, expiresAt: expiresAt(row.probedAt) };
+      /* The same pair in the same directory under an older hash is an answer
+         nobody can ask for any more. */
+      await db.delete(agentOptionsTable).where(
+        and(sql`starts_with(${agentOptionsTable.key}, ${keyPrefix(profile, agentId, project)})`, ne(agentOptionsTable.key, key)),
+      );
+      return { ...options, expiresAt: expiresAt(probedAt) };
     })
-    .finally(() => inflight.delete(key));
-  inflight.set(key, run);
-  return run;
+    .finally(() => {
+      if (inflight.get(key)?.answer === answer) inflight.delete(key);
+    });
+  inflight.set(key, { generation, refresh, answer });
+  return answer;
 }
 
 /** Forget every probed answer — Settings › Agents' "Clear cached options". The
     next ask for each pair spawns again. */
-export async function clearProbeCache(): Promise<void> {
-  await db.delete(agentOptionsTable);
-}
+export const clearProbeCache = (): Promise<void> => evictOptions("all");
 
 /** What a thread on this profile would see before its own picks, written
     where the probe is about to open a session. */
@@ -377,9 +408,11 @@ async function runProbe(
   agentId: string,
   project: Project,
   allowlist: string[],
+  /** When the model sweep has to be over. */
+  sweepUntil: number,
 ): Promise<AgentOptions> {
   if ((await getAgent(agentId))?.sharedProcess === "acp-meta") {
-    return await probeShared(profile, agentId, project, allowlist);
+    return await probeShared(profile, agentId, project, allowlist, sweepUntil);
   }
   const watcher = commandsWatcher();
   return withAgentConnection(
@@ -396,7 +429,7 @@ async function runProbe(
         },
         { cancellationSignal: signal, stopWaitingOnCancel: true },
       );
-      return await sweep(agent, agentId, init, created, watcher, signal);
+      return await sweep(agent, agentId, init, created, watcher, sweepUntil, signal);
     },
   );
 }
@@ -415,6 +448,7 @@ async function probeShared(
   agentId: string,
   project: Project,
   allowlist: string[],
+  sweepUntil: number,
 ): Promise<AgentOptions> {
   await prepareWorkspace(agentId, project, allowlist);
   const spec = await resolveAgentSpawn(profile, agentId, project);
@@ -455,7 +489,7 @@ async function probeShared(
           ),
         );
         sessionId = created.sessionId;
-        return await sweep(conn.rpc.agent, agentId, init, created, watcher, giveUp.signal);
+        return await sweep(conn.rpc.agent, agentId, init, created, watcher, sweepUntil, giveUp.signal);
       })(),
       deadline,
     ]);
@@ -472,8 +506,9 @@ async function sweep(
   init: acp.InitializeResponse,
   created: acp.NewSessionResponse,
   watcher: ReturnType<typeof commandsWatcher>,
+  until: number,
   /** The probe's give-up signal; every `session/set_config_option` carries it. */
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<AgentOptions> {
   const configOptions = created.configOptions ?? [];
 
@@ -483,15 +518,17 @@ async function sweep(
      draft can know that picking a reasoning model should reveal an effort
      selector. */
   const byModel: Record<string, acp.SessionConfigOption[]> = {};
+  let unswept: string[] = [];
   const model = configOptions.find((o) => o.category === "model" && o.type === "select");
   if (model) {
     const choices = flattenChoices(model);
-    if (choices.length > MAX_MODEL_SWEEP) {
-      console.warn(
-        `[probe] ${agentId}: sweeping ${MAX_MODEL_SWEEP} of ${choices.length} models`,
-      );
-    }
-    for (const choice of choices.slice(0, MAX_MODEL_SWEEP)) {
+    // One clock for the whole sweep, so one model that hangs cannot take the probe with it.
+    const spent = AbortSignal.timeout(Math.max(0, until - Date.now()));
+    for (const [at, choice] of choices.entries()) {
+      if (at >= MAX_MODEL_SWEEP || spent.aborted) {
+        unswept = choices.slice(at).map((c) => c.value);
+        break;
+      }
       try {
         const set = await agent.request(
           acp.methods.agent.session.setConfigOption,
@@ -500,16 +537,21 @@ async function sweep(
             configId: model.id,
             value: choice.value,
           },
-          signal ? { cancellationSignal: signal, stopWaitingOnCancel: true } : undefined,
+          { cancellationSignal: AbortSignal.any([signal, spent]), stopWaitingOnCancel: true },
         );
         if (set.configOptions) byModel[choice.value] = set.configOptions;
       } catch (error) {
         // A model the agent will not select is one the menu can fall back on.
         // The probe giving up is not that: stop sweeping and let the race's
         // own error be the answer.
-        if (signal?.aborted) throw error;
+        if (signal.aborted) throw error;
+        if (spent.aborted) {
+          unswept = choices.slice(at).map((c) => c.value);
+          break;
+        }
       }
     }
+    if (unswept.length > 0) console.warn(`[probe] ${agentId}: swept ${choices.length - unswept.length} of ${choices.length} models`);
   }
   /* The model sweep above usually outlasts the notification, so this rarely
      waits at all. */
@@ -518,6 +560,7 @@ async function sweep(
     modes: created.modes ?? null,
     configOptions,
     byModel,
+    ...(unswept.length > 0 ? { unswept } : {}),
     ...(commands ? { commands } : {}),
     ...(init.agentCapabilities?.promptCapabilities
       ? { promptCapabilities: init.agentCapabilities.promptCapabilities }

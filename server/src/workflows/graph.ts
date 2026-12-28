@@ -15,6 +15,7 @@
  * it); `readySteps`/`dependentsOf` are gone with the declarative scheduler.
  */
 import { z } from "zod";
+import { thrownMessage } from "../thrown.js";
 import { ENGINE_LIMITS } from "./types.js";
 import type { Budgets, OnRestart, ScriptMeta } from "./types.js";
 
@@ -50,6 +51,12 @@ export const ToolsSchema = z.object({
   deny: z.array(z.string()).optional(),
 });
 
+/** What the caller already knows, handed to a worker (`context.ts`). */
+export const ContextSchema = z.object({
+  files: z.array(z.string().min(1)).max(ENGINE_LIMITS.context.files).optional().describe("Paths in the project the worker needs. Small files are put in its prompt, larger ones named."),
+  fromRuns: z.array(z.string().min(1)).max(ENGINE_LIMITS.context.runs).optional().describe("Ids of this thread's finished runs whose results it should start from."),
+});
+
 export const BudgetsSchema = z.object({
   tokens: z.number().int().positive().optional().describe("Output tokens, all agents of the run."),
   costUsd: z.number().positive().optional().describe("Estimated spend in USD."),
@@ -79,7 +86,9 @@ export const WorkflowStepSchema = z.object({
   output: StepOutputSchema.default("text"),
   timeoutSec: z.number().int().positive().max(ENGINE_LIMITS.stepTimeoutSec.max).optional(),
   model: z.string().min(1).optional().describe("Model for this step instead of the parent's."),
-  effort: z.string().min(1).optional(),
+  role: z.string().min(1).max(80).optional().describe("A helper model role of this thread, on its own pair. `model` wins."),
+  effort: z.string().min(1).optional().describe("Reasoning effort, one the model lists."),
+  context: ContextSchema.optional(),
   retry: RetrySchema.optional(),
   tools: ToolsSchema.optional().describe("Tool names this step may / may not use."),
   onRestart: z.enum(["resume", "rerun", "fail"]).optional().describe("What to do with this step if the server restarts while it runs."),
@@ -393,6 +402,18 @@ function topoOrder(steps: WorkflowStep[]): WorkflowStep[] {
   return out;
 }
 
+/** The steps in the order they can start: each entry runs side by side once the one before it is done. */
+export function layersOf(def: WorkflowDefinition): string[][] {
+  const depth = new Map<string, number>();
+  const layers: string[][] = [];
+  for (const step of topoOrder(def.steps)) {
+    const at = Math.max(-1, ...step.dependsOn.map((d) => depth.get(d) ?? -1)) + 1;
+    depth.set(step.name, at);
+    (layers[at] ??= []).push(step.name);
+  }
+  return layers;
+}
+
 /** What the client card draws before anything spawns: one entry per phase, or
     a single unnamed one for a flat definition. */
 export function outlineOf(def: WorkflowDefinition): { name: string | null; steps: string[] }[] {
@@ -552,9 +573,7 @@ export function validateOutput(schema: Record<string, unknown>, value: unknown):
   return { ok: false, issues };
 }
 
-export function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+export const describe = thrownMessage;
 
 // ---- compile to a script ----
 
@@ -725,7 +744,9 @@ function agentOpts(step: WorkflowStep): Record<string, unknown> {
   if (step.title) opts.title = step.title;
   if (step.output !== "text") opts.schema = step.output.schema;
   if (step.model) opts.model = step.model;
+  if (step.role) opts.role = step.role;
   if (step.effort) opts.effort = step.effort;
+  if (step.context) opts.context = step.context;
   if (step.isolation) opts.isolation = step.isolation;
   if (step.agentType) opts.agentType = step.agentType;
   if (step.profile) opts.profile = step.profile;

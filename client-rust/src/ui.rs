@@ -82,7 +82,8 @@ pub fn opened(key: impl std::hash::Hash, progress: f32, child: AnyElement) -> An
 }
 
 /// A box that scrolls what is in it. It moves only the way it is pushed, and only while it has
-/// somewhere to go; the rest of a push belongs to the page it stands in.
+/// somewhere to go; the rest of a push belongs to the page it stands in. So does all of one that
+/// began on the page and only brought the box under the pointer.
 #[derive(IntoElement)]
 pub struct Scroller {
     id: ElementId,
@@ -149,6 +150,9 @@ impl RenderOnce for Scroller {
                             }
                             let push = event.delta.pixel_delta(gpui_kit::px(20.));
                             let across = push.x.abs() > push.y.abs();
+                            if !across && !crate::wheel::allows(own) {
+                                return;
+                            }
                             let (at, end) = (moves.offset(), moves.max_offset());
                             let next = if across { point((at.x + push.x).clamp(-end.x, Pixels::ZERO), at.y) } else { point(at.x, (at.y + push.y).clamp(-end.y, Pixels::ZERO)) };
                             let went = f32::from((next.x - at.x).abs() + (next.y - at.y).abs()) > 0.01;
@@ -159,6 +163,7 @@ impl RenderOnce for Scroller {
                                 cx.notify(view);
                             }
                             if went || still {
+                                crate::wheel::taken();
                                 cx.stop_propagation();
                             }
                         });
@@ -184,6 +189,20 @@ pub fn enter_after<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, 
         let t = ease_out(((t * whole - wait as f32) / ms as f32).clamp(0., 1.));
         el.opacity(t).top(px((1. - t) * 12.))
     })
+}
+
+/// How long what `enter` brought takes to go, in milliseconds.
+pub const LEAVE: u64 = 300;
+
+/// How much is left of something that goes, from 1 to 0. It can be called back halfway.
+pub fn left(id: impl Into<ElementId>, goes: bool, window: &mut Window, cx: &mut App) -> f32 {
+    motion::arrive(id, 1., if goes { 0. } else { 1. }, Feel(LEAVE as f32 / 1000., 1.), window, cx).clamp(0., 1.)
+}
+
+/// What `enter` brought, on its way back to where it came from. It has no id, so what is in it keeps
+/// its place while it goes.
+pub fn leave(part: f32, element: impl IntoElement) -> Div {
+    div().relative().size_full().opacity(part).top(px((1. - part) * 12.)).child(element)
 }
 
 /// A box as tall as what is in it, that takes its time getting there. Its foot stays where it is, so
@@ -252,6 +271,17 @@ pub fn beat(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoElemen
         .size(px(size))
         .child(div().absolute().inset_0().rounded_full().bg(color))
         .when(!motion::calm(), |d| d.child(motion::pulse(size, size, size * 2.6, 0.5, 1_700, color)))
+}
+
+/// What still works with no turn going on: a ring that fills with a soft light and empties, where `beat` is a
+/// full dot. The two are told apart by their shape, since a theme's own colour may be a grey.
+pub fn behind(size: f32, color: Hsla) -> Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(px(size))
+        .when(!motion::calm(), |d| d.child(motion::pulse(size, size * 0.2, size, 0.7, 2_600, color)))
+        .child(div().absolute().inset_0().rounded_full().border(px(1.5)).border_color(color))
 }
 
 /// What says a round mark is at work: a still ring about it, and a soft light that leaves it and
@@ -337,6 +367,8 @@ pub enum Dim {
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Where something was last drawn.
+pub type Seat = std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>;
 
 #[derive(IntoElement)]
 pub struct Button {
@@ -348,12 +380,18 @@ pub struct Button {
     dim: Dim,
     tint: Option<Hsla>,
     tip: Option<SharedString>,
+    beside: Option<f32>,
     disabled: bool,
     busy: bool,
     alive: bool,
+    held: bool,
+    stop: bool,
+    /// Where it is, for the menu a key opens on it.
+    seat: Option<Seat>,
     click: Option<Click>,
     menu: Option<(From, float::Build)>,
     content: Option<AnyElement>,
+    hint: Option<AnyElement>,
     style: StyleRefinement,
     interactivity: Interactivity,
 }
@@ -381,12 +419,17 @@ impl Button {
             dim: Dim::Sm,
             tint: None,
             tip: None,
+            beside: None,
             disabled: false,
             busy: false,
             alive: false,
+            held: false,
+            stop: true,
+            seat: None,
             click: None,
             menu: None,
             content: None,
+            hint: None,
             style: StyleRefinement::default(),
             interactivity,
         }
@@ -408,6 +451,11 @@ impl Button {
         self.content = Some(content.into_any_element());
         self
     }
+    /// The key that presses it, after its label.
+    pub fn hint(mut self, hint: Option<impl IntoElement>) -> Self {
+        self.hint = hint.map(|h| h.into_any_element());
+        self
+    }
     pub fn look(mut self, look: Look) -> Self {
         self.look = look;
         self
@@ -424,6 +472,11 @@ impl Button {
         self.tip = Some(tip.into());
         self
     }
+    /// Its tip opens to the right of this place in the window, so it is not over the next key of a column.
+    pub fn beside(mut self, x: f32) -> Self {
+        self.beside = Some(x);
+        self
+    }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -435,6 +488,27 @@ impl Button {
     }
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+    /// What it opened is open still, out of another place than its own. It looks as it does over a menu.
+    pub fn held(mut self, held: bool) -> Self {
+        self.held = held;
+        self
+    }
+    /// The Tab key comes to it, and a ring says so. A press leaves the caret where it was. Every key is one of
+    /// these unless it says otherwise.
+    pub fn stop(mut self) -> Self {
+        self.stop = true;
+        self
+    }
+    /// The Tab key passes it by. For a small key in a row, whose menu says the same.
+    pub fn skip(mut self) -> Self {
+        self.stop = false;
+        self
+    }
+    /// It says here where it is drawn.
+    pub(crate) fn seated(mut self, seat: Seat) -> Self {
+        self.seat = Some(seat);
         self
     }
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -485,8 +559,9 @@ impl RenderOnce for Button {
         let live = !self.disabled && !self.busy;
         let hot = window.use_keyed_state((self.id.clone(), "hot"), cx, |_, _| false);
         let place = self.menu.as_ref().map(|_| window.use_keyed_state((self.id.clone(), "place"), cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()))).read(cx).clone());
-        let held = place.as_ref().is_some_and(|p| float::holds(p.get()));
-        let lit = live && (*hot.read(cx) || held);
+        let held = self.held || place.as_ref().is_some_and(|p| float::holds(p.get()));
+        // A finger points at nothing: what it pressed last, or what has come to that place since, is not lit.
+        let lit = live && (*hot.read(cx) && !window.last_input_was_touch() || held);
         let warm = motion::follow((self.id.clone(), "warm"), if lit { 1. } else { 0. }, QUICK, window, cx).clamp(0., 1.);
         let bg = blend(rest, over, warm);
         // A quiet key's mark wakes up with it.
@@ -498,6 +573,8 @@ impl RenderOnce for Button {
         let name = self.label.clone().or_else(|| self.tip.clone());
         // A finger has no pointer to rest, and what it pressed is under it anyway.
         let tip = self.tip.clone().filter(|_| !held && !narrow());
+        // One that does nothing by itself is a mark. One that is busy keeps the keys it had, or they would be nowhere.
+        let stops = self.stop && (self.click.is_some() || self.menu.is_some());
         let mut el = div().id(self.id);
         // Carries the element's base style with it, so the layout is said after.
         *el.interactivity() = self.interactivity;
@@ -528,13 +605,27 @@ impl RenderOnce for Button {
                     })
                 })
             })
+            .when(stops, |d| {
+                // Round one that has no ground of its own it would show through and look like a press.
+                let ring = if self.look == Look::Ghost { ring_in(&c) } else { ring(&c) };
+                // GPUI keeps the handle with the element, which costs less than a state of our own.
+                pressable(d.focusable().tab_stop(live).focus_visible(move |s| s.shadow(ring)))
+            })
+            // What a dialog is about has the keys when it opens (`float`).
+            .when(live && self.look == Look::Primary, |d| d.key_context(MAIN))
+            .when(live && self.look == Look::Danger, |d| d.key_context(GRAVE))
+            .when_some(self.seat, |d, seat| d.child(canvas(move |bounds, _, _| seat.set(bounds), |_, _, _, _| {}).absolute().inset_0()))
             .when(self.disabled, |d| d.opacity(0.45))
             .when(self.busy, |d| d.child(spinner(mark, fg)))
             .children(marked)
             .children(self.content)
             .when_some(self.label, |d, l| d.child(div().truncate().child(l)))
+            .children(self.hint)
             .when_some(trailing, |d, g| d.child(icon(g, mark - 1., fg)))
-            .when_some(tip, |d, text| d.tooltip(tip_of(text)))
+            .when_some(tip, |d, text| match self.beside {
+                Some(x) => d.tooltip(move |window, cx| cx.new(|_| Tip(text.clone(), Some((x - f32::from(window.mouse_position().x)).max(0.)))).into()),
+                None => d.tooltip(tip_of(text)),
+            })
             .when_some(self.click.filter(|_| live), |d, f| {
                 d.on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -545,12 +636,38 @@ impl RenderOnce for Button {
                 let seen = place.clone();
                 d.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0()).on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    float::menu(place.get(), corner, round, build.clone(), window, cx)
+                    float::menu_on(place.clone(), corner, round, build.clone(), window, cx)
                 })
             });
         el.style().refine(&self.style);
         el
     }
+}
+
+/// How a dialog knows the key it is about, and one that takes something away.
+pub const MAIN: &str = "Main";
+pub const GRAVE: &str = "Grave";
+
+/// What every control does with a press and with Enter and Space: a press leaves the caret where it was, and the
+/// two keys are its own and not also of the box it stands in.
+fn pressable(el: Stateful<Div>) -> Stateful<Div> {
+    let own = |e: &KeyDownEvent| matches!(e.keystroke.key.as_str(), "enter" | "space") && !e.keystroke.modifiers.modified();
+    el.on_any_mouse_down(|_, window, _| window.prevent_default())
+        // Held down since before the keys came here, it was meant for something else.
+        .capture_key_down(move |e, _, cx| if own(e) && e.is_held { cx.stop_propagation() })
+        // GPUI has made its note of it by now, and clicks when the key comes up.
+        .on_key_down(move |e, _, cx| if own(e) { cx.stop_propagation() })
+}
+
+/// Where a key leads among a few choices that stand side by side, round from one end to the other.
+fn turned(key: &str, on: usize, last: usize) -> Option<usize> {
+    Some(match key {
+        "left" | "up" => on.min(last + 1).checked_sub(1).unwrap_or(last),
+        "right" | "down" => if on >= last { 0 } else { on + 1 },
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
 }
 
 /// Part of the way from one colour to another, for a control that is changing. In the page's own
@@ -570,7 +687,8 @@ pub fn blend(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Rgba { r: at(x.r, y.r), g: at(x.g, y.g), b: at(x.b, y.b), a: at(x.a, y.a) }.into()
 }
 
-struct Tip(SharedString);
+/// Its words, and how far to the right of the pointer they start where they stand beside a thing.
+struct Tip(SharedString, Option<f32>);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
@@ -578,11 +696,12 @@ impl Render for Tip {
         let fg = if c.dark { c.foreground } else { c.background };
         let ms = if motion::calm() { 1 } else { 150 };
         // Above everything but what it is about. It is small, so it comes a small way.
-        div().pt(px(6.)).pl(px(2.)).child(
+        let (left, up) = self.1.map_or((px(2.), 0.), |x| (gpui_kit::px(x), 20.));
+        div().pt(px(6.)).pl(left).child(
             div().relative().max_w(px(300.)).px(px(9.)).py(px(5.)).rounded(px(9.)).bg(bg).text_color(fg).font(theme::face()).text_size(px(12.)).line_height(px(16.)).shadow(shadow_float(&c)).child(self.0.clone())
-                .with_animation("tip", Animation::new(Duration::from_millis(ms)), |el, t| {
+                .with_animation("tip", Animation::new(Duration::from_millis(ms)), move |el, t| {
                     let t = ease_out(t);
-                    el.opacity(t).top(px((1. - t) * 4.))
+                    el.opacity(t).top(px((1. - t) * 4. - up))
                 }),
         )
     }
@@ -591,7 +710,7 @@ impl Render for Tip {
 /// What `.tooltip` takes to say these words.
 pub fn tip_of(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    move |_, cx| cx.new(|_| Tip(text.clone(), None)).into()
 }
 
 type Choose = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -604,18 +723,24 @@ pub struct Segmented {
     on: usize,
     choose: Choose,
     fill: bool,
-    /// The setting it belongs to. It then takes the keyboard, and all the room its line has left.
+    stop: bool,
+    /// The setting it belongs to. It then takes all the room its line has left.
     name: Option<SharedString>,
 }
 
 pub fn segmented(id: impl Into<ElementId>, labels: impl IntoIterator<Item = impl Into<SharedString>>, on: usize, choose: impl Fn(usize, &mut Window, &mut App) + 'static) -> Segmented {
-    Segmented { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), on, choose: std::rc::Rc::new(choose), fill: false, name: None }
+    Segmented { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), on, choose: std::rc::Rc::new(choose), fill: false, stop: true, name: None }
 }
 
 impl Segmented {
     /// As wide as it is given, its choices sharing it equally.
     pub fn fill(mut self) -> Self {
         self.fill = true;
+        self
+    }
+    /// The Tab key passes it by, where something else has the arrows.
+    pub fn skip(mut self) -> Self {
+        self.stop = false;
         self
     }
 }
@@ -629,7 +754,6 @@ impl RenderOnce for Segmented {
         // On a phone a setting's choices are for a finger.
         let tall = if set && narrow() { px(34.) } else { theme::fit(24., 26.) };
         let thumb = Ground::new(if c.dark { mix(c.popover, 86., c.foreground) } else { gpui_kit::white() }, if set && narrow() { 17. } else { 13. }).shadow(shadow_edge());
-        let focus = set.then(|| window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone());
         let (on, last, by_key) = (self.on, self.labels.len().saturating_sub(1), self.choose.clone());
         row()
             .id(self.id)
@@ -638,17 +762,12 @@ impl RenderOnce for Segmented {
             .flex_shrink_0()
             .when(fill || set, |d| d.w_full())
             .when_some(self.name, |d, name| d.aria_label(name))
-            .when_some(focus, |d, focus| {
-                d.track_focus(&focus.tab_stop(true)).focus_visible(move |s| s.shadow(ring(&c))).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_key_down(move |event, window, cx| {
-                    let to = match event.keystroke.key.as_str() {
-                        "left" | "up" => on.min(last + 1).checked_sub(1).unwrap_or(last),
-                        "right" | "down" => if on >= last { 0 } else { on + 1 },
-                        "home" => 0,
-                        "end" => last,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    by_key(to, window, cx)
+            .when(self.stop, |d| {
+                d.focusable().tab_stop(true).focus_visible(move |s| s.shadow(ring(&c))).on_any_mouse_down(|_, window, _| window.prevent_default()).on_key_down(move |event, window, cx| {
+                    if let Some(to) = turned(&event.keystroke.key, on, last) {
+                        cx.stop_propagation();
+                        by_key(to, window, cx)
+                    }
                 })
             })
             .p(px(3.))
@@ -707,11 +826,12 @@ pub struct Switch {
     disabled: bool,
     name: Option<SharedString>,
     turn: Option<Turn>,
+    stop: bool,
 }
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), on: false, disabled: false, name: None, turn: None }
+        Self { id: id.into(), on: false, disabled: false, name: None, turn: None, stop: true }
     }
     pub fn checked(mut self, on: bool) -> Self {
         self.on = on;
@@ -719,6 +839,11 @@ impl Switch {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// The Tab key goes by it, as with `Button::skip`.
+    pub fn skip(mut self) -> Self {
+        self.stop = false;
         self
     }
     pub fn on_click(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
@@ -742,7 +867,7 @@ impl RenderOnce for Switch {
             .when_some(self.name, |d, name| d.aria_label(name))
             .rounded_full()
             .when(self.disabled, |d| d.opacity(0.45))
-            .when(!self.disabled, |d| d.cursor_pointer().track_focus(&focus.tab_stop(true)).focus_visible(move |s| s.shadow(ring)))
+            .when(!self.disabled, |d| d.cursor_pointer().track_focus(&focus.tab_stop(self.stop)).focus_visible(move |s| s.shadow(ring)))
             .child(face)
             .when_some(by_key, |d, turn| {
                 d.on_key_down(move |event, window, cx| {
@@ -809,12 +934,25 @@ impl RenderOnce for Input {
 /// A text box with this app's own menu on it, instead of the one that comes with it.
 pub fn edited(focus: FocusHandle, field: impl IntoElement) -> Div {
     let build: float::Build = std::rc::Rc::new(float::edits(focus));
-    div().w_full().min_w_0().capture_any_mouse_down(move |event, window, cx| {
-        if event.button == MouseButton::Right {
-            cx.stop_propagation();
-            float::menu_at(event.position, build.clone(), window, cx);
-        }
-    }).child(field)
+    let (by_key, seat) = (build.clone(), Seat::default());
+    let seen = seat.clone();
+    div()
+        .w_full()
+        .min_w_0()
+        .capture_any_mouse_down(move |event, window, cx| {
+            if event.button == MouseButton::Right {
+                cx.stop_propagation();
+                float::menu_at(event.position, build.clone(), window, cx);
+            }
+        })
+        .on_key_down(move |event, window, cx| {
+            if float::menu_key(&event.keystroke) {
+                cx.stop_propagation();
+                float::menu_by_key(seat.get(), by_key.clone(), window, cx);
+            }
+        })
+        .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+        .child(field)
 }
 
 impl Input {
@@ -825,18 +963,49 @@ impl Input {
             // Whatever it stands in has made the room already.
             return line.px_0().into_any_element();
         }
-        let c = colors(cx);
         let focused = self.state.focus_handle(cx).is_focused(window);
-        let t = motion::follow(("field", self.state.entity_id()), if focused { 1. } else { 0. }, QUICK, window, cx).clamp(0., 1.);
-        div()
-            .w_full()
-            .rounded(px(16.))
-            .border_1()
-            .border_color(blend(c.rim, c.ring, t))
-            .bg(c.well)
-            .when(t > 0.01, |d| d.shadow(vec![BoxShadow::new(px(0.), px(0.), c.ring.opacity(0.3 * t)).spread_radius(px(3. * t))]))
-            .child(line)
-            .into_any_element()
+        written_in(self.state.entity_id(), focused, line, window, cx).into_any_element()
+    }
+}
+
+/// The frame of what is written in, which lights up with the caret.
+fn written_in(id: EntityId, focused: bool, field: impl IntoElement, window: &mut Window, cx: &mut App) -> Div {
+    let c = colors(cx);
+    let t = motion::follow(("field", id), if focused { 1. } else { 0. }, QUICK, window, cx).clamp(0., 1.);
+    div()
+        .w_full()
+        .rounded(px(16.))
+        .border_1()
+        .border_color(blend(c.rim, c.ring, t))
+        .bg(c.well)
+        .when(t > 0.01, |d| d.shadow(vec![BoxShadow::new(px(0.), px(0.), c.ring.opacity(0.3 * t)).spread_radius(px(3. * t))]))
+        .child(field)
+}
+
+/// Several lines to write in, in the frame an `Input` has.
+#[derive(IntoElement)]
+pub struct Area {
+    state: Entity<input::TextareaState>,
+    mono: bool,
+}
+
+impl Area {
+    pub fn new(state: &Entity<input::TextareaState>) -> Self {
+        Self { state: state.clone(), mono: false }
+    }
+    /// For what a machine reads.
+    pub fn mono(mut self, on: bool) -> Self {
+        self.mono = on;
+        self
+    }
+}
+
+impl RenderOnce for Area {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.state.focus_handle(cx);
+        let focused = focus.is_focused(window);
+        let field = div().w_full().p(px(4.)).when(self.mono, |d| d.font_family(MONO).text_size(px(12.5))).child(input::Textarea::new(&self.state).appearance(false).bordered(false));
+        edited(focus, written_in(self.state.entity_id(), focused, field, window, cx))
     }
 }
 
@@ -899,7 +1068,33 @@ pub fn kept_image(id: &str, most: u32, cx: &App) -> Option<Option<ImageSource>> 
 pub const INLINE: u32 = 1_024;
 pub const WHOLE: u32 = 2_600;
 
-/// The same, filling a square.
+/// The place of a picture this large: never larger than it is, than its place or than `tall`, and always its shape.
+/// `inside` takes that shape, and a picture in it fills it.
+pub fn frame((width, height): (f32, f32), tall: f32, inside: impl Styled + IntoElement) -> Div {
+    let ratio = width / height;
+    div().w_full().max_w(px(width.min(tall * ratio))).child(inside.relative().w_full().aspect_ratio(ratio))
+}
+
+/// A file that goes with a message, in the box it is written in and in the message once it is sent.
+pub fn file_chip(id: impl Into<ElementId>, name: impl Into<SharedString>, thumb: Option<AnyElement>, c: &Colors) -> Stateful<Div> {
+    let pictured = thumb.is_some();
+    row()
+        .id(id)
+        .h(px(if pictured { 36. } else { 26. }))
+        .pl(px(if pictured { 4. } else { 6. }))
+        .pr(px(if pictured { 8. } else { 6. }))
+        .gap(px(6.))
+        .max_w(px(260.))
+        .rounded(px(if pictured { 10. } else { 6. }))
+        .bg(c.lift)
+        .text_color(c.muted_fg)
+        .font_family(MONO)
+        .text_size(px(12.))
+        .children(thumb.map(|thumb| div().flex_shrink_0().size(px(28.)).rounded(px(7.)).overflow_hidden().bg(c.well).child(thumb)))
+        .child(div().min_w_0().truncate().child(name.into()))
+}
+
+/// A picture that was sent, filling a square.
 pub fn attached(id: &str, size: f32, cx: &App) -> AnyElement {
     let c = colors(cx);
     match kept_image(id, INLINE, cx) {
@@ -919,8 +1114,25 @@ pub fn bytes(n: u64) -> String {
 /// A round picture from an address, or what stands in for it while it is fetched and if it cannot be.
 /// `disc` puts white under it: a provider's logo is usually plain black.
 pub fn picture(url: &str, size: f32, disc: bool, cx: &App, instead: impl FnOnce() -> AnyElement) -> AnyElement {
+    picture_in(url, size, size / 2., disc, cx, instead)
+}
+
+/// Whether a picture this shape fills a square tile with only a sliver off it. Fitted whole, a nearly square
+/// logo leaves the tile's white showing beside it.
+fn nearly_square(width: u32, height: u32) -> bool {
+    width.abs_diff(height) <= width.max(height) / 10
+}
+
+/// The same with corners of this radius, half its size being round.
+fn picture_in(url: &str, size: f32, round: f32, disc: bool, cx: &App, instead: impl FnOnce() -> AnyElement) -> AnyElement {
     thread_local! {
-        static HELD: std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<Image>>>> = Default::default();
+        static HELD: std::cell::RefCell<std::collections::HashMap<String, Option<(std::sync::Arc<Image>, bool)>>> = Default::default();
+    }
+    // A picture and whether it fills its tile, which is read from its header once.
+    fn shaped(picture: std::sync::Arc<Image>) -> (std::sync::Arc<Image>, bool) {
+        let size = image::ImageReader::new(std::io::Cursor::new(&picture.bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        let fills = size.is_some_and(|(width, height)| nearly_square(width, height));
+        (picture, fills)
     }
     fn inline(url: &str) -> Option<std::sync::Arc<Image>> {
         use base64::Engine as _;
@@ -934,7 +1146,7 @@ pub fn picture(url: &str, size: f32, disc: bool, cx: &App, instead: impl FnOnce(
     }
     let held = HELD.with(|h| h.borrow().get(url).cloned());
     let image = held.unwrap_or_else(|| {
-        let image = inline(url);
+        let image = inline(url).map(shaped);
         HELD.with(|h| h.borrow_mut().insert(url.into(), image.clone()));
         if url.starts_with("http") {
             let url = url.to_string();
@@ -950,22 +1162,24 @@ pub fn picture(url: &str, size: f32, disc: bool, cx: &App, instead: impl FnOnce(
                         image
                     }
                 };
-                HELD.with(|h| h.borrow_mut().insert(url, Some(image)));
+                HELD.with(|h| h.borrow_mut().insert(url, Some(shaped(image))));
                 cx.update(|cx| cx.refresh_windows());
             })
             .detach();
         }
         image
     });
-    let Some(image) = image else { return instead() };
+    let Some((image, fills)) = image else { return instead() };
     let c = colors(cx);
+    // A JPEG that fills has nothing to show through, and a ground under it would fringe its corners.
+    let ground = !(fills && image.format == ImageFormat::Jpeg);
     div()
         .flex_shrink_0()
         .size(px(size))
-        .rounded_full()
+        .rounded(px(round))
         .overflow_hidden()
-        .bg(if disc { hsla(0., 0., 1., 1.) } else { c.muted })
-        .child(img(image).size_full().rounded_full().object_fit(ObjectFit::Contain))
+        .when(ground, |d| d.bg(if disc { hsla(0., 0., 1., 1.) } else { c.muted }))
+        .child(img(image).size_full().rounded(px(round)).object_fit(if fills { ObjectFit::Cover } else { ObjectFit::Contain }))
         .into_any_element()
 }
 
@@ -1013,7 +1227,7 @@ pub fn badge(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
         .text_color(fg)
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .child(text.into())
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 
 pub fn chip(text: impl Into<SharedString>, c: &Colors) -> Div {
@@ -1061,6 +1275,11 @@ pub fn chord(keys: &str) -> String {
             "right" => "\u{2192}".into(),
             "up" => "\u{2191}".into(),
             "down" => "\u{2193}".into(),
+            "pageup" => "PgUp".into(),
+            "pagedown" => "PgDn".into(),
+            "home" => "Home".into(),
+            "end" => "End".into(),
+            "tab" => "Tab".into(),
             other => other.to_uppercase(),
         })
         .collect::<Vec<_>>()
@@ -1090,9 +1309,20 @@ pub fn resting() -> f32 {
     if narrow() { 1. } else { 0. }
 }
 
+/// Whether the hand on this is a finger. It points at nothing before it presses, and nothing lights up under it,
+/// so what it may press has to be in sight as it is, and what is not in sight must not be there at all.
+pub fn finger(window: &Window) -> bool {
+    crate::platform::coarse() || window.last_input_was_touch()
+}
+
 /// A project's own logo, or its initial when it has none or it cannot be had.
 pub fn project_mark(name: &str, logo: &str, size: f32, cx: &App) -> AnyElement {
-    picture(logo, size, true, cx, || initial(name, size).into_any_element())
+    project_tile(name, logo, size, size / 2., cx)
+}
+
+/// The same with corners of this radius.
+pub fn project_tile(name: &str, logo: &str, size: f32, round: f32, cx: &App) -> AnyElement {
+    picture_in(logo, size, round, true, cx, || initial(name, size).rounded(px(round)).into_any_element())
 }
 
 /// The same, for a project known by its id.
@@ -1150,6 +1380,11 @@ pub fn ring(c: &Colors) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.3)).spread_radius(px(3.))]
 }
 
+/// The same inside its edges, for one that stands in a box that cuts off what is round it.
+pub fn ring_in(c: &Colors) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.4)).spread_radius(px(2.)).inset()]
+}
+
 pub fn divider(c: &Colors) -> Div {
     div().h(px(1.)).w_full().flex_shrink_0().bg(c.border)
 }
@@ -1177,7 +1412,13 @@ struct Leaf {
 impl RenderOnce for Leaf {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = window.use_keyed_state((self.id.clone(), "at"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
-        let (ground, at) = (colors(cx).background, handle.clone());
+        let c = colors(cx);
+        let (ground, at) = (c.background, handle.clone());
+        // The last stop on a page with more than it shows, and the only one on a page that is just read.
+        let keys = window.use_keyed_state((self.id.clone(), "keys"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let mark = div().absolute().top_0().left_0().size_0().track_focus(&keys.clone().tab_stop(handle.max_offset().y > Pixels::ZERO));
+        let ring = (keys.is_focused(window) && window.last_input_was_keyboard()).then(|| div().absolute().inset_0().shadow(ring_in(&c)));
+        let page = handle.clone();
         let cover = crate::panel::cover(window.current_view(), cx);
         // Read as it is painted: where the page is has been settled by then.
         let fade = canvas(|_, _, _| {}, move |bounds, _, window, _| {
@@ -1188,8 +1429,39 @@ impl RenderOnce for Leaf {
                 window.paint_quad(fill(edge, linear_gradient(180., linear_color_stop(ground, 0.), linear_color_stop(ground.opacity(0.), 1.))));
             }
         });
-        div().relative().size_full().child(column(self.id, cover, self.body).track_scroll(&handle)).child(fade.absolute().inset_0())
+        div()
+            .relative()
+            .size_full()
+            .on_key_down(move |e, window, cx| {
+                let (at, most) = (page.offset(), f32::from(page.max_offset().y).max(0.));
+                let Some(by) = paged(&e.keystroke, page.bounds().size.height.into(), keys.is_focused(window)) else { return };
+                page.set_offset(point(at.x, gpui_kit::px((f32::from(at.y) - by).clamp(-most, 0.))));
+                window.refresh();
+                cx.stop_propagation();
+            })
+            .child(column(self.id, cover, self.body).covered_above(cover).track_scroll(&handle))
+            .child(mark)
+            .child(fade.absolute().inset_0())
+            .children(ring)
     }
+}
+
+/// How far down a key takes a page. The page keys do from anywhere in it where nothing else wants them, the rest only
+/// while the keyboard is on the page itself.
+fn paged(key: &Keystroke, tall: f32, own: bool) -> Option<f32> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    Some(match key.key.as_str() {
+        "pagedown" => tall * 0.9,
+        "pageup" => -tall * 0.9,
+        "down" if own => 40.,
+        "up" if own => -40.,
+        "space" if own => tall * 0.9,
+        "home" if own => f32::NEG_INFINITY,
+        "end" if own => f32::INFINITY,
+        _ => return None,
+    })
 }
 
 fn column(id: ElementId, cover: Pixels, body: AnyElement) -> Stateful<Div> {
@@ -1277,8 +1549,19 @@ pub fn tabs(id: impl Into<ElementId>, items: impl IntoIterator<Item = (Glyph, &'
     let glider = window.use_keyed_state((id.clone(), "line"), cx, |_, _| Glider::default()).read(cx).clone();
     let choose = std::rc::Rc::new(choose);
     let c = *c;
+    let items: Vec<_> = items.into_iter().collect();
+    let (last, by_key) = (items.len().saturating_sub(1), choose.clone());
     div().w_full().relative().mb(px(28.)).border_b_1().border_color(c.rim).child(glider.ground(Ground::new(c.foreground, 1.))).child(
-        row().id(id).role(Role::TabList).w_full().overflow_x_scroll().gap(px(4.)).children(items.into_iter().enumerate().map(|(n, (glyph, label))| {
+        // One stop of the Tab key, and the arrows go along it.
+        row().id(id).role(Role::TabList).focusable().tab_stop(true).rounded(px(10.)).focus_visible(move |s| s.shadow(ring_in(&c))).on_any_mouse_down(|_, window, _| window.prevent_default()).on_key_down(move |event, window, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            if let Some(to) = turned(&event.keystroke.key, on, last).filter(|_| !matches!(event.keystroke.key.as_str(), "up" | "down")) {
+                cx.stop_propagation();
+                by_key(to, window, cx)
+            }
+        }).w_full().overflow_x_scroll().gap(px(4.)).children(items.into_iter().enumerate().map(|(n, (glyph, label))| {
             let choose = choose.clone();
             let here = n == on;
             let tone = if here { c.foreground } else { c.muted_fg };
@@ -1482,9 +1765,26 @@ pub fn notice(glyph: Glyph, tone: Hsla, title: impl Into<SharedString>, detail: 
         )
 }
 
+/// A bar where something is still to come. It breathes, a little after what stands over it, so that one light
+/// goes down all of them. The window moves it by itself: nothing is drawn again for it, however many there are.
+/// It is made of the ink, thinned, so that it shows on a card, in a well and on the sidebar alike.
+/// `coming` has the shapes that are made of them.
 pub fn skeleton(id: impl Into<ElementId>, w: f32, h: f32, c: &Colors) -> impl IntoElement {
-    let ground = c.muted;
-    div().id(id).w(px(w)).max_w_full().child(motion::round(1_600, move |t| div().w_full().h(px(h)).rounded(px(6.)).bg(ground).opacity(0.5 + 0.5 * (t * std::f32::consts::PI).sin())))
+    const ROUND: i64 = 1_600;
+    let ground = c.foreground.opacity(if c.dark { 0.12 } else { 0.09 });
+    let bar = canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+        let round = px(6.).min(bounds.size.height / 2.);
+        let paint = move |seen: f32, window: &mut Window| window.paint_quad(fill(bounds, ground.opacity(seen)).corner_radii(round));
+        if motion::calm() {
+            return paint(0.8, window);
+        }
+        let late = f32::from(bounds.origin.y + bounds.origin.x / 2.) / 1_500.;
+        window.paint_moving(motion::EVERY, move |window| {
+            let at = crate::platform::now_ms().rem_euclid(ROUND) as f32 / ROUND as f32;
+            paint(0.5 + 0.5 * ((at - late).rem_euclid(1.) * std::f32::consts::PI).sin(), window)
+        }, cx);
+    });
+    div().id(id).w(px(w)).max_w_full().child(bar.w_full().h(px(h)))
 }
 
 pub fn plural(n: usize, one: &str) -> String {
@@ -1566,8 +1866,25 @@ pub mod time {
 
 #[cfg(test)]
 mod tests {
+    #[::core::prelude::v1::test]
+    fn a_logo_a_little_off_square_fills_its_tile_and_a_wordmark_does_not() {
+        assert!(super::nearly_square(180, 190));
+        assert!(super::nearly_square(64, 64));
+        assert!(!super::nearly_square(300, 100));
+        assert!(!super::nearly_square(100, 130));
+    }
+
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_page_is_gone_through_by_key_only_as_far_as_it_is_asked() {
+        let by = |chord: &'static str, own| paged(&Keystroke::parse(chord).unwrap(), 100., own);
+        assert_eq!((by("pagedown", false), by("pageup", false)), (Some(90.), Some(-90.)));
+        // Under something else that has the keyboard these are for that.
+        assert!(["down", "up", "space", "home", "end"].into_iter().all(|key| by(key, false).is_none() && by(key, true).is_some()));
+        assert_eq!((by("shift-pagedown", true), by("a", true)), (None, None));
+    }
 
     struct Page(f32);
     impl Render for Page {
@@ -1602,6 +1919,53 @@ mod tests {
             assert_eq!(large.top() > row.center().y, under, "a wide control at {width}");
             assert!(large.right() <= row.right(), "inside the card at {width}");
         }
+    }
+
+    struct Long(ScrollHandle);
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let raw = gpui_kit::px;
+            let words = div().debug_selector(|| "words".into()).w_full().h(raw(1000.));
+            div().relative().w(raw(400.)).h(raw(400.)).child(crate::wheel::listen()).child(
+                div()
+                    .id("page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().h(raw(200.)))
+                    .child(div().debug_selector(|| "frame".into()).child(scroller("box", words).tall(200.).wraps(true)))
+                    .child(div().h(raw(2000.))),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_page_that_is_scrolled_is_not_stopped_by_a_box_that_comes_by(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            theme::apply(None, cx);
+        });
+        let page = ScrollHandle::new();
+        let own = page.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Long(own));
+        cx.run_until_parked();
+        let raw = gpui_kit::px;
+        let push = |y: f32, cx: &mut gpui_kit::VisualTestContext| {
+            let at = point(raw(50.), raw(y));
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(raw(0.), raw(-30.))), ..Default::default() });
+            cx.run_until_parked();
+        };
+        let inside = |cx: &mut gpui_kit::VisualTestContext| f32::from(cx.debug_bounds("frame").expect("the box is drawn").top() - cx.debug_bounds("words").expect("its words are drawn").top());
+        // The box is under the pointer from the second push on.
+        for _ in 0..10 {
+            push(150., cx);
+        }
+        assert!((f32::from(page.offset().y) + 300.).abs() < 0.1 && inside(cx).abs() < 0.1, "{:?} {}", page.offset(), inside(cx));
+        // Pointed at, it is scrolled.
+        push(50., cx);
+        assert!((f32::from(page.offset().y) + 300.).abs() < 0.1 && (inside(cx) - 30.).abs() < 0.1, "{:?} {}", page.offset(), inside(cx));
     }
 
     #[derive(Default)]
@@ -1640,6 +2004,54 @@ mod tests {
         });
         cx.simulate_keystrokes("right left end");
         page.read_with(cx, |page, _| assert_eq!(page.chosen, [1, 2, 2]));
+    }
+
+    struct Form {
+        line: Entity<InputState>,
+        pressed: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+    impl Render for Form {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let count = |by: usize| {
+                let pressed = self.pressed.clone();
+                move |_: &ClickEvent, _: &mut Window, _: &mut App| pressed.set(pressed.get() + by)
+            };
+            col()
+                .child(Input::new(&self.line))
+                .child(button("small", "Small").skip().on_click(count(100)))
+                .child(button("off", "Off").disabled(true).on_click(count(100)))
+                .child(button("busy", "Busy").busy(true).on_click(count(100)))
+                .child(button("mark", "Mark"))
+                .child(button("on", "On").on_click(count(1)))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_leaves_a_line_for_the_next_key_that_can_be_pressed(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            theme::apply(None, cx);
+        });
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let own = pressed.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let line = cx.new(|cx| InputState::new(window, cx));
+            line.update(cx, |line, cx| line.focus(window, cx));
+            let form = cx.new(|_| Form { line, pressed: own });
+            gpui_kit::base::Root::new(form, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        let enter = || Keystroke::parse("enter").unwrap();
+        // Held since before it came here, it presses nothing.
+        cx.simulate_event(KeyDownEvent { keystroke: enter(), is_held: true, prefer_character_input: false });
+        cx.simulate_event(KeyUpEvent { keystroke: enter() });
+        assert_eq!(pressed.get(), 0);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent { keystroke: enter() });
+        assert_eq!(pressed.get(), 1);
     }
 
     #[test]

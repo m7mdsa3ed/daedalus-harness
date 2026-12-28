@@ -6,7 +6,7 @@ use crate::{
     fold::{Kind, Role, Thread},
     net::{self, ApiError, Server, WsEvent, WsHandle},
     platform::{now_ms, sleep},
-    store::Store,
+    store::{News, Store, StoreEvent},
     wire::*,
 };
 use futures::{StreamExt, channel::oneshot};
@@ -19,6 +19,8 @@ const SILENCE_MS: i64 = 75_000;
 const RETRY_BASE_MS: u64 = 500;
 const RETRY_MAX_MS: u64 = 8_000;
 const RETRIES: u32 = 5;
+/// When this many events came since the copy of this device, the newest part of the thread is less to read.
+const FAR: i64 = 1_500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recover {
@@ -97,10 +99,19 @@ pub struct LiveThread {
     staging: Option<Thread>,
     catching_up: bool,
     deaf: bool,
+    /// Only looked over: none of what is read is kept on this device, and nobody is
+    /// told of it from here, or counted as somebody who watches it.
+    glancing: bool,
     /// What is being replayed is not the end of what we hold, and is thrown away.
     cut: bool,
+    /// Work began in it while it was being read, and the answer may be from before that.
+    begun: bool,
+    /// The page before what is held, on its way, and how far back somebody wants to go.
+    page: Option<Task<()>>,
+    back_to: Option<i64>,
     ws: Option<WsHandle>,
     socket: Option<Task<()>>,
+    pings: Option<Task<()>>,
     ladder: Option<Task<()>>,
     opening: Option<Task<()>>,
     attempt: u32,
@@ -126,9 +137,14 @@ impl LiveThread {
             staging: None,
             catching_up: false,
             deaf: false,
+            glancing: false,
             cut: false,
+            begun: false,
+            page: None,
+            back_to: None,
             ws: None,
             socket: None,
+            pings: None,
             ladder: None,
             opening: None,
             attempt: 0,
@@ -142,6 +158,11 @@ impl LiveThread {
     /// One with no server behind it.
     pub fn alone(id: String, store: WeakEntity<Store>) -> Self {
         Self::new(id, Server { id: String::new(), name: String::new(), url: String::new(), token: String::new() }, store)
+    }
+
+    /// One that is looked over among others and not opened.
+    pub fn glance(id: String, server: Server, store: WeakEntity<Store>) -> Self {
+        Self { glancing: true, ..Self::new(id, server, store) }
     }
 
     pub fn set_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
@@ -166,7 +187,8 @@ impl LiveThread {
 
     /// Show the thread: read it, and follow it only if a turn is running.
     pub fn open(&mut self, cx: &mut Context<Self>) {
-        if self.opening.is_some() || self.ws.is_some() || self.session(cx).is_none_or(|s| s.draft) {
+        // One that is alone has nobody to ask.
+        if self.server.url.is_empty() || self.opening.is_some() || self.ws.is_some() || self.session(cx).is_none_or(|s| s.draft) {
             return;
         }
         if !matches!(self.phase, Phase::Idle) {
@@ -174,6 +196,7 @@ impl LiveThread {
         }
         self.opening = Some(cx.spawn(async move |this, cx| {
             recall(&this, cx).await;
+            let _ = this.update(cx, |this, cx| this.skip_ahead(cx));
             let result = read(&this, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.opening = None;
@@ -186,6 +209,60 @@ impl LiveThread {
         }));
     }
 
+    /// What is held stays on screen, and makes way for the newest part when more came since than that is.
+    fn skip_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.ws.is_none() && self.session(cx).is_some_and(|s| s.cursor - self.cursor > FAR) {
+            (self.cursor, self.last) = (0, None);
+        }
+    }
+
+    /// Bring in what is before the part that is held: the page before it, or all of it back to `through`.
+    pub fn load_earlier(&mut self, through: Option<i64>, cx: &mut Context<Self>) {
+        if let Some(seq) = through {
+            self.back_to = Some(self.back_to.map_or(seq, |held| held.min(seq)));
+        }
+        if self.page.is_some() || self.staging.is_some() {
+            return;
+        }
+        let Some(part) = &mut self.data.part else {
+            self.back_to = None;
+            return;
+        };
+        (part.loading, part.error) = (true, None);
+        let before = part.from;
+        let through = self.back_to.map_or(String::new(), |seq| format!("&through={seq}"));
+        let (server, path) = (self.server.clone(), format!("/api/sessions/{}/earlier?before={before}{through}", self.id));
+        self.page = Some(cx.spawn(async move |this, cx| {
+            let answer = net::api(&server, "GET", &path, None).await;
+            let _ = this.update(cx, |this, cx| this.take_earlier(before, answer, cx));
+        }));
+        cx.notify();
+    }
+
+    fn take_earlier(&mut self, before: i64, answer: Result<Value, ApiError>, cx: &mut Context<Self>) {
+        self.page = None;
+        // The thread may have been read again meanwhile, and then this is the page before something else.
+        let Some(part) = self.data.part.as_mut().filter(|p| p.from == before) else {
+            self.back_to = None;
+            return;
+        };
+        match answer {
+            Ok(page) => {
+                self.data.join(&page, now_ms());
+                let from = self.data.begins_at();
+                self.back_to = self.back_to.filter(|seq| *seq < from);
+                if self.back_to.is_some() {
+                    self.load_earlier(None, cx);
+                }
+            }
+            Err(error) => {
+                (part.loading, part.error) = (false, Some(error.to_string()));
+                self.back_to = None;
+            }
+        }
+        cx.notify();
+    }
+
     fn fail(&mut self, error: &ApiError, recover: Recover, cx: &mut Context<Self>) {
         self.set_phase(Phase::Failed { title: error.title().into(), reason: error.to_string(), recover }, cx);
     }
@@ -196,7 +273,13 @@ impl LiveThread {
         if !self.phase.opening() {
             self.set_phase(Phase::Attaching, cx);
         }
-        let url = self.server.socket_url("/ws", &[("sessionId", &self.id), ("cursor", &self.cursor.to_string()), ("batch", "1")]);
+        let cursor = self.cursor.to_string();
+        // A cursor of ours is answered with what came after it, and anything else with the newest part.
+        let mut says = vec![("sessionId", self.id.as_str()), ("cursor", cursor.as_str()), ("batch", "1"), ("window", "1")];
+        if !self.glancing && crate::local::willing(cx) {
+            says.push(("browserHost", "1"));
+        }
+        let url = self.server.socket_url("/ws", &says);
         let (handle, mut events) = net::connect(url);
         self.ws = Some(handle);
         self.last_seen = now_ms();
@@ -217,8 +300,8 @@ impl LiveThread {
     }
 
     /// The server pings at the frame level, which a page never sees. This is the direction it can.
-    fn watch(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        self.pings = Some(cx.spawn(async move |this, cx| {
             loop {
                 sleep(PING_MS, cx).await;
                 let alive = this.update(cx, |this, cx| {
@@ -237,8 +320,7 @@ impl LiveThread {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     /// The server only sends a notification about a thread that nobody is there to see.
@@ -300,20 +382,66 @@ impl LiveThread {
         self.set_phase(Phase::Reconnecting { attempt: self.attempt, next_at: now_ms() + delay as i64, reason }, cx);
         self.ladder = Some(cx.spawn(async move |this, cx| {
             sleep(delay, cx).await;
-            reattach(&this, cx).await;
+            let _ = reattach(&this, cx).await;
         }));
     }
 
     /// The button on a dropped or parked thread.
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        drop(self.ask_again(cx));
+    }
+
+    fn ask_again(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<Result<(), ApiError>> {
+        let (done, landed) = oneshot::channel();
         self.attempt = 0;
-        self.ladder = Some(cx.spawn(async move |this, cx| reattach(&this, cx).await));
+        self.ladder = Some(cx.spawn(async move |this, cx| {
+            let _ = done.send(reattach(&this, cx).await);
+        }));
+        landed
+    }
+
+    /// Read the thread again as it is: what came since is added, a turn that runs is followed on a new
+    /// socket, and an agent that is gone stays gone. Answers when that is here.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) -> Task<Result<(), ApiError>> {
+        // One on its way was only just asked for, and a socket takes along what is asked on it.
+        if self.phase.opening() || self.opening.is_some() || self.awaited() || self.server.url.is_empty() || self.session(cx).is_none_or(|s| s.draft) {
+            return Task::ready(Ok(()));
+        }
+        let landed = if self.ws.is_some() {
+            let (done, landed) = oneshot::channel();
+            self.caught_up.push(done);
+            self.attach(cx);
+            landed
+        } else {
+            self.ask_again(cx)
+        };
+        cx.spawn(async move |_, _| landed.await.unwrap_or(Ok(())))
+    }
+
+    /// Whether somebody waits for an answer on the socket. Nobody does for a ping's, and on a connection
+    /// that is dead without a word one never comes.
+    fn awaited(&self) -> bool {
+        self.inflight.values().any(|reply| !reply.is_canceled())
     }
 
     /// Back within reach: what was parked asks again without being told to.
     pub fn server_is_back(&mut self, cx: &mut Context<Self>) {
         if matches!(self.phase, Phase::Parked { .. } | Phase::Reconnecting { .. }) {
             self.reconnect(cx);
+        }
+    }
+
+    /// Something goes on in it that began elsewhere: on another device, or by a signal. One that was only
+    /// read has no socket to hear of that, so it is read again and followed.
+    pub fn began_elsewhere(&mut self, cx: &mut Context<Self>) {
+        match self.phase {
+            // A message of this device's own brings its socket with it.
+            Phase::Read | Phase::Archived if !self.data.turn_active => {
+                self.set_phase(Phase::Loading, cx);
+                self.reconnect(cx);
+            }
+            Phase::Loading => self.begun = true,
+            _ => {}
         }
     }
 
@@ -347,9 +475,7 @@ impl LiveThread {
                 let archived = event["archived"].as_bool().unwrap_or(false);
                 let target = self.staging.as_mut().unwrap_or(&mut self.data);
                 target.archived = archived;
-                if event["turns"].is_array() {
-                    target.turns = read_list(&event["turns"]);
-                }
+                target.begin(event, now);
                 if event["historyLost"].is_object() {
                     target.notice("The agent could not restore this conversation, so it starts without the earlier context.", now, false);
                 }
@@ -374,7 +500,7 @@ impl LiveThread {
                 self.loaded = true;
                 if self.ws.is_some() {
                     self.attempt = 0;
-                    if crate::push::hidden() {
+                    if self.glancing || crate::push::hidden() {
                         self.out_of_sight(true);
                     }
                     self.set_phase(Phase::Live, cx);
@@ -418,7 +544,12 @@ impl LiveThread {
                         self.finished(event, cx);
                     }
                 } else if live && matches!(ev, "permission" | "elicitation") {
-                    self.tell("Needs you", "The agent is waiting for an answer", cx);
+                    let ask = crate::store::Asked::read(event);
+                    self.tell(News::Needs, &ask.detail.clone(), Some(ask), cx);
+                } else if ev == "request_answered" {
+                    self.settled(event["requestId"].as_str().unwrap_or_default(), cx);
+                } else if live && ev == "background_suggestion" {
+                    self.offer_background(event, cx);
                 }
                 if self.staging.is_none() {
                     cx.notify();
@@ -429,14 +560,37 @@ impl LiveThread {
 
     fn finished(&self, event: &Value, cx: &mut Context<Self>) {
         let failed = event["error"].is_object();
-        self.tell(if failed { "Turn failed" } else { "Turn finished" }, event["error"]["message"].as_str().unwrap_or(""), cx);
+        self.tell(if failed { News::Failed } else { News::Done }, event["error"]["message"].as_str().unwrap_or(""), None, cx);
     }
 
-    fn tell(&self, headline: &str, detail: &str, cx: &mut Context<Self>) {
-        let (id, headline, detail) = (self.id.clone(), headline.to_string(), detail.to_string());
+    /// A notification that asked about this has nothing to ask any longer.
+    fn settled(&self, request: &str, cx: &mut Context<Self>) {
+        let done = StoreEvent::Settled { session: self.id.clone(), request: request.into() };
         let store = self.store.clone();
         cx.defer(move |cx| {
-            let _ = store.update(cx, |store, cx| store.announce(&id, &headline, &detail, cx));
+            let _ = store.update(cx, |_, cx| cx.emit(done));
+        });
+    }
+
+    fn tell(&self, news: News, detail: &str, ask: Option<crate::store::Asked>, cx: &mut Context<Self>) {
+        if self.glancing {
+            return;
+        }
+        let (id, detail) = (self.id.clone(), detail.to_string());
+        let store = self.store.clone();
+        cx.defer(move |cx| {
+            let _ = store.update(cx, |store, cx| store.announce(&id, news, &detail, ask, cx));
+        });
+    }
+
+    /// The server thinks a command the turn waits for can go on in the background. The reader decides.
+    fn offer_background(&self, event: &Value, cx: &mut Context<Self>) {
+        let Some(call) = event["toolCallId"].as_str().filter(|_| !self.glancing) else { return };
+        let label = event["label"].as_str().unwrap_or_default();
+        let offer = StoreEvent::Movable { live: cx.entity(), session: self.id.clone(), call: call.into(), label: label.into() };
+        let store = self.store.clone();
+        cx.defer(move |cx| {
+            let _ = store.update(cx, |_, cx| cx.emit(offer));
         });
     }
 
@@ -515,6 +669,11 @@ impl LiveThread {
             }
         })
         .detach();
+    }
+
+    /// Move the command of this call to the background. Only the reader does that: the agent waits for whatever it runs.
+    pub fn to_background(&mut self, call: &str, cx: &mut Context<Self>) {
+        self.act("background_command", json!({ "toolCallId": call }), "Couldn't move the command to the background", cx);
     }
 
     /// The one door to a live socket.
@@ -664,6 +823,7 @@ impl LiveThread {
         let body = json!({"cmd": cmd, "requestId": request_id, "response": response});
         if self.ws.as_ref().is_some_and(|ws| ws.send(body.to_string())) {
             self.data.answered(request_id, now_ms());
+            self.settled(request_id, cx);
             cx.notify();
             return;
         }
@@ -709,6 +869,7 @@ impl LiveThread {
         self.data.queue.clear();
         self.data.turn_active = false;
         self.data.background = false;
+        (self.data.browser, self.data.browser_asked) = (None, None);
         for waiter in self.caught_up.drain(..) {
             let _ = waiter.send(Err(ApiError::local("this thread was closed")));
         }
@@ -718,6 +879,10 @@ impl LiveThread {
         self.close_socket();
         self.ladder = None;
         self.opening = None;
+        (self.page, self.back_to) = (None, None);
+        if let Some(part) = &mut self.data.part {
+            part.loading = false;
+        }
         self.phase = Phase::Idle;
     }
 }
@@ -735,7 +900,7 @@ fn carry(old: &Thread, next: &mut Thread) {
 
 /// Show what this device already read of the thread, before anything is asked for.
 async fn recall(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) {
-    let Ok(Some((server, id))) = this.update(cx, |this, _| (this.kept.is_none() && this.cursor == 0).then(|| (this.server.id.clone(), this.id.clone()))) else { return };
+    let Ok(Some((server, id))) = this.update(cx, |this, _| (!this.glancing && this.kept.is_none() && this.cursor == 0).then(|| (this.server.id.clone(), this.id.clone()))) else { return };
     let answers = crate::cache::load(&server, &id).await;
     let _ = this.update(cx, |this, cx| {
         // A message may have gone out while the disk was being read.
@@ -758,11 +923,13 @@ fn remembered(answers: &[String]) -> Option<(Thread, i64, Option<String>, Option
     for (n, answer) in answers.iter().enumerate() {
         let doc: Value = serde_json::from_str(answer).ok()?;
         let attached = &doc["attached"];
-        if attached["from"].as_i64()? != cursor {
+        // The first may begin anywhere: it is the newest part there was. Each of the others goes on from the last.
+        let from = attached["from"].as_i64()?;
+        if from != cursor && (n > 0 || attached["resumed"] == true) {
             return None;
         }
         if n == 0 {
-            data.turns = read_list(&attached["turns"]);
+            data.begin(attached, now);
         }
         for frame in doc["frames"].as_array()? {
             data.event(frame, now, true);
@@ -814,9 +981,13 @@ fn follows(doc: &mut Value, cursor: i64, last: Option<&Value>, acp: Option<&str>
 async fn read(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) -> Result<bool, ApiError> {
     let gone = |_| ApiError::local("this thread was closed");
     let ask = |this: &mut LiveThread, cx: &mut Context<LiveThread>| {
-        this.set_phase(Phase::Loading, cx);
+        // One at rest is only looked at again, and is what it was until the answer says otherwise.
+        if !matches!(this.phase, Phase::Read | Phase::Archived) {
+            this.set_phase(Phase::Loading, cx);
+        }
+        this.begun = false;
         let from = this.last.as_ref().and_then(|l| l["seq"].as_i64()).filter(|_| this.cursor > 0).unwrap_or(this.cursor);
-        (this.server.clone(), format!("/api/sessions/{}/replay?cursor={from}", this.id), this.cursor, this.last.clone(), this.acp.clone())
+        (this.server.clone(), format!("/api/sessions/{}/replay?cursor={from}&window=1", this.id), this.cursor, this.last.clone(), this.acp.clone())
     };
     let (server, path, cursor, last, acp) = this.update(cx, ask).map_err(gone)?;
     let mut doc = net::api(&server, "GET", &path, None).await?;
@@ -836,12 +1007,13 @@ async fn read(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) -> Result<bool, 
             this.on_event(frame, cx);
         }
         this.on_event(&doc["caughtUp"], cx);
-        let follow = this.data.turn_active || this.data.background;
+        let begun = std::mem::take(&mut this.begun);
+        let follow = this.data.turn_active || this.data.background || begun;
         if !follow {
             let phase = if this.data.archived { Phase::Archived } else { Phase::Read };
             this.set_phase(phase, cx);
         }
-        follow && !this.data.archived
+        follow && (begun || !this.data.archived)
     })
     .map_err(gone)
 }
@@ -849,11 +1021,14 @@ async fn read(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) -> Result<bool, 
 /// Put an answer with the ones this device holds. A turn still being written is left out: its
 /// events are stored again, merged, once it has ended.
 fn keep(this: &WeakEntity<LiveThread>, doc: &Value, cx: &mut AsyncApp) {
+    if this.update(cx, |this, _| this.glancing).unwrap_or(true) {
+        return;
+    }
     let (from, to) = (doc["attached"]["from"].as_i64().unwrap_or(0), doc["attached"]["to"].as_i64().unwrap_or(0));
     if doc["caughtUp"]["promptActive"] == true || to <= from {
         return;
     }
-    let first = from == 0;
+    let first = doc["attached"]["resumed"] != true;
     let line = json!({"attached": doc["attached"], "frames": doc["frames"]}).to_string();
     let _ = this.update(cx, |this, cx| {
         if !first && this.kept != Some(from) {
@@ -869,13 +1044,14 @@ fn keep(this: &WeakEntity<LiveThread>, doc: &Value, cx: &mut AsyncApp) {
 }
 
 /// Ask for the thread as it is: a live process gets its socket, a retired one is read.
-async fn reattach(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) {
+async fn reattach(this: &WeakEntity<LiveThread>, cx: &mut AsyncApp) -> Result<(), ApiError> {
     let result = read(this, cx).await;
-    let _ = this.update(cx, |this, cx| match result {
+    let _ = this.update(cx, |this, cx| match &result {
         Ok(true) => this.attach(cx),
         Ok(false) => this.attempt = 0,
         Err(error) => this.schedule(error.to_string(), cx),
     });
+    result.map(drop)
 }
 
 pub type LiveHandle = Entity<LiveThread>;
@@ -892,6 +1068,74 @@ mod tests {
         let mut doc = json!({"attached": {"resumed": true, "from": 9, "to": 12}, "frames": [{"ev": "replay", "events": [run("and more", "a"), {"seq": 11}]}]});
         assert!(follows(&mut doc, 10, Some(&run("one and more", "a")), None));
         assert_eq!(doc["frames"][0]["events"], json!([{"seq": 11}]));
+    }
+
+    /// The part it asks for can start in the middle of a turn, and what is still true in it comes before it.
+    #[gpui_kit::test]
+    fn a_glance_takes_what_was_said_before_its_part(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let server = Server { id: String::new(), name: String::new(), url: String::new(), token: String::new() };
+        let live = cx.new(|_| LiveThread::glance("a".into(), server, WeakEntity::new_invalid()));
+        live.update(cx, |live, cx| {
+            live.on_event(&json!({"ev": "attached", "from": 40, "to": 42, "resumed": false, "window": {"head": [{"ev": "turn_started", "seq": 3, "turnId": "t", "text": "Fix it", "at": 7}]}}), cx);
+            live.on_event(&json!({"ev": "replay", "events": [{"ev": "update", "seq": 41, "at": 9, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "On it"}}}]}), cx);
+            live.on_event(&json!({"ev": "caught_up", "cursor": 42, "promptActive": true}), cx);
+            assert_eq!((live.data.items.len(), live.cursor, live.data.turn_active), (2, 42, true));
+        });
+    }
+
+    /// A page is put above what is held only where it was asked for, and says so when it does not come.
+    #[gpui_kit::test]
+    fn a_page_goes_only_where_it_belongs(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let live = cx.new(|_| LiveThread::alone("a".into(), WeakEntity::new_invalid()));
+        let turn = |seq: i64| json!({"ev": "turn_started", "seq": seq, "turnId": format!("t{seq}"), "text": "Go", "at": seq});
+        let page = |from: i64, seq: i64| json!({"from": from, "head": [], "frames": [{"ev": "replay", "events": [turn(seq)]}]});
+        live.update(cx, |live, cx| {
+            live.on_event(&json!({"ev": "attached", "from": 40, "to": 41, "resumed": false, "window": {"head": []}}), cx);
+            live.on_event(&json!({"ev": "replay", "events": [turn(40)]}), cx);
+            live.on_event(&json!({"ev": "caught_up", "cursor": 41}), cx);
+            assert_eq!((live.data.begins_at(), live.data.items.len()), (40, 1));
+            live.take_earlier(30, Ok(page(20, 29)), cx);
+            assert_eq!((live.data.begins_at(), live.data.items.len()), (40, 1), "it is the page before something else");
+            live.take_earlier(40, Err(ApiError::local("away")), cx);
+            assert_eq!(live.data.part.as_ref().and_then(|p| p.error.as_deref()), Some("away"));
+            live.take_earlier(40, Ok(page(20, 20)), cx);
+            assert_eq!((live.data.begins_at(), live.data.items.len(), live.cursor), (20, 2, 41));
+            live.take_earlier(20, Ok(page(0, 0)), cx);
+            assert_eq!((live.data.part.is_none(), live.data.items.len()), (true, 3));
+        });
+    }
+
+    /// One that is followed, or brings its own socket, is left alone.
+    #[gpui_kit::test]
+    fn work_that_began_elsewhere_wakes_only_a_thread_at_rest(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let live = cx.new(|_| LiveThread::alone("a".into(), WeakEntity::new_invalid()));
+        live.update(cx, |live, cx| {
+            for (phase, sending, woken) in [(Phase::Read, false, true), (Phase::Archived, false, true), (Phase::Read, true, false), (Phase::Live, false, false)] {
+                (live.phase, live.data.turn_active) = (phase.clone(), sending);
+                live.began_elsewhere(cx);
+                assert_eq!((live.phase == Phase::Loading, live.ladder.is_some(), live.begun), (woken, woken, false), "{phase:?}, sending: {sending}");
+                live.close();
+            }
+            // Being read already: it is not asked for twice, and is followed whatever the answer says.
+            live.phase = Phase::Loading;
+            live.began_elsewhere(cx);
+            assert!(live.begun && live.ladder.is_none());
+        });
+    }
+
+    #[test]
+    fn a_ping_without_an_answer_is_waited_for_by_nobody() {
+        let mut live = LiveThread::alone("a".into(), WeakEntity::new_invalid());
+        live.inflight.insert(1, oneshot::channel().0);
+        assert!(!live.awaited());
+        let (reply, asker) = oneshot::channel();
+        live.inflight.insert(2, reply);
+        assert!(live.awaited());
+        drop(asker);
+        assert!(!live.awaited());
     }
 
     #[test]
@@ -920,6 +1164,11 @@ mod tests {
         assert_eq!(last.unwrap()["seq"], 4);
         assert!(remembered(&[answer(0, 4, "one"), answer(5, 9, "two")]).is_none());
         assert!(remembered(&["not json".into()]).is_none() && remembered(&[]).is_none());
+        // The newest part is kept as it was sent, and what comes later goes on from it.
+        let part = json!({"attached": {"from": 40, "to": 44, "resumed": false, "window": {"head": []}}, "frames": []}).to_string();
+        let (data, cursor, ..) = remembered(&[part.clone(), answer(44, 49, "more")]).unwrap();
+        assert_eq!((data.begins_at(), data.items.len(), cursor), (40, 1, 49));
+        assert!(remembered(&[part, answer(45, 49, "more")]).is_none());
     }
 
     #[test]

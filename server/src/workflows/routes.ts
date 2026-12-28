@@ -22,7 +22,7 @@ import type { Context, Hono } from "hono";
 import type { z } from "zod";
 import { getProject } from "../projects.js";
 import type { Session, SessionManager } from "../sessions.js";
-import { WorkflowError, type WorkflowEngine } from "./engine.js";
+import { WorkflowError, type StartInput, type WorkflowEngine } from "./engine.js";
 import {
   ApproveBody,
   AskBody,
@@ -94,9 +94,10 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
   };
 
   /** A started run answered at once, or — with `?wait=` — as it stands when the wait is up. */
-  const started = async (c: Context, view: RunView): Promise<Response> => {
-    const wait = waitSec(c.req.query("wait"));
-    return c.json(wait > 0 ? ((await engine.wait(view.id, wait * 1000)) ?? view) : view, 201);
+  const started = async (c: Context, view: RunView, unasked = 0): Promise<Response> => {
+    const asked = c.req.query("wait");
+    const wait = asked === undefined ? unasked : waitSec(asked);
+    return c.json(wait > 0 ? ((await engine.wait(view.id, wait * 1000, c.req.raw.signal)) ?? view) : view, 201);
   };
 
   // ===========================================================================
@@ -112,21 +113,19 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     if (!parent) return c.json({ error: "not found" }, 404);
     const body = await parse(c, RunBody);
     if (!body.ok) return body.res;
-    const { definition, inputs, budgets, priority, concurrencyKey, onRestart, maxParallel, totalTimeoutSec } = body.data;
-    return guarded(c, async () =>
-      started(
-        c,
-        await engine.start(parent, {
-          definition,
-          args: inputs,
-          ...(budgets ? { budgets: budgets as Budgets } : {}),
-          flow: defined({ priority, concurrencyKey, concurrency: maxParallel }),
-          ...(onRestart ? { onRestart } : {}),
-          ...(totalTimeoutSec ? { totalTimeoutSec } : {}),
-          notify: true,
-        }),
-      ),
-    );
+    const { definition, inputs, budgets, priority, concurrencyKey, onRestart, maxParallel, totalTimeoutSec, notifyOn, resumeFromRunId, dryRun } = body.data;
+    const input: StartInput = {
+      definition,
+      args: inputs,
+      ...(budgets ? { budgets: budgets as Budgets } : {}),
+      flow: defined({ priority, concurrencyKey, concurrency: maxParallel }),
+      ...(onRestart ? { onRestart } : {}),
+      ...(totalTimeoutSec ? { totalTimeoutSec } : {}),
+      ...(notifyOn ? { notifyOn } : {}),
+      ...(resumeFromRunId ? { resumeFromRunId } : {}),
+      notify: true,
+    };
+    return guarded(c, async () => (dryRun ? c.json(await engine.plan(parent, input)) : started(c, await engine.start(parent, input))));
   });
 
   /* A run from a script rather than a definition. Its own route because the
@@ -137,26 +136,23 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     if (!parent) return c.json({ error: "not found" }, 404);
     const body = await parse(c, ScriptBody);
     if (!body.ok) return body.res;
-    const { script, name, resumeFromRunId, args, tokenBudget, budgets, priority, concurrencyKey, onRestart, maxParallel, totalTimeoutSec } =
+    const { script, name, resumeFromRunId, args, tokenBudget, budgets, priority, concurrencyKey, onRestart, maxParallel, totalTimeoutSec, notifyOn, dryRun } =
       body.data;
     // `tokenBudget` is the v1 spelling of budgets.tokens; the explicit field wins.
     const merged: Budgets = { ...(tokenBudget !== undefined ? { tokens: tokenBudget } : {}), ...budgets };
-    return guarded(c, async () =>
-      started(
-        c,
-        await engine.start(parent, {
-          ...(script !== undefined ? { script } : {}),
-          ...(name !== undefined ? { name } : {}),
-          ...(resumeFromRunId !== undefined ? { resumeFromRunId } : {}),
-          ...(args !== undefined ? { args } : {}),
-          budgets: merged,
-          flow: defined({ priority, concurrencyKey, concurrency: maxParallel }),
-          ...(onRestart ? { onRestart } : {}),
-          ...(totalTimeoutSec ? { totalTimeoutSec } : {}),
-          notify: true,
-        }),
-      ),
-    );
+    const input: StartInput = {
+      ...(script !== undefined ? { script } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(resumeFromRunId !== undefined ? { resumeFromRunId } : {}),
+      ...(args !== undefined ? { args } : {}),
+      budgets: merged,
+      flow: defined({ priority, concurrencyKey, concurrency: maxParallel }),
+      ...(onRestart ? { onRestart } : {}),
+      ...(totalTimeoutSec ? { totalTimeoutSec } : {}),
+      ...(notifyOn ? { notifyOn } : {}),
+      notify: true,
+    };
+    return guarded(c, async () => (dryRun ? c.json(await engine.plan(parent, input)) : started(c, await engine.start(parent, input))));
   });
 
   /* This thread's recent runs, newest first, no steps.
@@ -185,7 +181,7 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     const view = await engine.statusFor(parent.id, id);
     if (!view) return c.json({ error: "no such run" }, 404);
     const wait = waitSec(c.req.query("wait"));
-    return c.json(wait > 0 ? ((await engine.wait(id, wait * 1000)) ?? view) : view);
+    return c.json(wait > 0 ? ((await engine.wait(id, wait * 1000, c.req.raw.signal)) ?? view) : view);
   });
 
   /* Quiet: the caller is the parent's own agent, which hears the outcome in the
@@ -312,6 +308,7 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
           ...(data.model ? { model: data.model } : {}),
           ...(data.role ? { role: data.role } : {}),
           ...(data.effort ? { effort: data.effort } : {}),
+          ...(data.context ? { context: data.context } : {}),
           ...(data.timeoutSec ? { timeoutSec: data.timeoutSec } : {}),
           ...(data.projectId ? { projectId: data.projectId } : {}),
         });
@@ -335,8 +332,8 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     return guarded(c, async () => started(c, await engine.ask(parent, body.data)));
   });
 
-  /* A one-step run picked back up: a NEW run on the SAME child thread, its
-     conversation intact. Works on any run that is not running — an ask, a
+  /* A run that is still going gets the words as a message to its worker. One that has ended is
+     picked back up: a NEW run on the SAME child thread, its conversation intact — an ask, a
      subagent, or a workflow run, which is continued by relaunching the step
      that failed with its thread resumed (what `onRestart: "resume"` already
      does after a reboot). */
@@ -347,7 +344,12 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     if (!body.ok) return body.res;
     const id = c.req.param("id");
     if (!(await engine.statusFor(parent.id, id))) return c.json({ error: "no such run" }, 404);
-    return guarded(c, async () => started(c, await engine.continueRun(parent, id, body.data.prompt)));
+    return guarded(c, async () => {
+      const run = await engine.continueRun(parent, id, body.data.prompt, body.data.step);
+      /* With no `wait` named: an errand picked back up usually answers soon and is waited for, while a
+         relaunched workflow is a long job and a message to a running worker is not a question. */
+      return started(c, run, run.delivered || run.kind === "workflow" ? 0 : 45);
+    });
   });
 
   /* An ask that failed, timed out or was stopped, picked up where it stopped —

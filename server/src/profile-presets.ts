@@ -269,10 +269,36 @@ export const PROFILE_PRESETS: ProfilePreset[] = [
     usage: "openrouter",
   },
   /* ── Providers that are not chat at all (docs/plans/model-kinds.md) ──
-     Both are ordinary profiles with `kind`/`wire` on their models, which is the
+     All are ordinary profiles with `kind`/`wire` on their models, which is the
      point: a model that cannot drive a turn still belongs in a catalogue, and
      the thread's own pickers filter it out on `kind`. Nothing special-cases the
-     provider, and nothing calls these models yet — the row is the artifact. */
+     provider. `modalities` is what lets a decision model be shown a picture. */
+  {
+    id: "gemini-decisions",
+    name: "Google Gemini (decisions)",
+    description:
+      "Gemini Decision answers typed questions about text and images with probabilities and generates no text, so it can never drive a thread. It has a free tier, on which Google may use what it is sent.",
+    keyUrl: "https://aistudio.google.com/api-keys",
+    logoUrl: logo("google"),
+    baseUrl: "https://generativelanguage.googleapis.com",
+    agents: { [DAEDALUS]: {}, [OPENCODE]: {} },
+    modelsDevProvider: "",
+    seedModels: [
+      {
+        id: "gemini-decision-2",
+        label: "Gemini Decision 2",
+        reasoningEfforts: [],
+        kind: "decision",
+        wire: "gemini",
+        contextWindow: 262_144,
+        pricing: { input: 0.1, output: 0 },
+        modalities: ["text", "image"],
+        description: "Decision model: noul, choice and score questions, about text and images.",
+      },
+    ],
+    defaultModel: "gemini-decision-2",
+    usage: "none",
+  },
   {
     id: "typesafe-jev",
     name: "TypeSafe (Jev)",

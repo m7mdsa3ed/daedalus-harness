@@ -30,12 +30,15 @@ fn named(id: &str) -> String {
     crate::tools::capital(id)
 }
 
-/// The whole palette, and none of it.
-fn swatches(value: Option<&str>, c: &Colors, done: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>) -> Div {
+type Hued = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+/// The whole palette, and none of it. `turn` is what an arrow does, which is not always to choose.
+fn swatches(value: Option<&str>, c: &Colors, done: Hued, turn: Hued) -> Stateful<Div> {
+    let on = value.map_or(Some(0), |v| model::COLORS.iter().position(|name| *name == v).map(|n| n + 1));
     let none = value.is_none();
     let ring = |on: bool| if on { c.primary } else { transparent_black() };
     let nothing = done.clone();
-    row()
+    choices(row().id("swatches"), on, model::COLORS.len() + 1, c, move |n, window, cx| turn(n.checked_sub(1).map(|n| model::COLORS[n].into()), window, cx))
         .flex_wrap()
         .gap(px(4.))
         .child(row().id("no-colour").justify_center().size(px(32.)).rounded_full().border_1().border_color(ring(none)).bg(c.lift).cursor_pointer().text_size(px(12.)).text_color(c.muted_fg).child("\u{2014}").tooltip(ui::tip_of("No colour")).on_click(move |_, window, cx| nothing(None, window, cx)))
@@ -79,6 +82,8 @@ struct Form {
     error: Option<String>,
     sheet: u64,
     heard: Heard,
+    /// What the key that does it has the keyboard with: where there is nothing to write, it opens on that.
+    go: FocusHandle,
 }
 
 fn ask(kind: Kind, scope: &Scope, heard: Heard, window: &mut Window, cx: &mut App) {
@@ -111,7 +116,7 @@ fn ask(kind: Kind, scope: &Scope, heard: Heard, window: &mut Window, cx: &mut Ap
             cx.subscribe_in(input, window, |this: &mut Form, _, event: &InputEvent, window, cx| if let InputEvent::PressEnter { .. } = event { this.submit(window, cx) } else { cx.notify() }).detach();
         }
         let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).placeholder("What done looks like").default_value(goal));
-        Form { kind, board: scope.board.id.clone(), name, limit, goal, color, category, days, choice, fresh, busy: false, error: None, sheet: 0, heard }
+        Form { kind, board: scope.board.id.clone(), name, limit, goal, color, category, days, choice, fresh, busy: false, error: None, sheet: 0, heard, go: cx.focus_handle() }
     });
     let own = view.downgrade();
     let id = sheet::open(448., view.clone().into(), move |window, cx| if let Some(form) = own.upgrade() { sheet::close(form.read(cx).sheet, window, cx) }, window, cx);
@@ -120,6 +125,9 @@ fn ask(kind: Kind, scope: &Scope, heard: Heard, window: &mut Window, cx: &mut Ap
         if writes {
             let name = f.name.clone();
             window.defer(cx, move |window, cx| name.update(cx, |i, cx| i.focus(window, cx)));
+        } else if !ui::finger(window) {
+            let go = f.go.clone();
+            window.defer(cx, move |window, cx| window.focus(&go, cx));
         }
     });
 }
@@ -249,10 +257,13 @@ impl Render for Form {
                             cx.notify();
                         })))))
                         .child(field("WIP limit", "Shown on the column, never enforced.", &c, div().w(px(120.)).child(Input::new(&self.limit))))
-                        .child(field("Colour", "", &c, swatches(self.color.as_deref(), &c, Rc::new(move |v, _, cx| drop(color.update(cx, |f, cx| {
-                            f.color = v;
-                            cx.notify();
-                        })))))),
+                        .child(field("Colour", "", &c, {
+                            let wear: Hued = Rc::new(move |v, _, cx| drop(color.update(cx, |f, cx| {
+                                f.color = v;
+                                cx.notify();
+                            })));
+                            swatches(self.color.as_deref(), &c, wear.clone(), wear)
+                        })),
                     if status.is_some() { "Save" } else { "Add column" },
                     false,
                     if status.is_some() { "Couldn't save the column" } else { "Couldn't add the column" },
@@ -288,23 +299,35 @@ impl Render for Form {
                         cx.notify();
                     }))
                 });
-                (format!("Complete \u{201c}{}\u{201d}?", sprint.name), "", body.child(tell(says)).when(open > 0, |d| d.child(col().gap(px(12.)).children(ways))), "Complete sprint", false, "Couldn't complete the sprint")
+                (format!("Complete \u{201c}{}\u{201d}?", sprint.name), "", body.child(tell(says)).when(open > 0, |d| {
+                    let (on, this) = ((self.choice == "backlog") as usize, this.clone());
+                    d.child(choices(col().id("ways"), Some(on), 2, &c, move |n, _, cx| drop(this.update(cx, |f, cx| {
+                        f.choice = ["next", "backlog"][n].into();
+                        cx.notify();
+                    }))).gap(px(12.)).children(ways))
+                }), "Complete sprint", false, "Couldn't complete the sprint")
             }
             Kind::View { existing, .. } => {
                 let tiles = MODES.iter().filter(|m| m.0 != "sprints").map(|(id, label, glyph)| {
                     let on = self.choice == *id;
                     let tone = if on { c.foreground } else { c.muted_fg };
-                    col().id(*id).role(Role::RadioButton).items_center().justify_center().w(px(124.)).h(px(72.)).gap(px(6.)).rounded(px(13.)).border_1().border_color(if on { c.primary.opacity(0.5) } else { c.border }).when(on, |d| d.bg(c.primary.opacity(0.07))).cursor_pointer().hover(|s| s.bg(c.hover)).text_color(tone).font_weight(FontWeight::MEDIUM).child(icon(glyph, 20., tone)).child(*label).on_click(cx.listener(move |f, _, _, cx| {
+                    col().id(*id).role(Role::RadioButton).items_center().justify_center().flex_1().min_w(px(96.)).h(px(72.)).gap(px(6.)).rounded(px(13.)).border_1().border_color(if on { c.primary.opacity(0.5) } else { c.border }).when(on, |d| d.bg(c.primary.opacity(0.07))).cursor_pointer().hover(|s| s.bg(c.hover)).text_color(tone).font_weight(FontWeight::MEDIUM).child(icon(glyph, 20., tone)).child(*label).on_click(cx.listener(move |f, _, _, cx| {
                         f.choice = id.to_string();
                         cx.notify();
                     }))
                 });
                 let fresh = self.fresh;
+                let kinds: Vec<&'static str> = MODES.iter().map(|m| m.0).filter(|id| *id != "sprints").collect();
+                let (on, len, own) = (kinds.iter().position(|id| *id == self.choice), kinds.len(), this.clone());
+                let tiles = choices(row().id("tiles"), on, len, &c, move |n, _, cx| drop(own.update(cx, |f, cx| {
+                    f.choice = kinds[n].into();
+                    cx.notify();
+                }))).flex_wrap().gap(px(8.)).children(tiles);
                 (
                     if existing.is_some() && !fresh { "Update view" } else { "Save view" }.into(),
                     "The current layout, filters, grouping and sort, under a name in the Views menu.",
-                    body.child(name("")).child(field("Layout", "", &c, row().flex_wrap().gap(px(8.)).children(tiles))).when_some(existing.as_ref(), |d, v| {
-                        d.child(row().id("as-new").gap(px(8.)).cursor_pointer().child(tick(fresh, &c)).child(format!("Save as a new view instead of updating \u{201c}{}\u{201d}", v.name)).on_click(cx.listener(move |f, _, _, cx| {
+                    body.child(name("")).child(field("Layout", "", &c, tiles)).when_some(existing.as_ref(), |d, v| {
+                        d.child(stop(row().id("as-new"), &c).role(Role::CheckBox).rounded(px(8.)).gap(px(8.)).cursor_pointer().child(tick(fresh, &c)).child(format!("Save as a new view instead of updating \u{201c}{}\u{201d}", v.name)).on_click(cx.listener(move |f, _, _, cx| {
                             f.fresh = !fresh;
                             cx.notify();
                         })))
@@ -323,7 +346,7 @@ impl Render for Form {
         let body = body.when_some(self.error.clone(), |d, e| d.child(ui::notice(i!("circle-alert"), c.destructive, trouble, e, &c)));
         let id = self.sheet;
         let short = self.needs_name() && self.written(cx).is_empty();
-        let foot = row().gap(px(8.)).child(button("form-cancel", "Cancel").look(Look::Outline).dim(Dim::Md).on_click(move |_, window, cx| sheet::close(id, window, cx))).child(button("form-go", verb).look(if danger { Look::Danger } else { Look::Primary }).dim(Dim::Md).busy(self.busy).disabled(short).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
+        let foot = row().gap(px(8.)).child(button("form-cancel", "Cancel").look(Look::Outline).dim(Dim::Md).on_click(move |_, window, cx| sheet::close(id, window, cx))).child(button("form-go", verb).track_focus(&self.go.clone().tab_stop(!short && !self.busy)).look(if danger { Look::Danger } else { Look::Primary }).dim(Dim::Md).busy(self.busy).disabled(short).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
         sheet::frame("form-body", false, sheet::title(title, detail, &c), body, Some(foot.into_any_element()), &c, window)
     }
 }
@@ -534,7 +557,7 @@ impl BoardForm {
                 let color = Rc::new(color);
                 Rc::new(move |at, window, cx| {
                     let (held, color) = (held.clone(), color.clone());
-                    let view = cx.new(|_| Palette { held, done: Rc::new(move |v, _, cx| color(json!(v), cx)) });
+                    let view = cx.new(|cx| Palette::new(held, Rc::new(move |v, _, cx| color(json!(v), cx)), window, cx));
                     crate::float::hang(at, crate::float::From::TopLeft, 210., view.into(), window, cx)
                 })
             })
@@ -589,17 +612,41 @@ impl BoardForm {
 /// The colours, out of one swatch.
 struct Palette {
     held: Option<String>,
-    done: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+    done: Hued,
+    focus: FocusHandle,
+}
+
+impl Palette {
+    fn new(held: Option<String>, done: Hued, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        let own = focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&own, cx));
+        Self { held, done, focus }
+    }
 }
 
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
-        let done = self.done.clone();
-        div().w_full().p(px(8.)).child(swatches(self.held.as_deref(), &c, Rc::new(move |v, window, cx| {
+        let (done, this) = (self.done.clone(), cx.entity());
+        let done: Hued = Rc::new(move |v, window, cx| {
             crate::float::close(window, cx);
             done(v, window, cx)
-        })))
+        });
+        // An arrow only shows it. Enter wears it, as a press does.
+        let turn: Hued = Rc::new(move |v, _, cx| this.update(cx, |p, cx| {
+            p.held = v;
+            cx.notify();
+        }));
+        let (held, take) = (self.held.clone(), done.clone());
+        div().w_full().p(px(8.)).child(swatches(self.held.as_deref(), &c, done, turn).track_focus(&self.focus).on_key_down(move |event, window, cx| {
+            if presses(event) {
+                cx.stop_propagation();
+                if !event.is_held {
+                    take(held.clone(), window, cx);
+                }
+            }
+        }))
     }
 }
 
@@ -641,10 +688,13 @@ impl Render for BoardForm {
                     .gap(px(16.))
                     .when(edit, |d| d.child(div().px(px(4.)).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child("Details")))
                     .child(div().flex().w_full().gap(px(16.)).when(small, |d| d.flex_col()).child(field("Name", "", &c, Input::new(&self.name))).child(field("Key", format!("Tasks are {said}-1, {said}-2\u{2026} Changing the key renames them all."), &c, Input::new(&self.key).font_family(MONO))))
-                    .child(field("Colour", "", &c, swatches(self.color.as_deref(), &c, Rc::new(move |v, _, cx| drop(color.update(cx, |b, cx| {
-                        b.color = v;
-                        cx.notify();
-                    }))))))
+                    .child(field("Colour", "", &c, {
+                        let wear: Hued = Rc::new(move |v, _, cx| drop(color.update(cx, |b, cx| {
+                            b.color = v;
+                            cx.notify();
+                        })));
+                        swatches(self.color.as_deref(), &c, wear.clone(), wear)
+                    }))
                     .child(field("Description", "", &c, Textarea::new(&self.about)))
                     .child(field("Project", "", &c, pick)),
             )

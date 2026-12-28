@@ -143,6 +143,13 @@ export interface QuotaAccount {
       renderer that title-cased the slug itself would spell `commandcode` as
       one word. Null when the account named no provider. */
   providerLabel?: string | null;
+  /** That provider's mark, where one is known. */
+  logoUrl?: string | null;
+  /** What the gateway's model ids start with, before the first `/`, when it is
+      this provider's account they spend (`cc`, `claude`). It is what tells a
+      thread which of the accounts is its own. Absent on readings stored before
+      it existed. */
+  serves?: string[];
   /** The plan that account is on, when its provider reported one. */
   plan?: string | null;
   /** How many readable windows it contributed. Zero is an account that is
@@ -299,6 +306,22 @@ export interface ThreadGoal {
   timeUsedSeconds?: number;
   createdAt?: number;
   updatedAt?: number;
+}
+
+/**
+ * Where a thread's agent is in a browser, said by the `/cdp` relay
+ * (`browser-cdp.ts`) from the frames it passes on. `sessionId` is the thread
+ * that drives, which on a parent may be a child of its own. `since` is when it
+ * began in that browser (epoch ms) and stays while it goes from tab to tab, so
+ * a device can tell a start it has already shown from a new one.
+ */
+export interface ThreadBrowser {
+  sessionId: string;
+  projectId: string;
+  tabId: string;
+  /** The server's Chrome, or the pages in a desktop app (`browser-hosts.ts`). */
+  on: "server" | "desktop";
+  since: number;
 }
 
 /**
@@ -1273,6 +1296,9 @@ export type ThreadEvent =
           replay for the same reason `context` is: a resume's delta may hold
           none of the updates that reported it. Absent means no goal. */
       goal?: ThreadGoal;
+      /** Where the agent is in a browser, in the shape the `browser_tab` event
+          carries it. Absent means in none. */
+      browser?: ThreadBrowser;
       /** The goal actions the *live* process offers (\`AcpBridge.goalActions\`),
           the last word over any replayed \`session_config.goalActions\`: a delta
           may not hold the handshake's config, and a retired thread has no
@@ -1456,6 +1482,12 @@ export type ThreadEvent =
       busy reading: this is what that work *is*, so a thread running a test
       suite is not described as running a workflow. To every peer. */
   | { ev: "shells"; shells: BackgroundShell[] }
+  /** A command has held the turn for a minute and the decision model says it can
+      go on in the background (`classify/long-command.ts`). Only a person moves
+      one, so this is an offer to send `background_command` with this
+      `toolCallId`. Live-only and said once; a thread nobody watches gets a
+      notification instead. `label` is the command in words. */
+  | { ev: "background_suggestion"; toolCallId: string; label: string }
   /** The session's goal changed, or was cleared (`goal: null`). Absolute and
       live-only like `background`: the snapshot rides a journaled
       `session_info_update` as well, but the newest is the row's
@@ -1472,6 +1504,12 @@ export type ThreadEvent =
       panel before any tab exists, so a desktop app can claim the browser
       before the agent's first call lands on the server's Chrome. */
   | { ev: "browser_activity"; projectId: string; tabId: string | null }
+  /** Where this thread's agent is in a browser now (feature `threadBrowser`),
+      or null when it is in none any more. Absolute and live-only like `goal`:
+      the newest is the session's (`Session.browser`), so `caught_up` carries
+      it and a device that was not there when the agent began still learns of it.
+      A child thread's is said on its parent too. */
+  | { ev: "browser_tab"; browser: ThreadBrowser | null }
   /** The thread moved to another provider, model or effort *without* being
       restarted (`SessionManager.applyConfig`). Absolute, like `session_config`,
       but live-only and not journaled: it is the session row's own state, and a
@@ -1657,6 +1695,9 @@ export interface ThreadStatus {
   waiting: boolean;
   /** The turn is held at a failure (`paused` with reason `"error"`). */
   held: boolean;
+  /** Messages the agent has not taken in yet: queued rows, and steers held for
+      the running step's end. */
+  queued: number;
   /** No process behind the thread, or one mid-respawn: it cannot take a
       prompt until it is revived. */
   exited: boolean;
@@ -1715,7 +1756,15 @@ export type InvalidateHint =
   /** The task board changed: a plan's todos or prose moved (`plan-board.ts`), so
       any composer reading a thread's plan refetches it. One hint for the whole
       board, like `signals`. */
-  | { key: "tasks" };
+  | { key: "tasks" }
+  /** A project (its start defaults included), a profile or an agent row was
+      written, on any device: re-read those lists. A pick in a menu writes the
+      project's defaults, so a client debounces this one. */
+  | { key: "catalog" }
+  /** What an agent offers may have changed — a profile or agent was edited, a
+      runtime installed, the cache cleared: `POST /api/profiles/:id/options`
+      answers remembered from before are stale. */
+  | { key: "agentOptions" };
 
 /** A performance test the app knows how to play (`perf-tests.ts`). */
 export type PerfTest = "scroll" | "stream" | "panels" | "switch" | "type";

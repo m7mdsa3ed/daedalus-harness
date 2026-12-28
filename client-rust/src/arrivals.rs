@@ -18,6 +18,12 @@ const FLUSH: usize = 8;
 /// How long something counts as new. Every movement of an arrival is over by then.
 const NEW: i64 = 1_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrivalVisibility {
+    InView,
+    ScrolledUp,
+}
+
 #[derive(Default)]
 pub struct Arrivals {
     known: HashSet<String>,
@@ -37,13 +43,18 @@ fn beat(waiting: usize) -> i64 {
 
 impl Arrivals {
     /// How many of these may be drawn now, and in how many milliseconds to ask again. `following` is
-    /// whether they come from a live connection; `paced` is whether calls take turns.
-    pub fn admit(&mut self, items: &[Item], following: bool, paced: bool, now: i64) -> (usize, Option<u64>) {
+    /// whether they come from a live connection; `paced` is whether calls take turns; `visibility` distinguishes
+    /// new content in view from content arriving while the reader is scrolled up.
+    pub fn admit(&mut self, items: &[Item], following: bool, paced: bool, visibility: ArrivalVisibility, now: i64) -> (usize, Option<u64>) {
         self.born.retain(|_, at| now - *at < NEW);
         // What came with the connection itself was missed, not awaited.
         let news = std::mem::replace(&mut self.following, following) && following;
         let first = items.iter().rposition(|i| self.known.contains(&i.id)).map_or(0, |n| n + 1);
         let coming: Vec<(usize, &Item)> = items.iter().enumerate().skip(first).filter(|(_, i)| !blank(i)).collect();
+        if visibility == ArrivalVisibility::ScrolledUp {
+            self.known.extend(coming.into_iter().map(|(_, i)| i.id.clone()));
+            return (items.len(), None);
+        }
         if !news || coming.len() > FLUSH {
             self.known.extend(coming.into_iter().map(|(_, i)| i.id.clone()));
             return (items.len(), None);
@@ -126,7 +137,7 @@ mod tests {
 
     fn opened(t: &Thread) -> Arrivals {
         let mut a = Arrivals::default();
-        a.admit(&t.items, true, true, 0);
+        a.admit(&t.items, true, true, ArrivalVisibility::InView, 0);
         a
     }
 
@@ -134,22 +145,37 @@ mod tests {
     fn what_was_read_back_is_not_new() {
         let t = thread(&["a", "b"]);
         let mut a = Arrivals::default();
-        assert_eq!(a.admit(&t.items, false, true, 1_000), (2, None));
+        assert_eq!(a.admit(&t.items, false, true, ArrivalVisibility::InView, 1_000), (2, None));
         // Missed while the connection was away, and here by the time it is back.
-        assert_eq!(a.admit(&thread(&["a", "b", "c"]).items, true, true, 1_000), (3, None));
+        assert_eq!(a.admit(&thread(&["a", "b", "c"]).items, true, true, ArrivalVisibility::InView, 1_000), (3, None));
         assert!(["a", "b", "c"].iter().all(|id| !a.is_new(id)));
+    }
+
+    #[test]
+    fn incoming_rows_while_scrolled_up_are_not_treated_as_in_view() {
+        let mut a = Arrivals::default();
+        a.admit(&thread(&["a"]).items, true, true, ArrivalVisibility::InView, 1_000);
+        let t = thread(&["a", "b", "c"]);
+
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::ScrolledUp, 1_100), (3, None));
+        assert!(!a.is_new("b") && !a.is_new("c"));
+
+        let t = thread(&["a", "b", "c", "d"]);
+        let (_, wait) = a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_100);
+        assert!(wait.is_some());
+        assert!(!a.is_new("d"));
     }
 
     #[test]
     fn calls_that_land_together_come_in_a_beat_apart() {
         let mut a = opened(&thread(&["a"]));
         let t = thread(&["a", "b", "c"]);
-        assert_eq!(a.admit(&t.items, true, true, 1_000), (2, Some(BEAT as u64)));
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000), (2, Some(BEAT as u64)));
         assert!(a.is_new("b") && !a.is_new("a") && !a.is_new("c"));
-        assert_eq!(a.admit(&t.items, true, true, 1_100), (2, Some(BEAT as u64 - 100)));
-        assert_eq!(a.admit(&t.items, true, true, 1_000 + BEAT), (3, None));
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_100), (2, Some(BEAT as u64 - 100)));
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000 + BEAT), (3, None));
         assert!(a.is_new("c"));
-        a.admit(&t.items, true, true, 1_000 + BEAT + NEW);
+        a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000 + BEAT + NEW);
         assert!(!a.is_new("c"));
     }
 
@@ -158,14 +184,14 @@ mod tests {
         let mut a = opened(&thread(&["a"]));
         let mut t = thread(&["a"]);
         say(&mut t, "one");
-        assert_eq!(a.admit(&t.items, true, true, 1_000), (2, None));
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000), (2, None));
         let mut t = thread(&["a", "b", "c"]);
         say(&mut t, "two");
         let mut a = opened(&thread(&["a"]));
-        assert_eq!(a.admit(&t.items, true, true, 1_000).0, 2);
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000).0, 2);
         assert!(!a.is_new(&t.items[3].id));
         // The turn is over: nobody waits any more.
-        assert_eq!(a.admit(&t.items, true, false, 1_001), (4, None));
+        assert_eq!(a.admit(&t.items, true, false, ArrivalVisibility::InView, 1_001), (4, None));
     }
 
     #[test]
@@ -173,7 +199,7 @@ mod tests {
         let mut a = opened(&thread(&["a"]));
         let ids: Vec<String> = (0..FLUSH + 2).map(|n| n.to_string()).collect();
         let all: Vec<&str> = std::iter::once("a").chain(ids.iter().map(String::as_str)).collect();
-        assert_eq!(a.admit(&thread(&all).items, true, true, 1_000), (all.len(), None));
+        assert_eq!(a.admit(&thread(&all).items, true, true, ArrivalVisibility::InView, 1_000), (all.len(), None));
         assert!(!a.is_new("0"));
         assert!(beat(1) == BEAT && beat(4) < beat(2) && beat(100) == LEAST);
     }
@@ -182,7 +208,7 @@ mod tests {
     fn a_group_is_new_when_a_new_step_made_it() {
         let mut a = opened(&thread(&["a"]));
         let t = thread(&["a", "b"]);
-        a.admit(&t.items, true, true, 1_000);
+        a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_000);
         let rows = transcript::rows(&t, &t.items, &Rules::default());
         let [row] = &rows[..] else { panic!("not one row") };
         a.gather(&row.row, &row.id, &t.items, 1_000);

@@ -102,8 +102,18 @@ const withTimeout = (ms = PROBE_TIMEOUT_MS): AbortSignal => AbortSignal.timeout(
  * and when *that* fails, treat the resource's own origin as the issuer —
  * which is what servers written before RFC 9728 do. Anything else is
  * `unknown`.
+ *
+ * `signIn` is somebody pressing Connect. Google's Workspace servers answer the
+ * handshake and `tools/list` to anyone and refuse only the tool call, so a 200
+ * is not the end of it there: the well-known document decides. Never without
+ * `signIn`, because a server whose OAuth is optional looks the same, and
+ * calling it `oauth` would withhold it from every thread until connected.
  */
-export async function probeMcpAuth(url: string, extra: Record<string, string> = {}): Promise<McpAuthProbe> {
+export async function probeMcpAuth(
+  url: string,
+  extra: Record<string, string> = {},
+  { signIn = false }: { signIn?: boolean } = {},
+): Promise<McpAuthProbe> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -123,11 +133,12 @@ export async function probeMcpAuth(url: string, extra: Record<string, string> = 
   } catch (error) {
     return { kind: "unknown", status: 0, detail: error instanceof Error ? error.message : String(error) };
   }
-  if (res.status === 200 || res.status === 202) {
+  const answered = res.status === 200 || res.status === 202;
+  if (answered && !signIn) {
     void res.body?.cancel();
     return { kind: "none" };
   }
-  if (res.status !== 401) {
+  if (!answered && res.status !== 401) {
     const detail = (await res.text().catch(() => "")).slice(0, 400);
     return { kind: "unknown", status: res.status, detail: detail || res.statusText };
   }
@@ -143,6 +154,7 @@ export async function probeMcpAuth(url: string, extra: Record<string, string> = 
   } catch {
     /* No PRM at all — the pre-RFC-9728 case, handled by the fallback below. */
   }
+  if (answered && !prm?.authorization_servers?.length) return { kind: "none" };
 
   /* Which AS, when PRM lists several: the first. A picker is a real UI
      question and no server met so far lists more than one. */
@@ -155,7 +167,7 @@ export async function probeMcpAuth(url: string, extra: Record<string, string> = 
   } catch (error) {
     return {
       kind: "unknown",
-      status: 401,
+      status: res.status,
       detail: `the server demands OAuth but its authorization server (${issuerCandidate}) published no usable metadata: ${
         error instanceof Error ? error.message : String(error)
       }`,
@@ -164,7 +176,7 @@ export async function probeMcpAuth(url: string, extra: Record<string, string> = 
   if (!metadata?.authorization_endpoint || !metadata.token_endpoint) {
     return {
       kind: "unknown",
-      status: 401,
+      status: res.status,
       detail: `the server demands OAuth but its authorization server (${issuerCandidate}) published no usable metadata`,
     };
   }
@@ -226,6 +238,12 @@ export async function registerMcpClient(
   redirectUri: string,
   scope: string | null,
 ): Promise<OAuthClientInformationFull> {
+  if (!metadata.registration_endpoint) {
+    throw new HttpError(
+      `${new URL(metadata.issuer).host} does not register apps by itself. Create a web OAuth client in its console with the redirect URI ${redirectUri}, then add its client ID and secret to this server and connect again.`,
+      400,
+    );
+  }
   return registerClient(metadata.issuer, {
     metadata,
     clientMetadata: {
@@ -376,6 +394,17 @@ export function takePendingFlow(state: string): Pending | undefined {
 }
 
 /* ── Token grants ── */
+
+const GOOGLE_ISSUER = "https://accounts.google.com";
+
+/** Google issues a refresh token only when asked in its own words, and only on
+    a consent it shows: without both, a connection dies with its first access
+    token, an hour in. Every other server is sent the standard request. */
+export function askForRefreshToken(authorizationUrl: URL, issuer: string): void {
+  if (issuer.replace(/\/+$/, "") !== GOOGLE_ISSUER) return;
+  authorizationUrl.searchParams.set("access_type", "offline");
+  authorizationUrl.searchParams.set("prompt", "consent");
+}
 
 /** `clientInformation` in the shape the SDK helpers take. */
 export function clientInfoOf(row: McpOauthRow): { client_id: string; client_secret?: string } {

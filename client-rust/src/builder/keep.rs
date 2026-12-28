@@ -12,6 +12,7 @@ use super::{
     state::Builder,
 };
 use crate::{
+    chips::press,
     i,
     store::{Tone, store},
     theme::{colors, px},
@@ -117,7 +118,7 @@ impl Render for Keep {
             .text_color(ink.soft)
             .child(tick(on, &ink))
             .child(col().min_w_0().child(w.check).children(shut.clone().map(|why| hint(why, &ink))))
-            .map(|d| if shut.is_some() { d.opacity(0.6) } else { d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
+            .map(|d| if shut.is_some() { d.opacity(0.6) } else { press::stop(d, &ink.c).role(Role::CheckBox).aria_toggled(if on { Toggled::True } else { Toggled::False }).rounded(px(6.)).cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
                 t.expect = !t.expect;
                 cx.notify();
             })) });

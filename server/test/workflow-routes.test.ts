@@ -167,11 +167,15 @@ test("one `agent` server carries every way of handing work on", async () => {
         "concurrencyKey",
         "onRestart",
         "totalTimeoutSec",
+        "context",
+        "notifyOn",
+        "resumeFrom",
+        "dryRun",
       ],
-      agent_status: ["id", "waitSec"],
-      agent_message: ["id", "prompt", "waitSec"],
+      agent_status: ["id", "waitSec", "step", "field"],
+      agent_message: ["id", "prompt", "step", "waitSec"],
       agent_control: ["id", "action", "name", "value"],
-      agent_list: ["runs"],
+      agent_list: ["runs", "manual"],
       list_workflows: [],
       save_workflow: ["runId", "script", "scope"],
       delete_workflow: ["name", "scope"],
@@ -191,6 +195,15 @@ test("one `agent` server carries every way of handing work on", async () => {
       assert.ok(manual.includes(o), `the manual mentions ${o}`);
     }
     assert.match(manual, /WHICH SHAPE/);
+    // The description names; the manual explains, and costs nothing until it is read.
+    assert.ok(manual.length < 12_000, `the description is ${manual.length} characters`);
+    for (const name of ["steps", "script"]) {
+      const listed = await client.callTool({ name: "agent_list", arguments: { manual: name } });
+      const read = await client.readResource({ uri: `agents://manual/${name}` });
+      assert.equal((read.contents[0] as { text: string }).text, text(listed), "one manual, two doors");
+      assert.match(text(listed), /Runs are DURABLE/);
+      assert.match(text(listed), /fromRuns/);
+    }
     // The roles this thread names are advertised and resolved here.
     assert.match(manual, /`small` \(Small — cheap\)/);
   });
@@ -264,6 +277,34 @@ test("the loopback family has no approval route; the bearer-gated one is the onl
   assert.deepEqual(answered, ["gate:0"]);
 });
 
+test("a caller that hangs up mid-wait is heard by the engine, over a real socket", async () => {
+  const { Hono } = await import("hono");
+  const { serve } = await import("@hono/node-server");
+  const { workflowRoutes } = await import("../src/workflows/routes.js");
+  let hungUp!: () => void;
+  const heard = new Promise<void>((resolve) => (hungUp = resolve));
+  let waiting!: () => void;
+  const waits = new Promise<void>((resolve) => (waiting = resolve));
+  const run = { id: "r", status: "running", kind: "workflow" };
+  const engine = {
+    resolveCaller: () => ({ id: "s" }),
+    statusFor: async () => run,
+    wait: (_id: string, _ms: number, signal: AbortSignal) => new Promise((resolve) => (signal.addEventListener("abort", () => (hungUp(), resolve(run))), waiting())),
+  };
+  const app = new Hono();
+  workflowRoutes(app, { engine, sessions: { get: () => null } } as never);
+  const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolve(s));
+  });
+  const gone = new AbortController();
+  const asked = fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/wf/k/s/runs/r?wait=50`, { signal: gone.signal }).catch(() => null);
+  await waits;
+  gone.abort();
+  await asked;
+  await Promise.race([heard, new Promise((_, reject) => setTimeout(() => reject(new Error("the engine was never told")), 3000))]);
+  server.close();
+});
+
 test("tools make the loopback calls the routes expect", async () => {
   await withServer(async (client, hits) => {
     /* One prompt with no pair is a subagent on the caller's own model, and it
@@ -300,7 +341,13 @@ test("tools make the loopback calls the routes expect", async () => {
     await client.callTool({ name: "agent_status", arguments: { id: "r", waitSec: 55 } });
     assert.equal(hits.at(-1)!.url, "/wf/k/s/runs/r?wait=55");
     await client.callTool({ name: "agent_message", arguments: { id: "r", prompt: "more" } });
-    assert.equal(hits.at(-1)!.url, "/wf/k/s/runs/r/continue?wait=45");
+    assert.equal(hits.at(-1)!.url, "/wf/k/s/runs/r/continue", "how long to wait is the route's to say: it knows what the id is");
+    await client.callTool({ name: "agent_message", arguments: { id: "r", prompt: "more", step: "build", waitSec: 9 } });
+    assert.deepEqual(hits.at(-1), { method: "POST", url: "/wf/k/s/runs/r/continue?wait=9", body: { prompt: "more", step: "build" } });
+    await client.callTool({ name: "agent", arguments: { script: "s", resumeFrom: "old", dryRun: true, notifyOn: ["gate"], waitSec: 30 } });
+    assert.deepEqual(hits.at(-1), { method: "POST", url: "/wf/k/s/scripts?wait=0", body: { script: "s", notifyOn: ["gate"], resumeFromRunId: "old", dryRun: true } });
+    await client.callTool({ name: "agent", arguments: { prompt: "x", context: { files: ["a.ts"], fromRuns: ["r1"] } } });
+    assert.deepEqual((hits.at(-1)!.body as { context: unknown }).context, { files: ["a.ts"], fromRuns: ["r1"] });
     await client.callTool({ name: "agent_control", arguments: { id: "r", action: "signal", name: "go" } });
     assert.deepEqual(hits.at(-1), { method: "POST", url: "/wf/k/s/runs/r/signal", body: { name: "go", value: null } });
     await client.callTool({ name: "agent_control", arguments: { id: "r", action: "pause" } });
@@ -314,19 +361,17 @@ test("tools make the loopback calls the routes expect", async () => {
   });
 });
 
-test("a role is resolved here when it exists and named when it does not", async () => {
+test("a role is the server's to resolve, on every shape", async () => {
   await withServer(async (client, hits) => {
     await client.callTool({ name: "agent", arguments: { prompt: "x", role: "small" } });
-    assert.equal((hits.at(-1)!.body as { model?: string }).model, "m-small");
-    const before = hits.length;
-    const bad = await client.callTool({ name: "agent", arguments: { prompt: "x", role: "nope" } });
-    assert.equal(bad.isError, true);
-    assert.match(text(bad), /Known roles: small/);
-    assert.equal(hits.length, before, "an unknown role never reaches the loopback");
-    /* A role on ANOTHER pair is the user's question, not a translation. */
-    const crossed = await client.callTool({ name: "agent", arguments: { prompt: "x", role: "small", agent: "codex", profile: "openai" } });
-    assert.equal(crossed.isError, true);
-    assert.match(text(crossed), /cannot cross to another pair/);
+    assert.deepEqual(hits.at(-1)!.body, { prompt: "x", role: "small" });
+    /* On a plan it is the default for the steps it can mean something to. */
+    await client.callTool({
+      name: "agent",
+      arguments: { role: "small", steps: [{ name: "a", prompt: "p" }, { name: "b", prompt: "p", model: "big" }, { name: "c", prompt: "p", agent: "codex" }, { name: "d", prompt: "p", role: "other" }] },
+    });
+    const { steps } = (hits.at(-1)!.body as { definition: { steps: { role?: string }[] } }).definition;
+    assert.deepEqual(steps.map((s) => s.role), ["small", undefined, undefined, "other"]);
   });
 });
 
@@ -371,6 +416,24 @@ test("a one-step workflow keeps its whole view; only an ask or a subagent is ans
   }
 });
 
+test("a whole view cuts long outputs and says how to read one; step and field return it whole", async () => {
+  const long = "x".repeat(20_000);
+  const run = {
+    id: "r",
+    status: "completed",
+    kind: "workflow",
+    steps: [{ name: "a", sessionId: "c", output: long, error: null, status: "completed" }, { name: "b", sessionId: "d", output: "short", error: null, status: "completed" }],
+    result: { steps: { a: long, b: "short" } },
+  };
+  const { content } = await answerOf(run);
+  assert.ok(content.length < 14_000, String(content.length));
+  assert.match(content, /field: \\"result.PATH\\"/);
+  assert.match(content, /short/, "the short part is whole beside the long one");
+  assert.equal(JSON.parse((await answerOf(run, { step: "a", field: "output" })).content), long);
+  assert.equal(JSON.parse((await answerOf(run, { field: "result.steps.b" })).content), "short");
+  assert.match((await answerOf(run, { step: "z" })).content, /no step "z".*a, b/);
+});
+
 test("an unfinished run says the harness, not the model, writes its <task-notification>", async () => {
   /* A model handed a running run with an empty result wrote the notification
      itself, invented results and all, and ended its turn on it. */
@@ -388,7 +451,7 @@ test("an unfinished run says the harness, not the model, writes its <task-notifi
 
 /** Call the server's `agent_status` against a loopback answering a fixed run, and
     hand back the text the model would read. */
-async function answerOf(run: unknown): Promise<{ content: string; notes: string[] }> {
+async function answerOf(run: unknown, more: Record<string, unknown> = {}): Promise<{ content: string; notes: string[] }> {
   const http = createServer((req: IncomingMessage, res) => {
     req.resume();
     req.on("end", () => {
@@ -407,7 +470,7 @@ async function answerOf(run: unknown): Promise<{ content: string; notes: string[
   const client = new Client({ name: "test", version: "1" });
   await client.connect(transport);
   try {
-    const result = await client.callTool({ name: "agent_status", arguments: { id: "r" } });
+    const result = await client.callTool({ name: "agent_status", arguments: { id: "r", ...more } });
     const blocks = ((result as { content?: { text: string }[] }).content ?? []).map((b) => b.text);
     return { content: text(result), notes: blocks.slice(1) };
   } finally {

@@ -7,6 +7,14 @@
  * the text came with them, because it is the only manual a model gets for the
  * dialect and every option name in it is one `sandbox.ts` validates.
  *
+ * Two sizes. `STEP_SUMMARY` and `SCRIPT_SUMMARY` are in the `agent` tool's
+ * description, which every turn pays for on a runtime that does not defer tools:
+ * every option is named there, and little is explained. `STEP_RULES` and
+ * `SCRIPT_RULES` are the whole manual, read when it is needed: as the resources
+ * `agents://manual/steps` and `agents://manual/script`, through
+ * `agent_list({manual})` where a runtime does not let its model read resources,
+ * and with the refusal of a plan or a script that was written wrong.
+ *
  * Kept beside the validator rather than inline in `agents-mcp.ts`: the option
  * names below and the ones `sandbox.ts` rejects an unknown value of are the same
  * list, and they should be read side by side.
@@ -27,16 +35,33 @@ const FLOW = `Flow control: \`priority\` (-100..100, higher runs first when the 
 
 const PAUSE = `A run can be paused (agent_control with action "pause"): no further step starts, steps whose runtime can hold do so at their next step boundary (a step on a runtime that cannot runs to its end), and every clock stops — step timeouts, retry backoffs, approval timeouts, the wall budget. "resume" carries on exactly where it stood. Nothing is thrown away, which is what makes it a pause and not a cancel. A restart while paused leaves the run paused.`;
 
+const CONTEXT = `context: {files: [paths], fromRuns: [run ids]} — what you already know, handed over so the worker does not look it up again. Small files are put in its prompt (up to ${ENGINE_LIMITS.context.files} files, ${ENGINE_LIMITS.context.fileBytes / 1024} KB each, ${ENGINE_LIMITS.context.totalBytes / 1024} KB in all) and larger ones named; fromRuns includes the results of this thread's finished runs.`;
+
+const PICKS = `model, role, effort — what it runs on; left out, this thread's own. role is a helper model of this thread (own pair only; model wins over it). A model or effort that does not exist is refused, never replaced. Pick effort by the kind of work: low for mechanical or fully specified work and for running checks, medium for implementing against a clear contract, high only for design or debugging with no known answer.`;
+
+const DROPS = `Without a retry of its own, a step whose provider connection drops, or that is rate limited or answered 5xx, is continued on the same thread by itself (twice in a row at most); retry: {max: 0} turns that off.`;
+
+export const STEP_SUMMARY = `STEPS: each step runs its prompt in a new thread and its final reply is its output; steps whose dependsOn are complete run in parallel. Fields: name, prompt, dependsOn, title, model, role, effort, context {files, fromRuns}, profile, agent, agentType, isolation "worktree", retry {max, backoffSec, fallbackModel}, tools {allow, deny} (advisory), timeoutSec, onRestart, output {schema} (JSON Schema the reply must match), when {ref, equals | notEquals | truthy}, forEach {ref, as, concurrency}. A prompt reads {{inputs.KEY}}, {{steps.NAME.output.path}} (NAME in dependsOn or an earlier phase) and, in a forEach, {{item}} and {{index}}. At most ${LIMITS.maxSteps} steps. A failed step skips what depends on it.`;
+
+export const SCRIPT_SUMMARY = `SCRIPT: JavaScript that starts with a literal \`export const meta = {name, description, phases: [{title}]}\`, then a body with top-level await whose \`return\` is the run's result. Globals:
+  agent(prompt, {label, title, phase, schema, model, role, effort, context, profile, agent, agentType, system, isolation, projectId, retry, tools, timeoutSec, onRestart, resumeSession, concurrencyKey, priority}) -> its reply, or the parsed object with schema
+  parallel(thunks) | pipeline(items, ...stages) | map(items, fn, {concurrency}) -> null where one failed
+  vote(n, make, {judge, judgePrompt}) | refine(make, check, {maxRounds}) | route(classify, branches) | race(thunks)
+  approve(text, {options, timeoutSec}) | sleep(sec) | until(iso) | waitFor(name, {timeoutSec})
+  sh(cmd, {cwd, timeoutSec}) -> {exitCode, stdout, stderr}, no model | artifact(name, data) | state.get/set | phase(title) | log(msg) | workflow(name, args) | args | budget
+It is replayed on resume, so Date.now(), new Date() and Math.random() throw. An unknown option name throws.`;
+
 /** The steps dialect: one flat list ordered by `dependsOn`, or the same list
     grouped into named phases that run one after another. */
 export const STEP_RULES = `A workflow is a set of named steps. Each step runs its prompt in a NEW thread on this server — same project, profile, agent and model as this thread unless the step says otherwise — and its final reply is the step's output. Steps whose \`dependsOn\` are all complete run in parallel (up to maxParallel, default ${LIMITS.defaultParallel}); a chain of dependsOn is a pipeline. At most ${LIMITS.maxSteps} steps. Approval gates (\`approve()\` in a script) are answered by the user in the app only: no tool lets you answer one, and you must not try to.
 Write it either way: \`steps\` is one flat list ordered by dependsOn; \`phases\` is that list grouped into up to ${LIMITS.maxPhases} named stages (\`[{name, steps:[…]}]\`) that run one after another — a phase begins only when every step of the phase before it has completed, and its own steps run side by side. Prefer phases when the work has stages ("research" then "implement" then "verify"): within them you only need dependsOn for ordering *inside* a phase. Give steps OR phases, never both.
 Step fields: name (letter then up to 39 letters/digits/_/-), title (optional, what the step reads as in the run's card), prompt, dependsOn, and optionally:
-  model, effort — override the model / reasoning effort for this step;
+  ${PICKS}
+  ${CONTEXT}
   profile, agent — run this step on another (profile, agent) pair, by id or name (agent_list shows them);
   agentType — a library slash command (name without the /) whose body leads the prompt;
   isolation: "worktree" — a git worktree of its own; EXPENSIVE, use only when parallel steps edit files and would collide;
-  retry: {max 0-5, backoffSec, fallbackModel} — extra attempts after a failure on the SAME thread, with backoffSec*2^(n-1) seconds between them (default 2); fallbackModel is used from the second attempt on;
+  retry: {max 0-5, backoffSec, fallbackModel} — extra attempts after a failure on the SAME thread, with backoffSec*2^(n-1) seconds between them (default 2); fallbackModel is used from the second attempt on. ${DROPS}
   tools: {allow:[…], deny:[…]} — tool names the step may / may not use. This is advisory: it is stated to the step in its prompt, not enforced by the runtime;
   timeoutSec — this step's own time limit; onRestart: "resume" | "rerun" | "fail" — what to do with this step if the server restarts while it runs;
   output: "text" (default) or {schema} — a JSON Schema; the reply must contain exactly one \`\`\`json fence matching it, gets one repair turn, then the step fails;
@@ -66,13 +91,15 @@ Begin with a pure literal \`export const meta = { name, description, phases, inp
 
 GLOBALS: agent parallel pipeline phase log args budget workflow map vote refine route race approve sleep until waitFor sh artifact state (plus console.log = log). An UNKNOWN OPTION NAME THROWS, naming the valid ones.
 
-agent(prompt, opts) — one agent. opts: label (names its row; default agent-N), title (what the row reads as: a short phrase like 'Audit the auth routes'; default the label made readable, else the prompt's first sentence), phase, schema, model, effort, isolation, projectId, agentType, profile, agent, system, retry, tools, timeoutSec, onRestart, resumeSession, concurrencyKey, priority.
+agent(prompt, opts) — one agent. opts: label (names its row; default agent-N), title (what the row reads as: a short phrase like 'Audit the auth routes'; default the label made readable, else the prompt's first sentence), phase, schema, model, role, effort, context, isolation, projectId, agentType, profile, agent, system, retry, tools, timeoutSec, onRestart, resumeSession, concurrencyKey, priority.
   schema: a JSON Schema; the reply must be one \`\`\`json fence matching it, gets one repair turn, and agent() resolves with the parsed object.
-  model, effort: override for this agent. profile, agent: another (profile, agent) pair by id or name — this is how a script hands work to another agent.
+  ${PICKS}
+  ${CONTEXT}
+  profile, agent: another (profile, agent) pair by id or name — this is how a script hands work to another agent.
   system: extra system instruction. projectId: run in another project.
   isolation: 'worktree' — a git worktree of its own; EXPENSIVE, only when parallel agents edit files and would collide.
   agentType: a library slash command (name without the /) whose body leads the prompt.
-  retry: {max 0-10, backoffSec 0-3600 (default 2), fallbackModel} or just a number (max) — extra attempts after a failure on the SAME thread, backoffSec*2^(n-1) between them; fallbackModel from the second attempt on.
+  retry: {max 0-10, backoffSec 0-3600 (default 2), fallbackModel} or just a number (max) — extra attempts after a failure on the SAME thread, backoffSec*2^(n-1) between them; fallbackModel from the second attempt on. ${DROPS}
   tools: {allow:[…], deny:[…]} — advisory, stated in the agent's prompt, not enforced by the runtime.
   timeoutSec: this agent's time limit. onRestart: 'resume' | 'rerun' | 'fail' (see DURABLE below). resumeSession: a child thread id to CONTINUE instead of spawning — this is how a stopped run is picked back up. concurrencyKey: agents with the same key never run at once, across runs. priority: higher goes first when the pool is contended.
 workflow(nameOrRef, args) runs a saved workflow (by meta.name) or {scriptPath} inline and returns its result; it shares this run's agent cap, cancel and budget, and nests one level only.

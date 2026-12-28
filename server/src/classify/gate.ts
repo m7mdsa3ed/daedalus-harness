@@ -15,14 +15,24 @@ export interface GateSkip {
   silent: boolean;
 }
 
-/** Why a first message is not worth asking about, or null when it is: a shell
-    line, a slash command, a message that is only mentions, or one too short to
-    say what it is about. Said by name, because three causes in one sentence tell
-    the reader none of them. */
-export function unworthyReason(text: string): string | null {
+/** Why a message is an instruction to the harness and not a request to read,
+    whatever is attached to it, or null when it is not one. */
+export function commandReason(text: string): string | null {
   const t = text.trim();
   if (t.startsWith("!")) return "it is a shell command";
   if (t.startsWith("/")) return "it is a slash command";
+  return null;
+}
+
+/** Why a first message is not worth asking about, or null when it is: a shell
+    line, a slash command, a message that is only mentions, or one too short to
+    say what it is about. Said by name, because three causes in one sentence tell
+    the reader none of them. Read on the words alone: a picture the decision
+    model is shown says what too few of them do not (`pipeline.ts`). */
+export function unworthyReason(text: string): string | null {
+  const command = commandReason(text);
+  if (command) return command;
+  const t = text.trim();
   if (!t.replace(/@\S+/g, "").trim()) return "it is only mentions";
   if (t.length < 12) return "the message is too short";
   return null;

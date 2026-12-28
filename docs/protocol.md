@@ -369,7 +369,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
 - **The status is the row's, read by one function.** `readThreadStatus`
   (`server/src/sessions.ts:4213`) is spread into `list()` and is what `threadStatus` /
   `threadStatuses` answer, so the row and the socket cannot drift. The field names are the
-  row's own — `promptActive`, `backgroundActive`, `waiting`, `held`, `exited`, and
+  row's own — `promptActive`, `backgroundActive`, `waiting`, `held`, `queued`, `exited`, and
   `lastActivityAt` already carrying the `createdAt` fallback — so a client lays a record
   straight over a `SessionMeta`. `exited` is true mid-respawn too (`!s.bridge`), because
   neither can take a prompt.
@@ -380,7 +380,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
 - **What marks a thread dirty is a short list, and the token stream is not on it.** The hook
   is `publishStatus`, called from `SessionManager.emit` after the fan-out and after the
   `quietLoad`/`loadBuffer` early returns (history moving through a load changes no status):
-  `turn_started`, `turn_ended` (plus a `gitSummary` hint), `background`, `paused`, `restart`,
+  `turn_started`, `turn_ended` (plus a `gitSummary` hint), `background`, `paused`, `restart`, `queue`,
   and `permission` / `elicitation` / `request_answered` (plus a `pending` hint — the
   child-to-parent forward re-enters `emit` for the parent, so the parent's row lights too).
   `update` hits no case. Lifecycle marks cover what is not an event: `setRunsActive`,
@@ -1229,6 +1229,17 @@ browser and events traffic into one multiplexed socket was considered and refuse
   makes an idle sweep skip the process the jobs die with. A step child or an ask
   (`subagents: "off"`) and an in-process subagent offer no move: their turn ending is the
   answer. Other runtimes background commands by their own rules; none of this reaches them.
+- **A command that holds its turn for a minute is asked about, and a person is told**
+  (`server/src/command-watch.ts`, `classify/long-command.ts`, feature `longCommandAdvice`).
+  The clock starts on the `canBackground` mark, so waiting for a permission does not count and
+  a runtime that cannot move a command is never asked about. The decision lane gets one `noul`
+  question about the command and its description, never its output. A yes of 0.7 or more moves
+  nothing: a watched thread gets the live-only `background_suggestion` (`{toolCallId, label}`),
+  whose button is `background_command`, and one nobody watches gets a `question` notification
+  and a push. No lane, a refusal, a timeout or a command that ended meanwhile says nothing. A
+  muted thread and a workflow step are never asked about, and a server restart drops the clock.
+  `GET/PUT /api/decision/long-commands` (`{enabled, afterMs}`) is the switch, on by default, and
+  the minute itself: 10 seconds to 10 minutes, read as each command starts.
 - **A background job is drawn, not just counted.** The same notification carries `jobs` —
   each running job's id, command, description, start, `toolCallId` (the `bash` call that
   started it) and `tail`, its newest three lines

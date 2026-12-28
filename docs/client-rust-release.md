@@ -24,8 +24,6 @@ build works for every install.
 cargo test
 cargo check --target wasm32-unknown-unknown
 cargo check --target x86_64-pc-windows-msvc
-node scripts/fold-snapshot.mjs --check
-node scripts/themes.mjs --check
 ```
 
 The first of them also rewrites the version in `Cargo.lock`; commit both files.
@@ -323,6 +321,7 @@ To ship one: raise `version` in `Cargo.toml`, build, try it, `--publish`. Only a
 
 A program that was only copied, not installed, does not update itself and says so in Settings, About. Servers and settings
 are kept through updates and an uninstall: `%APPDATA%\daedalus-client-rust` on Windows, `~/.config/daedalus-client-rust` on Linux.
+So is what pages of the Browser panel keep on Windows, logins included: `%LOCALAPPDATA%\daedalus-client-rust\browser`.
 
 **Going back.** An older version is never offered. Release the old code under a higher version, or run the older installer.
 

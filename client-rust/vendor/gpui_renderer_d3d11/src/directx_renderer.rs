@@ -9,9 +9,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintNativeView, PaintSurface,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(feature = "test-support")]
@@ -68,6 +69,7 @@ use crate::backdrop::{self, Backdrop};
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::hole::Hole;
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -84,6 +86,7 @@ pub struct D3D11Renderer {
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
     backdrop: Option<Backdrop>,
+    hole: Option<Hole>,
 
     width: u32,
     height: u32,
@@ -235,6 +238,7 @@ impl D3D11Renderer {
             font_rendering_params,
             invalidate_devices,
             backdrop: None,
+            hole: None,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -343,6 +347,7 @@ impl D3D11Renderer {
 
             self.resources.take();
             self.backdrop.take();
+            self.hole.take();
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -504,8 +509,11 @@ impl D3D11Renderer {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
-                // Native views are only composited on macOS.
-                PrimitiveBatch::NativeViews(_) => Ok(()),
+                // Upstream leaves these out: it composites native views on macOS alone.
+                PrimitiveBatch::NativeViews(range) => self.cut_holes(
+                    &scene.native_views[range],
+                    quad_depth(quad_cursor, depth_scale),
+                ),
             }
             .with_context(|| {
                 format!(
@@ -810,6 +818,18 @@ impl D3D11Renderer {
             },
             shadow,
         )
+    }
+
+    fn cut_holes(&mut self, views: &[PaintNativeView], at_depth: f32) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        if self.hole.is_none() {
+            self.hole = Some(Hole::new(&devices.device)?);
+        }
+        let hole = self.hole.as_ref().context("hole missing")?;
+        for view in views {
+            hole.cut(&devices.device_context, view, at_depth);
+        }
+        Ok(())
     }
 
     fn draw_shadows(&mut self, start: usize, len: usize) -> Result<()> {
@@ -1136,7 +1156,9 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        // Upstream says `false`. A window has two places to compose something in, over its children
+        // and under them, and the lower one is left for what a hole lets through (`hole.rs`).
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {

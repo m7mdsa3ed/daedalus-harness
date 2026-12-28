@@ -6,6 +6,7 @@ use crate::env::{AgentEnv, Effort};
 use crate::error::Failure;
 use crate::goal::{self, Goal};
 use crate::mcp::Mcp;
+use crate::media::Returned;
 use crate::rpc::Answer;
 use crate::tools::repl;
 use crate::util::{Json, home_dir};
@@ -100,8 +101,9 @@ pub struct Session {
     pub always_allow: RefCell<HashSet<String>>,
     pub always_reject: RefCell<HashSet<String>>,
     pub mcp: RefCell<Option<Rc<Mcp>>>,
+    pub returned: Returned,
     pub commands: RefCell<Vec<Command>>,
-    pub skills: Vec<Skill>,
+    pub skills: RefCell<Vec<Skill>>,
     pub project_instructions: bool,
     pub instructions_home: PathBuf,
     pub persona: RefCell<Option<String>>,
@@ -162,8 +164,9 @@ impl Session {
             always_allow: RefCell::default(),
             always_reject: RefCell::default(),
             mcp: RefCell::default(),
+            returned: Returned::default(),
             commands: RefCell::default(),
-            skills: crate::commands::scan_skills(cwd),
+            skills: RefCell::new(crate::commands::scan_skills(cwd)),
             project_instructions: env.project_instructions,
             instructions_home: home_dir(),
             persona: RefCell::new(env.persona_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok())),
@@ -187,6 +190,10 @@ impl Session {
 
     pub fn model(&self) -> String {
         self.model.borrow().clone()
+    }
+
+    pub fn refresh_skills(&self) {
+        self.skills.replace(crate::commands::scan_skills(&self.cwd));
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
@@ -424,5 +431,27 @@ mod tests {
         assert!(gate.is_err_and(|e| e.aborted));
         assert_eq!(s.hold_error(&abort).await, Release::Cancelled);
         assert!(!s.retry_now());
+    }
+
+    #[test]
+    fn skills_refresh_picks_up_disk_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = AgentEnv::read(&HashMap::new());
+        let s = Session::new("s", dir.path().to_str().unwrap(), &env);
+        assert!(s.skills.borrow().is_empty());
+
+        let skill_dir = dir.path().join(".claude/skills/alpha");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\ndescription: First\n---\nBody").unwrap();
+        s.refresh_skills();
+        assert_eq!(s.skills.borrow().iter().map(|k| (k.name.as_str(), k.description.as_str())).collect::<Vec<_>>(), [("alpha", "First")]);
+
+        std::fs::write(skill_dir.join("SKILL.md"), "---\ndescription: Updated\n---\nBody").unwrap();
+        s.refresh_skills();
+        assert_eq!(s.skills.borrow()[0].description, "Updated");
+
+        std::fs::remove_dir_all(&skill_dir).unwrap();
+        s.refresh_skills();
+        assert!(s.skills.borrow().is_empty());
     }
 }

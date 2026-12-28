@@ -3,6 +3,7 @@
 
 use gpui_kit::{Keystroke, Modifiers};
 use serde_json::{Value, json};
+use std::ops::Range;
 
 pub const PROTOCOL: u8 = 1;
 const FIXED_HEADER: usize = 42;
@@ -15,6 +16,8 @@ pub struct Frame {
     pub page_scale: f32,
     pub width: f32,
     pub height: f32,
+    /// How far the page itself was scrolled.
+    pub scroll: (f32, f32),
 }
 
 /// A frame's header and where its JPEG starts. Nothing for one this build cannot read.
@@ -29,7 +32,7 @@ pub fn decode(bytes: &[u8]) -> Option<(Frame, usize)> {
         return None;
     }
     let tab = String::from_utf8_lossy(&bytes[FIXED_HEADER..FIXED_HEADER + id]).into_owned();
-    Some((Frame { tab, offset_top: float(16), page_scale: float(20), width: float(24), height: float(28) }, header))
+    Some((Frame { tab, offset_top: float(16), page_scale: float(20), width: float(24), height: float(28), scroll: (float(32), float(36)) }, header))
 }
 
 // ---- where the page is drawn ----
@@ -57,9 +60,9 @@ pub fn letterbox(width: f32, height: f32, frame_width: f32, frame_height: f32) -
 #[serde(rename_all = "lowercase")]
 pub enum Fit {
     /// A browser window's shape, with bars where the panel is another one.
-    #[default]
     Ratio,
     /// The panel's own box.
+    #[default]
     Fill,
     /// Nothing is asked of it: the page keeps the size it has.
     Free,
@@ -100,6 +103,13 @@ pub fn to_page(x: f32, y: f32, width: f32, height: f32, frame: &Frame, held: boo
     let round = |n: f32| (n * 100.).round() / 100.;
     let zoom = zoom(frame);
     Some((round(dx / scale / zoom), round((dy / scale - frame.offset_top) / zoom)))
+}
+
+/// A place in the panel as one of the picture, which a pinch into the page does not change.
+pub fn to_view(x: f32, y: f32, width: f32, height: f32, frame: &Frame) -> Option<(f32, f32)> {
+    let (at, scale) = letterbox(width, height, frame.width, frame.height)?;
+    let round = |n: f32| (n * 100.).round() / 100.;
+    Some((round((x - at.x).clamp(0., at.width) / scale), round((y - at.y).clamp(0., at.height) / scale - frame.offset_top)))
 }
 
 /// The way back, for the ring on what an agent is acting on.
@@ -143,9 +153,41 @@ pub fn wheel(tab: &str, (x, y): (f32, f32), (dx, dy): (f32, f32), modifiers: u8)
     json!({"type": "wheel", "tabId": tab, "x": x, "y": y, "deltaX": dx, "deltaY": dy, "modifiers": modifiers})
 }
 
+/// All the fingers that are down, each by its number and where in the picture it is.
+pub fn touch(tab: &str, event: &str, fingers: impl IntoIterator<Item = (usize, (f32, f32))>) -> Value {
+    let points: Vec<Value> = fingers.into_iter().map(|(id, (x, y))| json!({"id": id, "x": x, "y": y})).collect();
+    json!({"type": "touch", "tabId": tab, "event": event, "points": points})
+}
+
+/// Which way a finger is for the page to follow, where it has landed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    All,
+    X,
+    Y,
+}
+
+impl Takes {
+    pub fn read(said: &Value) -> Option<Self> {
+        Some(match said.as_str()? {
+            "all" => Self::All,
+            "x" => Self::X,
+            "y" => Self::Y,
+            _ => return None,
+        })
+    }
+    pub fn has(self, (dx, dy): (f32, f32)) -> bool {
+        match self {
+            Self::All => true,
+            Self::X => dx.abs() > dy.abs(),
+            Self::Y => dy.abs() > dx.abs(),
+        }
+    }
+}
+
 /// Whether a command is only movement, which can wait for the next frame and be merged there.
 pub fn is_motion(command: &Value) -> bool {
-    command["type"] == "wheel" || (command["type"] == "mouse" && command["event"] == "mouseMoved")
+    command["type"] == "wheel" || (command["type"] == "touch" && command["event"] == "move") || (command["type"] == "mouse" && command["event"] == "mouseMoved")
 }
 
 /// One command that does for two in a row, or nothing when both have to be said.
@@ -153,6 +195,10 @@ pub fn merge(last: &Value, next: &Value) -> Option<Value> {
     let same = |keys: &[&str]| keys.iter().all(|k| last[*k] == next[*k]);
     if !is_motion(last) || !is_motion(next) || !same(&["type", "tabId", "modifiers"]) {
         return None;
+    }
+    if next["type"] == "touch" {
+        let ids = |v: &Value| v["points"].as_array().map(|p| p.iter().map(|p| p["id"].as_u64()).collect::<Vec<_>>());
+        return (ids(last) == ids(next)).then(|| next.clone());
     }
     if next["type"] == "mouse" {
         return same(&["buttons"]).then(|| next.clone());
@@ -162,6 +208,144 @@ pub fn merge(last: &Value, next: &Value) -> Option<Value> {
         out[key] = json!(last[key].as_f64().unwrap_or(0.) + next[key].as_f64().unwrap_or(0.));
     }
     Some(out)
+}
+
+// ---- scrolling ----
+
+/// How long a page may go without moving before it is taken to have stopped.
+const GLIDE_MS: i64 = 400;
+
+/// One way a page scrolls: where the reader has sent it, and where the last picture showed it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Axis {
+    aim: f32,
+    at: f32,
+    /// It was seen to follow, so it is this that scrolls and not a box in it, and it is not at its end.
+    follows: bool,
+    moved: i64,
+}
+
+impl Axis {
+    fn seen(&mut self, at: f32, now: i64) {
+        let by = at - self.at;
+        if by.abs() > 0.5 {
+            self.follows = by * (self.aim - self.at) > 0.;
+            self.moved = now;
+            if !self.follows {
+                self.aim = at;
+            }
+        }
+        self.at = at;
+    }
+    fn ahead(&self, most: f32, now: i64) -> f32 {
+        if self.follows && now - self.moved <= GLIDE_MS { (self.aim - self.at).clamp(-most, most) } else { 0. }
+    }
+}
+
+/// Moves the last picture by what the reader has scrolled since it was made, so a page is under the finger
+/// before the server's answer comes. It waits for the first picture that shows the page itself moving.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glide {
+    x: Axis,
+    y: Axis,
+    last: Option<i64>,
+}
+
+impl Glide {
+    pub fn wheel(&mut self, by: (f32, f32), frame: &Frame, now: i64) {
+        if self.last.is_none_or(|last| now - last > GLIDE_MS) {
+            let from = |at| Axis { aim: at, at, ..Default::default() };
+            (self.x, self.y) = (from(frame.scroll.0), from(frame.scroll.1));
+        }
+        self.last = Some(now);
+        self.x.aim = (self.x.aim + by.0).max(0.);
+        self.y.aim = (self.y.aim + by.1).max(0.);
+    }
+
+    pub fn seen(&mut self, frame: &Frame, now: i64) {
+        if self.last.is_some() {
+            self.x.seen(frame.scroll.0, now);
+            self.y.seen(frame.scroll.1, now);
+        }
+    }
+
+    /// How far the page is ahead of its picture, in the picture's own pixels.
+    pub fn ahead(&self, frame: &Frame, now: i64) -> (f32, f32) {
+        let zoom = zoom(frame);
+        (self.x.ahead(frame.width / zoom / 2., now) * zoom, self.y.ahead(frame.height / zoom / 2., now) * zoom)
+    }
+}
+
+// ---- the field the page's focus is in ----
+
+/// What an input method is told about the page's own field, kept up with what is typed until the server
+/// says it again. Every place is in UTF-16 units of the whole text, of which this holds a part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    text: Vec<u16>,
+    offset: usize,
+    pub at: Range<usize>,
+    pub multiline: bool,
+}
+
+impl Field {
+    /// Nothing for a password: its text stays in the page, and so there is nothing to correct in it.
+    pub fn read(said: &Value) -> Option<Self> {
+        let n = |key: &str| said[key].as_u64().map(|n| n as usize);
+        if said["password"] == true {
+            return None;
+        }
+        let (start, end) = (n("start")?, n("end")?);
+        let text = said["text"].as_str()?.encode_utf16().collect();
+        Some(Self { text, offset: n("offset")?, at: start..end.max(start), multiline: said["multiline"] == true })
+    }
+
+    fn held(&self, range: Range<usize>) -> Range<usize> {
+        let (from, to) = (self.offset, self.offset + self.text.len());
+        let start = range.start.clamp(from, to);
+        start..range.end.clamp(start, to)
+    }
+
+    /// The part of a range that is known here, and which one that is.
+    pub fn part(&self, range: Range<usize>) -> (String, Range<usize>) {
+        let held = self.held(range);
+        (String::from_utf16_lossy(&self.text[held.start - self.offset..held.end - self.offset]), held)
+    }
+
+    pub fn write(&mut self, range: Range<usize>, text: &str) {
+        let held = self.held(range);
+        let new: Vec<u16> = text.encode_utf16().collect();
+        let caret = held.start + new.len();
+        self.text.splice(held.start - self.offset..held.end - self.offset, new);
+        self.at = caret..caret;
+    }
+
+    /// What Backspace takes: what is selected, or the sign before the caret.
+    pub fn back(&self) -> Range<usize> {
+        if !self.at.is_empty() {
+            return self.at.clone();
+        }
+        let (before, held) = self.part(self.at.start.saturating_sub(2)..self.at.start);
+        held.end - before.chars().next_back().map_or(0, char::len_utf16)..held.end
+    }
+}
+
+/// Whether the server wants to know in which order this and its like were said.
+pub fn is_typing(command: &Value) -> bool {
+    matches!(command["type"].as_str(), Some("key" | "text" | "compose" | "replace")) || (command["type"] == "touch" && command["event"] == "end")
+}
+
+/// What an input method is composing, over `range` when that is not where the caret is.
+pub fn compose(tab: &str, text: &str, range: Option<&Range<usize>>) -> Value {
+    let mut out = json!({"type": "compose", "tabId": tab, "text": text});
+    if let Some(range) = range {
+        out["range"] = json!({"start": range.start, "end": range.end});
+    }
+    out
+}
+
+pub fn replace(tab: &str, text: &str, range: &Range<usize>) -> Value {
+    json!({"type": "replace", "tabId": tab, "text": text, "range": {"start": range.start, "end": range.end}})
 }
 
 // ---- keys ----
@@ -318,7 +502,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn frame(width: f32, height: f32) -> Frame {
-        Frame { tab: "t".into(), offset_top: 0., page_scale: 1., width, height }
+        Frame { tab: "t".into(), offset_top: 0., page_scale: 1., width, height, scroll: (0., 0.) }
     }
 
     fn packed(id: &str, extra: usize) -> Vec<u8> {
@@ -399,6 +583,63 @@ mod tests {
         assert!(merge(&moved(1., 0), &moved(9., 1)).is_none());
         assert!(merge(&moved(1., 0), &b).is_none());
         assert!(merge(&moved(1., 0), &mouse("t", "mousePressed", (9., 0.), "left", 1, 1, 0)).is_none());
+    }
+
+    #[test]
+    fn a_picture_goes_with_the_reader_once_the_page_does() {
+        let at = |y| Frame { scroll: (0., y), ..frame(400., 700.) };
+        let mut g = Glide::default();
+        g.wheel((3., 30.), &at(100.), 0);
+        assert_eq!(g.ahead(&at(100.), 0), (0., 0.));
+        // The page moved down and not sideways, so only that way is it followed.
+        g.seen(&at(110.), 20);
+        assert_eq!(g.ahead(&at(110.), 20), (0., 20.));
+        g.wheel((3., 5.), &at(110.), 30);
+        assert_eq!(g.ahead(&at(110.), 30), (0., 25.));
+        g.seen(&at(135.), 40);
+        assert_eq!(g.ahead(&at(135.), 40), (0., 0.));
+        // At its end nothing comes, and the picture goes back.
+        g.wheel((0., 50.), &at(135.), 60);
+        assert_eq!(g.ahead(&at(135.), 60).1, 50.);
+        assert_eq!(g.ahead(&at(135.), 41 + GLIDE_MS).1, 0.);
+        // Never past the top, nor by more than half a page.
+        g.wheel((0., -9_000.), &at(135.), 2_000);
+        g.seen(&at(130.), 2_010);
+        assert_eq!(g.ahead(&at(130.), 2_010).1, -130.);
+        g.wheel((0., 9_000.), &at(130.), 2_020);
+        assert_eq!(g.ahead(&at(130.), 2_020).1, 350.);
+    }
+
+    #[test]
+    fn a_field_is_kept_up_with_what_is_typed() {
+        let said = json!({"text": "say wrold \u{1f600}", "offset": 100, "start": 112, "end": 112, "password": false, "multiline": false});
+        let mut f = Field::read(&said).unwrap();
+        assert_eq!(f.part(0..107), ("say wro".into(), 100..107));
+        assert_eq!(f.back(), 110..112);
+        f.write(104..109, "world");
+        assert_eq!((f.part(0..999).0.as_str(), f.at.clone()), ("say world \u{1f600}", 109..109));
+        assert_eq!(f.back(), 108..109);
+        f.at = 100..104;
+        assert_eq!(f.back(), 100..104);
+        f.write(100..104, "");
+        assert_eq!((f.part(0..999), f.back()), (("world \u{1f600}".into(), 100..108), 100..100));
+        assert!(Field::read(&json!({"text": "", "offset": 0, "start": 0, "end": 0, "password": true})).is_none());
+        assert!(Field::read(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn fingers_are_said_in_the_pictures_places() {
+        let f = Frame { offset_top: 10., page_scale: 2., ..frame(500., 250.) };
+        assert_eq!(to_view(500., 500., 1000., 1000., &f), Some((250., 115.)));
+        assert_eq!(to_view(-20., 0., 1000., 1000., &f), Some((0., -10.)));
+        let two = |x| touch("t", "move", [(0, (x, 1.)), (1, (9., 1.))]);
+        assert!(is_motion(&two(1.)) && !is_typing(&two(1.)) && is_typing(&touch("t", "end", [])));
+        assert_eq!(merge(&two(1.), &two(5.)), Some(two(5.)));
+        // One has gone up: that is no movement of the same two.
+        assert!(merge(&two(1.), &touch("t", "move", [(1, (9., 1.))])).is_none());
+        assert!(merge(&two(1.), &touch("t", "end", [])).is_none());
+        assert_eq!([Takes::X, Takes::Y, Takes::All].map(|t| t.has((-9., 4.))), [true, false, true]);
+        assert_eq!((Takes::read(&json!("y")), Takes::read(&Value::Null)), (Some(Takes::Y), None));
     }
 
     #[test]

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voice mode: one surface that changes shape</title>
+<!-- The design of the live assistant in client-rust, to be judged before it is ported.
+     Every number here is on a spring of motion.rs's kind: Feel(seconds, damping).
+     `plan()` says where everything belongs in a state, and nothing else decides it. -->
+<style>
+:root{--ground:#f3f4f2;--card:#fff;--line:#0000000f;--ink:#1b1d1c;--soft:#6b716e;--fill:#e7e9e6}
+:root.dark{--ground:#101312;--card:#181c1a;--line:#ffffff12;--ink:#e9eceb;--soft:#8c9591;--fill:#242a27}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden}
+body{background:var(--ground);color:var(--ink);font:14px/20px Geist,"Segoe UI Variable","SF Pro Text",sans-serif;transition:background .3s,color .3s}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid #4c9bff;outline-offset:2px}
+header{height:52px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--card)}
+header b{font-weight:600}header span{color:var(--soft);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#key{width:36px;height:36px;flex:none}
+main{height:calc(100% - 52px);display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px;align-content:start}
+main section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:150px}
+main h2{font-size:12px;font-weight:600;color:var(--soft);margin-bottom:10px}
+main p{background:var(--fill);border-radius:8px;padding:9px 10px;margin-bottom:8px}
+#light{position:fixed;inset:auto 0 0;height:260px;pointer-events:none}
+#live{position:fixed;left:0;top:0;overflow:hidden;background:#101413;color:#eef2f0;border:1px solid #ffffff1f;box-shadow:0 14px 44px #0006;will-change:transform,width,height;touch-action:manipulation}
+#live>*{position:absolute}
+#wave{left:0;top:0;pointer-events:none}
+.ctl{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;background:#ffffff14;left:0;top:0}
+.ctl:hover{background:#ffffff24}.ctl.on{background:#eef2f0;color:#101413}
+.ctl svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#end{background:#e5484d;color:#fff}#end:hover{background:#f2555a}
+#caption{left:0;top:0;text-align:center;font-size:17px;line-height:24px;padding:0 22px;pointer-events:none}
+#caption i{font-style:normal;transition:opacity .28s,filter .28s}#caption i.new{opacity:0;filter:blur(4px)}
+#caption.me{color:#9fb0a9}
+#line{left:0;top:0;font-size:14px;line-height:19px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;pointer-events:none}
+main p.new{animation:lands .9s cubic-bezier(.16,1,.3,1)}@keyframes lands{from{opacity:0;transform:translateY(-10px);background:#4acde155}}
+#talk{left:0;top:0;padding:18px 20px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+#talk .me{align-self:flex-end;background:#ffffff16;border-radius:16px 16px 5px 16px;padding:8px 13px;max-width:82%}
+#talk .it{max-width:92%}#talk .step,#ask{display:flex;gap:9px;align-items:center;color:#a9b7b1;font-size:13px}
+.step svg{width:15px;height:15px;stroke:#5fd1a5;fill:none;stroke-width:2.2}
+#ask{left:0;top:0;padding:0 18px;color:#eef2f0;font-size:14px;gap:8px}
+#ask p{flex:1;min-width:0}#ask small{display:block;color:#d9b36a;font-size:12px}
+#ask button{height:40px;padding:0 15px;border-radius:20px;background:#ffffff1a;font-weight:500}#ask button.yes{background:#f0b849;color:#241a02}
+#type{left:0;top:0;height:44px;border-radius:22px;border:0;background:#ffffff14;color:inherit;font:inherit;font-size:16px;padding:0 18px}
+#type::placeholder{color:#93a09a}
+#desk{position:fixed;left:14px;top:66px;display:flex;flex-wrap:wrap;gap:6px;max-width:min(660px,calc(100vw - 28px));padding:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px #0002}
+#desk button{padding:6px 11px;border-radius:7px;background:var(--fill)}#desk button.on{background:var(--ink);color:var(--card)}
+@media(max-width:700px){main{grid-template-columns:1fr}main section{min-height:110px}}
+</style>
+<header><b>Daedalus</b><span id="where">Board</span><button id="key" aria-label="Talk to the assistant"></button></header>
+<main id="page"></main>
+<nav id="desk" aria-label="Prototype controls"></nav>
+<canvas id="light"></canvas>
+<div id="live" role="dialog" aria-label="Voice assistant">
+  <div id="talk"></div>
+  <canvas id="wave"></canvas>
+  <div id="caption" aria-live="polite"></div>
+  <div id="line"></div>
+  <div id="ask"><p><small>This can't be undone</small>Delete the task "Old login copy"</p><button data-do="deny">Deny</button><button class="yes" data-do="approve">Approve</button></div>
+  <input id="type" placeholder="Type instead" aria-label="Type instead">
+  <button class="ctl" id="mute" data-do="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="slash" d="M4 4l16 16" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"/></svg></button>
+  <button class="ctl" id="keys" data-do="type" aria-label="Type"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg></button>
+  <button class="ctl" id="more" data-do="open" aria-label="Show the conversation"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+  <button class="ctl" id="end" data-do="end" aria-label="End"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</div>
+<script>
+const $=(id)=>document.getElementById(id),live=$("live"),root=document.documentElement
+const mix=(a,b,t)=>a+(b-a)*t,clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v))
+
+// ---- springs: Feel(seconds, damping), as in motion.rs ----
+const SHAPE=[.42,.86],PART=[.34,.92],FADE=[.2,1],WAVE=[.5,1],LEVEL=[.12,1]
+let slow=1,calm=matchMedia("(prefers-reduced-motion:reduce)").matches
+const springs={}
+function go(name,to,feel=PART){const s=springs[name]??={at:to,v:0};s.to=to;s.feel=feel}
+const at=(name)=>springs[name]?.at??0
+function step(dt){for(const s of Object.values(springs)){
+  if(calm&&s.feel!==FADE&&s.feel!==LEVEL){s.at=s.to;s.v=0;continue}
+  const k=(2*Math.PI/s.feel[0])**2,c=4*Math.PI*s.feel[1]/s.feel[0]
+  for(let left=dt;left>0;left-=1/240){const h=Math.min(left,1/240);s.v+=(k*(s.to-s.at)-c*s.v)*h;s.at+=s.v*h}
+}}
+
+// ---- what is so ----
+// shape: key (it is the button in the header) | dot | bar (slim, at the top, out of the way) | pill | open.  mood: listening | thinking | working | speaking | waiting
+const now={shape:"key",mood:"listening",muted:false,typing:false,words:"",mine:false}
+const said=[]
+let level=0,ear
+
+// Where everything belongs. x is from the middle of the surface and y from its foot, so a surface
+// that grows carries what is in it, and what is in two states travels instead of being drawn twice.
+function plan(){
+  const W=innerWidth,H=innerHeight,{shape,mood,typing}=now,wide=Math.min(W-24,shape==="open"?680:420)
+  const asks=mood==="waiting"&&shape!=="key",form=(asks||typing)&&(shape==="dot"||shape==="bar")?"pill":shape
+  const low=76,cap=now.words&&form==="pill"&&!asks?$("caption").scrollHeight+18:0
+  const p={wave:{x:0,y:38,w:wide-244,h:46},mute:[-wide/2+38,38,1],keys:[-wide/2+86,38,1],more:[wide/2-86,38,1],end:[wide/2-38,38,1],caption:[low+4,cap?1:0],talk:0,ask:asks?1:0,type:0,low}
+  if(form==="key"){const k=$("key").getBoundingClientRect();return{...p,at:[k.x,k.y,36,36,18],wave:{x:0,y:18,w:18,h:14},mute:[0,18,0],keys:[0,18,0],more:[0,18,0],end:[0,18,0],caption:[20,0],ask:0,wide}}
+  if(form==="dot")return{...p,at:[W-64-16,H-64-20,64,64,32],wave:{x:0,y:32,w:36,h:30},mute:[0,32,0],keys:[0,32,0],more:[0,32,0],end:[0,32,0],caption:[20,0],wide}
+  if(form==="bar"){const h=Math.max(52,$("line").offsetHeight+20),m=h/2;return{...p,at:[(W-wide)/2,52+8,wide,h,26],wave:{x:-wide/2+36,y:m,w:36,h:26},mute:[-wide/2+36,m,0],keys:[-wide/2+36,m,0],more:[wide/2-26,m,0],end:[wide/2-26,m,1],caption:[8,0],ask:0,line:1,wide}}
+  let h=low+cap+(asks?66:0)
+  if(form==="open"){h=Math.min(H-84,H*.66,low+(asks?66:0)+tall());p.talk=1}
+  if(typing){p.type=1;p.wave={x:-wide/2+130,y:38,w:30,h:26};p.more[2]=0}
+  return{...p,at:[(W-wide)/2,H-h-20,wide,h,form==="open"?28:38],wide}
+}
+
+// How tall the conversation is, whatever height it is drawn at now.
+function tall(){const last=$("talk").lastElementChild;return last?last.offsetTop+last.offsetHeight+18:96}
+
+function aim(){
+  const p=plan(),[x,y,w,h,r]=p.at
+  // Edges and not place and size: the edge it stands on would shake while the other moves.
+  go("l",x,SHAPE);go("t",y,SHAPE);go("r",x+w,SHAPE);go("b",y+h,SHAPE);go("round",r,SHAPE)
+  for(const k of["x","y","w","h"])go("wave."+k,p.wave[k],SHAPE)
+  for(const id of["mute","keys","more","end"]){go(id+".x",p[id][0],SHAPE);go(id+".y",p[id][1],SHAPE);go(id+".o",p[id][2],p[id][2]?PART:FADE)}
+  go("cap.y",p.caption[0],SHAPE);go("cap.o",p.caption[1],FADE);go("talk",p.talk,p.talk?PART:FADE);go("line",p.line??0,p.line?PART:FADE);go("ask",p.ask,p.ask?PART:FADE);go("type",p.type,p.type?PART:FADE)
+  go("turn",now.shape==="open"?180:0,PART);go("slash",now.muted?0:1,PART);go("face",now.shape==="key"?0:1,PART)
+  // One wave, and what it is like: how far it swings, how fast it runs, how much of a ring it is.
+  const MOODS={listening:[.10,1,0,0,0],thinking:[.16,1.7,.0,.55,0],working:[.10,2.4,1,.2,0],speaking:[.34,1.35,0,.15,0],waiting:[.05,.5,1,0,1]}
+  const [amp,pace,ring,tight,warm]=now.muted&&now.mood==="listening"?[.0,.25,0,0,0]:MOODS[now.mood]
+  go("amp",amp,WAVE);go("pace",pace,WAVE);go("ring",ring,WAVE);go("tight",tight,WAVE);go("warm",warm,WAVE);go("mutedness",now.muted?1:0,WAVE)
+  return p
+}
+
+// ---- how it is drawn ----
+const wave=$("wave"),wc=wave.getContext("2d"),light=$("light"),lc=light.getContext("2d")
+let phase=0
+function fit(c,w,h){const d=Math.min(2,devicePixelRatio||1);if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d);c.style.width=w+"px";c.style.height=h+"px"}const g=c.getContext("2d");g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return g}
+const HUES=[[70,150,255],[74,205,225],[120,232,178]],AMBER=[244,186,78],GREY=[140,152,147]
+function tone(n,o){const warm=at("warm"),grey=at("mutedness");const c=HUES[n].map((v,i)=>mix(mix(v,AMBER[i],clamp(warm)),GREY[i],clamp(grey)*.8));return`rgba(${c.map(Math.round)},${o})`}
+function drawWave(W,H){
+  const g=fit(wave,W,H),cx=W/2+at("wave.x"),cy=H-at("wave.y"),w=Math.max(6,at("wave.w")),h=at("wave.h"),ring=clamp(at("ring"))
+  const loud=at("amp")+at("level")*(now.mood==="speaking"?.75:.95)*(1-clamp(at("mutedness"))),R=h*.36,N=72
+  g.globalCompositeOperation="lighter";g.lineCap="round";g.lineJoin="round"
+  for(let n=2;n>=0;n--){
+    g.beginPath()
+    for(let i=0;i<=N;i++){
+      const t=i/N,env=Math.sin(Math.PI*t)**1.6,f=mix(2.1,3.6,at("tight"))+n*.55
+      const sway=Math.sin(t*f*Math.PI*2-phase*(1+n*.22)+n*1.7)*.62+Math.sin(t*(f*.5)*Math.PI*2+phase*.7+n)*.38
+      const lx=(t-.5)*w,ly=sway*env*h*.5*Math.min(1,loud*(1-n*.16))
+      // The same line, curled until its ends meet.
+      const a=t*Math.PI*2-Math.PI/2+phase*.35,rr=R*(1+.16*Math.sin(a*3+phase+n*2.1)*(.35+loud)),rx=Math.cos(a)*rr,ry=Math.sin(a)*rr
+      const x=cx+mix(lx,rx,ring),y=cy+mix(ly,ry,ring);i?g.lineTo(x,y):g.moveTo(x,y)
+    }
+    g.lineWidth=mix(2.6,2.2,ring)-n*.35;g.strokeStyle=tone(n,.95-n*.18);g.shadowColor=tone(n,.8);g.shadowBlur=8;g.stroke()
+  }
+  g.globalCompositeOperation="source-over"
+}
+function drawLight(){
+  // It is the light of what stands on the foot of the page, and goes out as that leaves.
+  const W=innerWidth,H=260,g=fit(light,W,H),foot=clamp(1-(innerHeight-at("b")-20)/220),seen=foot*clamp(at("face"))*(.3+at("level")*.7+(now.mood==="speaking"?.12:0)),mid=(at("l")+at("r"))/2
+  for(let n=0;n<3;n++){const x=mid+(n-1)*Math.min(W*.24,250)+Math.sin(phase*.3+n*2)*18,r=190+at("level")*80,s=g.createRadialGradient(x,H,0,x,H,r);s.addColorStop(0,tone(n,.34*seen));s.addColorStop(1,tone(n,0));g.fillStyle=s;g.fillRect(0,0,W,H)}
+}
+function put(el,x,y,o,scale=1){el.style.transform=`translate(${x}px,${y}px) scale(${scale})`;el.style.opacity=clamp(o);el.style.visibility=o>.02?"visible":"hidden";el.style.pointerEvents=o>.6?"auto":"none"}
+function draw(p){
+  const l=at("l"),t=at("t"),W=Math.max(30,at("r")-l),H=Math.max(30,at("b")-t)
+  live.style.transform=`translate(${l}px,${t}px)`;live.style.width=W+"px";live.style.height=H+"px";live.style.borderRadius=Math.min(at("round"),W/2,H/2)+"px"
+  live.style.borderColor=at("warm")>.05?`rgba(244,186,78,${.12+.5*clamp(at("warm"))})`:""
+  drawWave(W,H)
+  for(const id of["mute","keys","more","end"]){const o=at(id+".o");put($(id),W/2+at(id+".x")-22,H-at(id+".y")-22,o,mix(.6,1,clamp(o)))}
+  $("more").firstElementChild.style.transform=`rotate(${at("turn")}deg)`;$("slash").style.strokeDashoffset=at("slash")
+  const wide=p.wide,cap=$("caption"),talk=$("talk"),ask=$("ask"),type=$("type")
+  cap.style.width=wide+"px";put(cap,(W-wide)/2,H-at("cap.y")-cap.offsetHeight,at("cap.o"));cap.style.pointerEvents="none"
+  const row=$("line");row.style.width=wide-132+"px";put(row,(W-wide)/2+72,(H-row.offsetHeight)/2,at("line"));row.style.pointerEvents="none"
+  // Laid out at the size it will have, so no line breaks differently on the way.
+  if(p.talk){talk.style.width=wide-2+"px";talk.style.height=p.at[3]-p.low-(p.ask?66:0)+"px"}
+  put(talk,(W-wide)/2,mix(18,0,clamp(at("talk"))),at("talk"))
+  ask.style.width=wide+"px";put(ask,(W-wide)/2,H-p.low-54+mix(14,0,clamp(at("ask"))),at("ask"))
+  type.style.width=wide-222+"px";put(type,W/2-wide/2+152,H-60,at("type"))
+  drawLight()
+}
+let last=performance.now(),talkUntil=0
+function frame(t){
+  const dt=Math.min(.05,(t-last)/1000)/slow;last=t
+  // A voice that is made up, or the microphone's.
+  let want=0;const beat=Math.abs(Math.sin(t/170)*Math.sin(t/71+1)*Math.sin(t/433))
+  if(now.mood==="speaking"||t<talkUntil)want=.25+beat*.75
+  if(ear&&now.mood==="listening"&&!now.muted){ear.a.getFloatTimeDomainData(ear.b);want=Math.min(1,Math.sqrt(ear.b.reduce((s,v)=>s+v*v,0)/ear.b.length)*7)}
+  go("level",want,LEVEL);const p=aim();step(dt);phase+=dt*3.4*at("pace")*(calm?.25:1);draw(p);requestAnimationFrame(frame)
+}
+
+// ---- what happens ----
+let script=0
+const wait=(ms)=>new Promise((r)=>setTimeout(r,ms*slow))
+function caption(words,mine=false){
+  now.mine=mine;$("line").textContent=words;const box=$("caption");box.className=mine?"me":"";box.textContent="";now.words=words
+  words.split(" ").forEach((w,n)=>{const i=document.createElement("i");i.className="new";i.textContent=w+" ";box.append(i);setTimeout(()=>i.classList.remove("new"),n*(mine?90:120)*slow+30)})
+}
+function line(kind,words){said.push([kind,words]);const d=document.createElement("div");d.className=kind;if(kind==="step"){d.innerHTML='<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';d.append(words)}else d.textContent=words;$("talk").append(d);$("talk").scrollTop=1e6}
+const acts={
+  start(){now.shape="pill";now.mood="listening";now.words="";$("live").focus?.()},
+  async hear(words="What is left on the board, and can you open the login task?"){if(now.shape==="bar")now.mood="listening";else acts.start();talkUntil=performance.now()+1900*slow;caption(words,true);await wait(2000);line("me",words);now.mood="thinking"},
+  // It did something: what it did is on the page, and it is not in front of it.
+  did(what,column){now.shape=now.shape==="open"?"open":"bar";line("step",what);if(column!=null){const e=document.createElement("p");e.className="new";e.textContent=what.replace(/^(Started|Created) /,"");$("page").children[column].append(e)}},
+  async thread(){await acts.hear("Start a thread to fix the login bug");await wait(500);now.mood="working";caption("Creating a thread");await wait(1000);$("where").textContent="Fix the login bug";acts.did("Started Fix the login bug",1);await acts.speak("I started a thread on it.")},
+  async work(){now.mood="working";caption("Listing tasks");await wait(1300);line("step","Listed tasks");$("where").textContent="Login copy: WEB-41";caption("Opening a page");await wait(900);line("step","Opened WEB-41")},
+  async speak(words="Three tasks are left. I opened the login one, it is waiting for a review."){now.mood="speaking";caption(words);await wait(words.split(" ").length*190+500);line("it",words);now.mood="listening"},
+  ask(){if(now.shape==="key"||now.shape==="bar")now.shape="pill";now.mood="waiting"},
+  approve(){now.mood="working";line("step","Deleted a task");setTimeout(()=>acts.speak("Done, it is gone."),900*slow)},
+  deny(){acts.speak("Fine, I left it as it is.")},
+  mute(){now.muted=!now.muted;$("mute").classList.toggle("on",now.muted);$("mute").setAttribute("aria-label",now.muted?"Unmute":"Mute")},
+  type(){now.typing=!now.typing;$("keys").classList.toggle("on",now.typing);if(now.typing)setTimeout(()=>$("type").focus({preventScroll:true}),30)},
+  open(){now.shape=now.shape==="open"?"pill":"open";now.words="";$("more").setAttribute("aria-label",now.shape==="open"?"Fold the conversation":"Show the conversation")},
+  dot(){now.shape=now.shape==="dot"?"pill":"dot"},
+  end(){script++;now.shape="key";now.typing=false;now.muted=false;now.mood="listening";now.words="";$("mute").classList.remove("on");$("keys").classList.remove("on")},
+}
+async function play(){
+  const mine=++script,on=()=>mine===script
+  for(const act of[()=>acts.hear(),()=>wait(700),()=>acts.work(),()=>acts.speak(),()=>wait(500),()=>acts.open(),()=>wait(1500),()=>acts.open(),()=>wait(600),()=>acts.thread(),()=>wait(900),()=>acts.hear("Delete the old one"),()=>wait(500),()=>acts.ask(),()=>wait(2000),()=>acts.approve(),()=>wait(3000),()=>acts.dot(),()=>wait(1400),()=>acts.dot(),()=>wait(900),()=>acts.end()]){if(!on())return;await act()}
+}
+const desk=[["Play it through",play],["Hear",()=>acts.hear()],["Think",()=>{now.mood="thinking"}],["Work",()=>acts.work()],["Speak",()=>acts.speak()],["Start a thread",()=>acts.thread()],["Ask",()=>acts.ask()],["Circle",()=>acts.dot()],["End",()=>acts.end()],
+  ["Slow",(b)=>{slow=slow===1?5:1;b.classList.toggle("on",slow>1)}],["Calm",(b)=>{calm=!calm;b.classList.toggle("on",calm)}],["Dark page",(b)=>b.classList.toggle("on",root.classList.toggle("dark"))],
+  ["My microphone",async(b)=>{if(ear){ear.s.getTracks().forEach((t)=>t.stop());ear=undefined}else{try{const s=await navigator.mediaDevices.getUserMedia({audio:true}),c=new AudioContext(),a=c.createAnalyser();a.fftSize=1024;c.createMediaStreamSource(s).connect(a);ear={s,a,b:new Float32Array(1024)};acts.start()}catch{b.textContent="No microphone"}}b.classList.toggle("on",!!ear)}]]
+for(const[name,act]of desk){const b=document.createElement("button");b.textContent=name;b.onclick=()=>act(b);$("desk").append(b)}
+live.addEventListener("click",(e)=>{const b=e.target.closest("[data-do]");if(b)return acts[b.dataset.do]();if(now.shape==="key")acts.start();else if(now.shape==="dot"||now.shape==="bar"){now.shape="pill"}})
+$("type").addEventListener("keydown",(e)=>{if(e.key==="Enter"&&e.target.value.trim()){line("me",e.target.value);e.target.value="";acts.speak("You typed that, and I heard it the same way.")}})
+addEventListener("keydown",(e)=>{if(e.key!=="Escape")return;if(now.typing)acts.type();else if(now.shape==="open")acts.open();else acts.end()})
+for(const[h,...ps]of[["To do","Login copy","Old login copy","Empty states"],["Doing","Voice mode"],["Done","Usage page","Signed updates"]]){const s=document.createElement("section");s.innerHTML="<h2></h2>";s.firstChild.textContent=h;for(const p of ps){const e=document.createElement("p");e.textContent=p;s.append(e)}$("page").append(s)}
+requestAnimationFrame(frame)
+</script>
+</html>

@@ -1,4 +1,5 @@
 import type { BridgeHost } from "./acp-bridge.js";
+import { commandLabel } from "./classify/long-command.js";
 import type { CallThread } from "./model-calls/index.js";
 import type { ThreadEvent } from "./protocol.js";
 import { listQueue } from "./queue.js";
@@ -7,6 +8,7 @@ import { bareModelId } from "./registry.js";
 import { enrichError, markTurnStderr } from "./stderr-ring.js";
 import { threadCwd, watchers, type HarnessThreadEvent, type Peer, type Session, type SessionEvents, type TurnOutcome } from "./sessions.js";
 import { serverEvents } from "./server-events.js";
+import { readLongCommandAfterMs } from "./side-models.js";
 
 /**
  * What the bridge-callback adapter needs from the SessionManager — a port,
@@ -49,11 +51,11 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
     /* A workflow step never pushes: its question and its turn end belong to
        the run, and a phone told "turn finished" per step would be told it
        five times for one workflow. */
-    onPermissionRequest: () => {
-      if (!session.parentSessionId) owner.events.onPermissionRequest?.(session);
+    onPermissionRequest: (ask) => {
+      if (!session.parentSessionId) owner.events.onPermissionRequest?.(session, ask);
     },
-    onElicitationRequest: () => {
-      if (!session.parentSessionId) owner.events.onElicitationRequest?.(session);
+    onElicitationRequest: (ask) => {
+      if (!session.parentSessionId) owner.events.onElicitationRequest?.(session, ask);
     },
     onSessionTitle: (title) => {
       const next = title.trim().slice(0, 200);
@@ -78,6 +80,7 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
       const entry = models.find((model) => model.id === wanted || model.id === session.model);
       return { modalities: entry?.modalities, hasCatalog: true };
     },
+    stagedConfig: () => session.stagedConfig,
     autonomy: () => session.autonomy,
     onAutonomyBlocked: () => {
       session.autonomyBlocked += 1;
@@ -91,6 +94,21 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
        messages in it, and nothing came back for them. */
     hasQueued: async () => (await listQueue(session.id)).length > 0,
     onBackgroundNotice: (text) => owner.promptNotice(session, text),
+    /* Asked first, then told to whoever is there at that moment, and to nobody
+       when the command ended while the model was thinking. */
+    onLongCommand: (command, running) => {
+      const { canGoToBackground, onBackgroundSuggested } = owner.events;
+      if (session.parentSessionId || !canGoToBackground) return;
+      void canGoToBackground(session, command)
+        .then(async (can) => {
+          if (!can || !running()) return;
+          const label = commandLabel(command);
+          if (watchers(session) > 0) owner.emit(session, { ev: "background_suggestion", toolCallId: command.toolCallId, label });
+          else await onBackgroundSuggested?.(session, label);
+        })
+        .catch((error) => console.error(`[${session.id.slice(0, 8)}] long command:`, error));
+    },
+    longCommandAfter: readLongCommandAfterMs,
     onHeldSteersChanged: () => owner.emitQueue(session),
     /* The drain runs here, synchronously after `turn_ended` was journaled,
        so the log reads turn_ended(continued) → turn_started(combined). The

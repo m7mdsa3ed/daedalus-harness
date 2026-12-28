@@ -134,10 +134,25 @@ impl Rt {
     pub async fn ask(&self, group: Group, ask: Ask<'_>) -> Result<(), Failure> {
         permissions::check(&self.agent.peer, &self.session, group, ask).await
     }
+
+    /// What the row of a finished call shows: its words, and the images it returned.
+    pub fn shown(&self, call: &str, text: &str) -> Value {
+        let mut content = text_content(text);
+        if let Some(parts) = content.as_array_mut() {
+            parts.extend(self.session.returned.take_images(call));
+        }
+        content
+    }
+
+    /// Whether the model is sent media of this type. One whose catalog lists what
+    /// it takes is sent nothing else; one the catalog is silent on is.
+    pub fn takes(&self, media_type: &str) -> bool {
+        let accepts = self.agent.env.model_modalities.get(&*self.session.model.borrow());
+        accepts.is_none_or(|kinds| kinds.iter().any(|k| media_type.split('/').next() == Some(k)))
+    }
 }
 
-/// A built-in tool's name, words and schema, as `agent/` sends them
-/// (`scripts/assets.mjs`).
+/// A built-in tool's name, words and schema (`assets/tools.json`).
 pub fn definition(name: &str) -> ToolSpec {
     static SPECS: OnceLock<HashMap<String, (String, Value)>> = OnceLock::new();
     let specs = SPECS.get_or_init(|| {

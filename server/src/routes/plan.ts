@@ -7,11 +7,14 @@ import type { Session, SessionManager } from "../sessions.js";
 import { BoardError } from "../boards.js";
 import { CHECKLIST_STATUSES } from "../tasks-board.js";
 
+const Step = z.object({ text: z.string().trim().min(1).max(500), status: z.enum(CHECKLIST_STATUSES).default("pending") });
+
 const SetBody = z.object({
   todos: z
-    .array(z.object({ text: z.string().trim().min(1).max(500), status: z.enum(CHECKLIST_STATUSES).default("pending") }))
+    .array(Step.extend({ steps: z.array(Step).optional() }))
     .min(1)
-    .max(100),
+    /* The card's own limit, which sub-steps count against. */
+    .refine((todos) => todos.reduce((n, t) => n + 1 + (t.steps?.length ?? 0), 0) <= 100, "at most 100 todos and sub-steps"),
   markdown: z.string().max(40_000).optional(),
   title: z.string().trim().min(1).max(500).optional(),
   expectedRev: z.string().max(64).optional(),
@@ -21,10 +24,12 @@ const StepBody = z
   .object({
     id: z.string().min(1).optional(),
     index: z.number().int().min(1).optional(),
+    sub: z.number().int().min(1).optional(),
     status: z.enum(CHECKLIST_STATUSES),
     note: z.string().trim().min(1).max(2000).optional(),
   })
-  .refine((b) => b.id !== undefined || b.index !== undefined, "name the todo by id or by index");
+  .refine((b) => b.id !== undefined || b.index !== undefined, "name the todo by id or by index")
+  .refine((b) => b.sub === undefined || (b.index !== undefined && b.id === undefined), "sub goes with index, not with id");
 
 const NoteBody = z.object({ body: z.string().trim().min(1).max(20_000) });
 

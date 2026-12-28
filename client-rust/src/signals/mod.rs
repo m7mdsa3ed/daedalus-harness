@@ -5,7 +5,9 @@ mod ask;
 mod create;
 mod dialogs;
 mod home;
-mod kit;
+pub mod kit;
+pub mod notice;
+pub mod rows;
 mod run;
 mod settings;
 mod steps;
@@ -75,15 +77,19 @@ fn run_of(id: &str, run: &str) -> Route {
     Route::Signals(Some(format!("{}/runs/{}", enc(id), enc(run))))
 }
 
-/// Where a notice leads: an ask to the asks, a run to itself, a signal that is gone to the inbox.
-fn notice_route(n: &Value) -> Route {
+/// Where a notice leads: an ask to the asks, and any other to what it says.
+pub fn notice_route(n: &Value) -> Route {
     let r = &n["ref"];
-    match (r["askId"].as_str(), r["signalId"].as_str(), r["runId"].as_str()) {
-        (Some(_), _, _) => home("asks"),
-        (_, Some(id), Some(run)) => run_of(id, run),
-        (_, Some(id), None) => signal(id),
+    match (r["askId"].as_str(), n["id"].as_str()) {
+        (Some(_), _) => home("asks"),
+        (_, Some(id)) => Route::Notice(id.into()),
         _ => home("inbox"),
     }
+}
+
+/// Whether a path leads to the builder.
+pub fn builds(place: Option<&str>) -> bool {
+    matches!(Place::parse(place), Place::Signal { .. })
 }
 
 /// A tab's two lines.
@@ -186,8 +192,8 @@ mod tests {
 
     #[test]
     fn a_notice_leads_to_what_it_is_about() {
-        assert_eq!(notice_route(&json!({"ref": {"signalId": "s", "runId": "r"}})).path(), "/signals/s/runs/r");
-        assert_eq!(notice_route(&json!({"ref": {"signalId": "s", "runId": "r", "askId": "a"}})).path(), "/signals?tab=asks");
+        assert_eq!(notice_route(&json!({"id": "n", "ref": {"signalId": "s", "runId": "r"}})).path(), "/notifications/n");
+        assert_eq!(notice_route(&json!({"id": "n", "ref": {"signalId": "s", "runId": "r", "askId": "a"}})).path(), "/signals?tab=asks");
         assert_eq!(notice_route(&json!({"ref": {}})).path(), "/signals?tab=inbox");
     }
 }

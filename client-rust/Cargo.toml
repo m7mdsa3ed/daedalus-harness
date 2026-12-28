@@ -1,6 +1,6 @@
 [package]
 name = "daedalus-client"
-version = "0.1.2"
+version = "0.1.14"
 edition = "2024"
 publish = false
 description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."
@@ -32,8 +32,9 @@ roxmltree = "0.21"
 miniz_oxide = "0.8"
 vt100 = "0.18"
 base64 = "0.22"
-# Only for the frame a picture is handed to GPUI in; it is the version GPUI itself decodes with.
-image = { version = "0.25", default-features = false }
+# For the frame a picture is handed to GPUI in, and to crop one before it is sent (`composer/picture`). It is the
+# version GPUI itself decodes with, which has these formats on already.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 
@@ -48,6 +49,11 @@ env_logger = "0.11"
 [target.'cfg(windows)'.dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
+# The Browser panel's own pages. `windows` and `raw-window-handle` are the versions GPUI has.
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["System", "UI_Composition", "UI_Composition_Desktop", "Win32_Foundation", "Win32_Media_Audio", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-numerics = "0.3"
+raw-window-handle = "0.6"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
@@ -71,6 +77,7 @@ sha2 = "0.10"
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
 gpui-base = { path = "vendor/gpui-base" }
+gpui_platform_web = { path = "vendor/gpui_platform_web" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 

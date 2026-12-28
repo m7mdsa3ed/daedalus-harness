@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>clicks=0 at=0 y=0</title>
+<style>
+  body { font: 14px/1.5 sans-serif; margin: 0; background: linear-gradient(120deg, #f4f1ea, #dfe8f1); }
+  header { background: #24344d; color: #fff; padding: 12px 24px; }
+  header.odd { background: #7a2f3b; }
+  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 24px; }
+  section { background: #fff; border: 1px solid #cbd2da; border-radius: 6px; padding: 14px; }
+  button { width: 300px; height: 120px; font-size: 22px; }
+</style>
+<header>A page with enough on it to be a fair picture</header>
+<main><section><button>Click me</button></section></main>
+<script>
+  const words = "invoice total customer order shipped pending refund account balance report weekly export".split(" ")
+  let seed = 7
+  const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  for (let i = 0; i < 60; i++) {
+    const card = document.createElement("section")
+    card.style.borderLeft = `6px solid hsl(${Math.floor(next() * 360)} 60% 55%)`
+    card.textContent = Array.from({ length: 46 }, () => words[Math.floor(next() * words.length)]).join(" ")
+    document.querySelector("main").append(card)
+  }
+  // What happened to the page is in its title, where the probes can read it.
+  let clicks = 0
+  let at = 0
+  const tell = () => (document.title = `clicks=${clicks} at=${at} y=${Math.round(scrollY)}`)
+  addEventListener("scroll", tell)
+  document.querySelector("button").onclick = () => {
+    clicks++
+    at = Date.now()
+    document.querySelector("header").classList.toggle("odd")
+    tell()
+  }
+</script>

@@ -7,7 +7,7 @@
  * and nothing else.
  */
 import { z } from "zod";
-import { BudgetsSchema, LIMITS } from "./graph.js";
+import { BudgetsSchema, ContextSchema, LIMITS } from "./graph.js";
 
 /** The name a `waitFor` waits on (sandbox.ts: /^[\w.-]{1,80}$/). */
 export const SIGNAL_NAME_RE = /^[\w.-]{1,80}$/;
@@ -20,6 +20,11 @@ const FlowFields = {
   onRestart: z.enum(["resume", "rerun", "fail"]).optional(),
   maxParallel: z.number().int().min(1).max(LIMITS.maxParallel).optional(),
   totalTimeoutSec: z.number().int().positive().optional(),
+  notifyOn: z.array(z.enum(["gate", "failure"])).optional(),
+  /** Check the plan and answer what would run; start nothing. */
+  dryRun: z.boolean().optional(),
+  /** An ended run of this thread: calls this one makes that are unchanged answer from its journal. */
+  resumeFromRunId: z.string().min(1).optional(),
 };
 
 /** `POST …/runs`: a declarative definition (the engine validates it in full). */
@@ -33,7 +38,6 @@ export const RunBody = z.object({
 export const ScriptBody = z.object({
   script: z.string().min(1).optional(),
   name: z.string().min(1).optional(),
-  resumeFromRunId: z.string().min(1).optional(),
   args: z.unknown().optional(),
   tokenBudget: z.number().int().positive().optional(),
   ...FlowFields,
@@ -88,10 +92,12 @@ export const AskBody = z.object({
       in the caller's catalog. */
   role: z.string().min(1).max(80).optional(),
   effort: z.string().min(1).optional(),
+  context: ContextSchema.optional(),
   timeoutSec: z.number().int().positive().optional(),
 });
 
-export const ContinueBody = z.object({ prompt: z.string().max(20_000).optional() });
+/** `step` names the running step of a workflow the words are for. */
+export const ContinueBody = z.object({ prompt: z.string().max(20_000).optional(), step: z.string().min(1).max(80).optional() });
 
 /** `POST …/steps`: one prompt handed to a worker. With no `agent`/`profile` it
     runs on the caller's own pair — a subagent; with them, on that pair — an ask.

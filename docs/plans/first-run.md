@@ -193,7 +193,7 @@ What has to happen before any browser can:
    `daedalus` database if the server answers but the database does not exist. **Do not
    install PostgreSQL**: print the command for the host (apt / brew / `docker run postgres`)
    and stop. Installing a database is invasive and per-OS.
-3. `./build.sh --install all`, then `pnpm --dir server db:push` — **always, before any
+3. `scripts/build.sh --install all`, then `pnpm --dir server db:push` — **always, before any
    start**, pm2 or not (today only `pm2:start` pushes, and `pnpm dev` on a fresh database
    boots against no tables).
 4. Start the server (`pm2:start` when pm2 is present, else print `pnpm --dir server serve`).

@@ -469,18 +469,52 @@ impl InputModeKind for TextareaMode {
     ) {
         state.extras.adjust_for_edits(edits);
     }
+
+    fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
+        state.extras.inline_completion.is_some()
+    }
+
+    fn clear_inline_completion(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.clear_inline_completion(cx);
+    }
+
+    fn accept_inline_completion(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.accept_inline_completion(window, cx)
+    }
 }
 
 /// What a textarea and a single-line input add: one layer of text
 /// decorations, such as inline marks. Their ranges follow edits like an
 /// editor's decoration collections.
-#[derive(Default)]
 pub struct TextareaExtras {
     pub(crate) decorations: Vec<TextDecoration>,
     pub(crate) revision: u64,
+    /// Ghost text from an owner-supplied completion: painted at the caret, never part of the text.
+    pub(crate) inline_completion: Option<lsp_types::InlineCompletionItem>,
+}
+
+impl Default for TextareaExtras {
+    fn default() -> Self {
+        Self {
+            decorations: Vec::new(),
+            revision: 0,
+            inline_completion: None,
+        }
+    }
 }
 
 impl InputExtras for TextareaExtras {
+    fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
+        self.inline_completion.as_ref()
+    }
+
     fn decoration_layers(&self) -> Vec<&[TextDecoration]> {
         if self.decorations.is_empty() {
             Vec::new()

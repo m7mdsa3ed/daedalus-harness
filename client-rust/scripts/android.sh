@@ -15,10 +15,17 @@ for dir in "${ANDROID_HOME:-}" "$HOME/android-sdk" "$HOME/Android/Sdk"; do
 done
 [ -n "$sdk" ] || { echo "No Android SDK with platform 36. Set ANDROID_HOME to one." >&2; exit 1; }
 export ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk
-[ -d ../client/node_modules/@capacitor/android ] || { echo "Run pnpm install in client/ first." >&2; exit 1; }
+[ -d ../deprecated/client/node_modules/@capacitor/android ] || { echo "Run pnpm install in deprecated/client/ first." >&2; exit 1; }
 if [ -z "${JAVA_HOME:-}" ] && [ -d /usr/lib/jvm/java-21-openjdk-amd64 ]; then
   export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 fi
+
+# Without the address an app never looks for updates, and one put on a phone from here would stay as it is.
+if [ -z "${DAEDALUS_UPDATE_URL:-}" ] && [ -f ../deprecated/client/.env ]; then
+  DAEDALUS_UPDATE_URL=$(set +u; . ../deprecated/client/.env; printf %s "${DAEDALUS_UPDATE_URL:-}")
+fi
+export DAEDALUS_UPDATE_URL=${DAEDALUS_UPDATE_URL:-}
+[ -n "$DAEDALUS_UPDATE_URL" ] || echo "DAEDALUS_UPDATE_URL is not set: this build will never update itself." >&2
 
 # In a folder of its own: a dev server that is open builds in the usual one, and each takes the
 # other's result away.
@@ -31,7 +38,7 @@ cp -r target/android-dist "$assets/public"
 cp android/capacitor.config.json "$assets/"
 echo '[]' > "$assets/capacitor.plugins.json"
 
-../client/android/gradlew -p android assembleDebug
+../deprecated/client/android/gradlew -p android assembleDebug
 apk=android/app/build/outputs/apk/debug/app-debug.apk
 echo "$PWD/$apk"
 if [ "${1:-}" = --install ]; then "$ANDROID_HOME/platform-tools/adb" install -r "$apk"; fi

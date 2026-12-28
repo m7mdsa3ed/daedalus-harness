@@ -1,26 +1,31 @@
 //! Reading a tool call: what it is, what it acted on, what it answered. A port of
 //! client/src/lib/tools. No view matches a vendor tool name; a new runtime's tool is an edit here.
 
-use crate::fold::{Tool, text, vendor};
+use crate::{fold::{Tool, text, vendor}, wire::one_line};
 pub use crate::fold::Tool as ToolRef;
 use serde_json::Value;
 
 mod brought;
 mod browser;
 mod describe;
+pub mod google;
 mod handed;
 pub mod harness;
+pub mod knowledge;
 mod plan;
 mod questions;
 mod reply;
+mod unwrapped;
 mod web;
-pub use describe::describe;
-pub use handed::{agent_label, launch, message};
+pub use describe::{command_title, echoes};
+pub use handed::{agent_label, errand, launch, message, sends_out};
 pub use brought::{findings, is_tool_search, skill, skill_body, tool_search};
+pub use knowledge::knowledge;
 pub use plan::{plan_call, plan_heading, plan_refused, plan_todos};
 pub use browser::{Browser, browser, element, is_browser};
 pub use questions::{asks, questions};
-pub use reply::{Reply, media, reply};
+pub use reply::{Reply, media, reply, whole_reply};
+pub use unwrapped::{of_request, unwrap};
 
 /// Everything a step's words are looked through with, to be made ready while nobody waits: the first
 /// row of steps would make them all at once.
@@ -109,6 +114,18 @@ pub fn capital(word: &str) -> String {
 /// The Daedalus agent's `repl`: one call whose input is a program and whose calls are rows of their own.
 pub fn is_script(tool: &Tool) -> bool {
     matches!(tool.name.as_deref().unwrap_or(&tool.title), "repl") && tool.raw_input["code"].is_string()
+}
+
+/// The workflow that a runtime (Claude Code) starts with this call and goes on with by itself: its id, which
+/// is in the call's answer.
+pub fn launched(tool: &Tool) -> Option<String> {
+    let said = &vendor(&tool.meta, "claudeCode")["toolResponse"];
+    if text(&said["transcriptDir"]).is_some() {
+        return text(&said["taskId"]);
+    }
+    let blocks = || tool.content.iter().filter(|_| !tool.raw_output.is_string()).filter_map(|b| b["content"]["text"].as_str());
+    let id = tool.raw_output.as_str().or_else(|| blocks().next())?.trim_start().strip_prefix("Workflow launched in background. Task ID: ")?.split_whitespace().next()?;
+    tool.raw_output.as_str().into_iter().chain(blocks()).flat_map(str::lines).any(|line| line.starts_with("Transcript dir: ")).then(|| id.to_string())
 }
 
 pub fn kind(tool: &Tool) -> &str {
@@ -346,6 +363,12 @@ pub fn first_line(value: &str) -> String {
     if lines.next().is_some() { format!("{head} \u{2026}") } else { head }
 }
 
+/// Words of several lines as a title and what goes under it: the first line, and all the others.
+fn headed(words: &str) -> (String, Option<String>) {
+    let (head, rest) = words.trim().split_once('\n').unwrap_or((words.trim(), ""));
+    (one_line(head), Some(rest.to_string()).filter(|rest| !rest.trim().is_empty()))
+}
+
 pub fn short_path(path: &str, max: usize) -> String {
     if path.chars().count() <= max {
         return path.into();
@@ -377,8 +400,10 @@ const SUBJECTS: &[&str] = &[
     "repo", "owner", "name", "title", "subject", "symbol", "prompt", "description", "id",
 ];
 
+/// What a call is said as. Nothing in it is cut: a place with less room does that itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Heading {
+    /// One line, however long.
     pub title: String,
     pub detail: Option<String>,
     pub file: Option<String>,
@@ -388,32 +413,43 @@ pub struct Heading {
 
 pub fn heading(tool: &Tool) -> Heading {
     let input = &tool.raw_input;
+    if asks(tool) {
+        let asked: Vec<String> = input["questions"].as_array().into_iter().flatten().filter_map(|q| text(&q["question"])).collect();
+        let detail = if let [only] = asked.as_slice() { only.trim().to_string() } else { format!("{} questions", asked.len()) };
+        return Heading { title: "Ask the user".into(), detail: Some(detail), server: mcp(tool).map(|(server, ..)| words(&server)), ..Default::default() };
+    }
     if let Some(found) = tool_search(tool) {
         let detail = found.query.clone().or_else(|| Some(found.selected.iter().map(|n| words(&leaf(n))).collect::<Vec<_>>().join(", ")).filter(|d| !d.is_empty()));
         return Heading { title: if found.query.is_some() { "Search tools" } else { "Load tools" }.into(), detail, ..Default::default() };
     }
+    if let Some(call) = google::google(tool) {
+        return Heading { title: call.heading(tool), server: Some(call.service.name().into()), ..Default::default() };
+    }
     if let Some(sent) = message(tool) {
         return Heading { title: if sent.to.is_empty() { "Message agent".into() } else { format!("Message {}", agent_label(&sent.to)) }, detail: sent.summary, ..Default::default() };
     }
-    let handed = |tool: &Tool| launch(tool).and_then(|l| Some((l.description.clone().or_else(|| l.prompt.as_deref().map(|p| clip(&first_line(p), 80))).or_else(|| l.agent.clone())?, [l.agent, l.model].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")))).map(|(title, who)| (title, Some(who).filter(|w| !w.is_empty())));
-    let said = plan_heading(tool).or_else(|| harness::harness(tool).map(|h| h.heading())).or_else(|| browser(tool).map(|b| b.heading())).or_else(|| skill(tool).map(|s| (format!("Load skill: {}", s.name), s.args))).or_else(|| handed(tool));
+    if let Some(sent) = errand(tool) {
+        return Heading { title: sent.title, detail: sent.detail, ..Default::default() };
+    }
+    let handed = |tool: &Tool| launch(tool).and_then(|l| Some((l.description.clone().or_else(|| l.prompt.as_deref().map(|p| headed(p).0)).or_else(|| l.agent.clone())?, [l.agent, l.model].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")))).map(|(title, who)| (title, Some(who).filter(|w| !w.is_empty())));
+    let said = plan_heading(tool).or_else(|| harness::harness(tool).map(|h| h.heading(tool))).or_else(|| knowledge(tool).map(|k| (k.heading(), None))).or_else(|| browser(tool).map(|b| b.heading())).or_else(|| skill(tool).map(|s| (format!("Load skill: {}", s.name), s.args))).or_else(|| handed(tool));
     if let Some((title, detail)) = said {
         return Heading { title, detail, ..Default::default() };
     }
     if let Some((query, url)) = web(tool) {
         if let Some(query) = query {
-            return Heading { title: format!("Search the web for \u{201c}{}\u{201d}", first_line(&query)), ..Default::default() };
+            return Heading { title: format!("Search the web for \u{201c}{}\u{201d}", one_line(&query)), ..Default::default() };
         }
         if let Some(url) = url {
             return Heading { title: format!("Fetch {}", display_url(&url)), ..Default::default() };
         }
     }
     if let Some((server, name, args)) = mcp(tool) {
-        let detail = any(&args, SUBJECTS).map(|s| first_line(&s));
+        let detail = any(&args, SUBJECTS).map(|s| s.trim().to_string());
         let server = words(&server);
         let label = words(&name);
         let label = label.strip_prefix(&format!("{server} ")).unwrap_or(&label).to_string();
-        return Heading { title: label, detail, server: Some(server), file: None };
+        return Heading { title: label, detail, server: Some(server), ..Default::default() };
     }
     let kind = kind(tool);
     let title = tool.title.trim();
@@ -421,11 +457,10 @@ pub fn heading(tool: &Tool) -> Heading {
         .or_else(|| text(&vendor(&tool.meta, "claudeCode")["title"]))
         .or_else(|| text(&input["description"]))
         .or_else(|| (!title.is_empty() && !is_name(title)).then(|| title.to_string()));
-    // What the agent called it is often only the command again.
-    if let Some(command) = text(&input["command"]).filter(|command| said.as_deref().is_none_or(|s| describe::echoes(s, command))) {
-        if let Some(title) = describe(&command) {
-            return Heading { title, detail: Some(first_line(&command)), ..Default::default() };
-        }
+    if let Some(command) = text(&input["command"]) {
+        // What the agent called it is often only the command again.
+        let title = said.filter(|s| !echoes(s, &command)).map_or_else(|| command_title(&command), |s| one_line(&s));
+        return Heading { title, detail: Some(command.trim().to_string()), ..Default::default() };
     }
     let verb = match kind {
         "read" => "Read",
@@ -438,7 +473,7 @@ pub fn heading(tool: &Tool) -> Heading {
         _ => "",
     };
     let search = kind == "search";
-    let target = if search { any(input, &["pattern", "query"]) } else { None }.or_else(|| any(input, &["command"]));
+    let target = if search { any(input, &["pattern", "query"]) } else { None };
     let file = if target.is_some() { None } else { any(input, PATHS).or_else(|| any(input, &["notebook_path"])) }
         .or_else(|| if target.is_none() { text(tool.locations.first().map_or(&Value::Null, |l| &l["path"])) } else { None })
         .map(|p| p.replace('\\', "/"));
@@ -452,15 +487,19 @@ pub fn heading(tool: &Tool) -> Heading {
             .unwrap_or_else(|| verb.to_string());
         return Heading { title, file: Some(path), ..Default::default() };
     }
-    let target = target.or_else(|| any(input, &["query", "url", "prompt"])).map(|t| first_line(&t));
+    let target = target.or_else(|| any(input, &["query", "url", "prompt"]));
     match (said, target) {
-        (Some(said), target) => {
-            let title = first_line(&said);
-            let detail = target.filter(|t| *t != title);
-            Heading { title, detail, ..Default::default() }
+        (Some(said), target) => match target.map(|t| t.trim().to_string()).filter(|t| one_line(t) != one_line(&said)) {
+            Some(target) => Heading { title: one_line(&said), detail: Some(target), ..Default::default() },
+            None => {
+                let (title, detail) = headed(&said);
+                Heading { title, detail, ..Default::default() }
+            }
+        },
+        (None, Some(target)) => {
+            let (title, detail) = headed(&target);
+            Heading { title: if verb.is_empty() { title } else { format!("{verb} {title}") }, detail, ..Default::default() }
         }
-        (None, Some(target)) if !verb.is_empty() => Heading { title: format!("{verb} {target}"), ..Default::default() },
-        (None, Some(target)) => Heading { title: target, ..Default::default() },
         (None, None) => Heading { title: identity(tool).map(|n| words(&leaf(&n))).unwrap_or_else(|| title.into()), ..Default::default() },
     }
 }
@@ -503,6 +542,24 @@ pub struct Notice {
     pub failures: Vec<(String, String)>,
     pub agents: Option<i64>,
     pub duration_ms: Option<i64>,
+    pub tokens: Option<i64>,
+    pub calls: Option<i64>,
+    /// The run or the task it is about, and the thread of the one agent it had.
+    pub id: String,
+    pub thread: Option<String>,
+}
+
+impl Notice {
+    /// What it is about, without how it ended, and whether it was a workflow.
+    pub fn name(&self) -> (String, bool) {
+        let ended = self.status.replace('_', " ");
+        let said = self.summary.split_once(&format!(" {ended}")).map_or(self.summary.as_str(), |(name, _)| name).trim();
+        match said.strip_prefix("Workflow \"").and_then(|rest| rest.strip_suffix('"')) {
+            Some(name) => (name.into(), true),
+            None if said.is_empty() => ("Background task".into(), false),
+            None => (said.into(), self.agents.is_some_and(|n| n > 1)),
+        }
+    }
 }
 
 pub fn notice(text: &str) -> Option<Notice> {
@@ -538,6 +595,10 @@ pub fn notice(text: &str) -> Option<Notice> {
         failures,
         agents: number("agent_count"),
         duration_ms: number("duration_ms"),
+        tokens: number("subagent_tokens"),
+        calls: number("tool_uses"),
+        id: tag(body, "task-id").unwrap_or_default().into(),
+        thread: tag(body, "note").and_then(|note| note.split_once("child's thread (")?.1.split(')').next()).map(str::to_string),
     })
 }
 
@@ -557,6 +618,11 @@ mod tests {
         assert_eq!(n.failures, [("web".to_string(), "no route to host".to_string()), ("lint".to_string(), "two errors".to_string())]);
         assert_eq!((n.agents, n.duration_ms), (Some(3), Some(9_000)));
         assert_eq!(notice("hello <task-notification>"), None);
+        let one = notice("<task-notification><task-id>r1</task-id><status>completed</status><summary>Audit: routes completed</summary><note>The task-id names this run. The child's thread (t-9) keeps it.</note><result>ok</result><usage><subagent_tokens>104</subagent_tokens><tool_uses>2</tool_uses></usage></task-notification>").unwrap();
+        assert_eq!((one.id.as_str(), one.thread.as_deref(), one.tokens, one.calls), ("r1", Some("t-9"), Some(104), Some(2)));
+        assert_eq!(one.name(), ("Audit: routes".to_string(), false));
+        let run = Notice { status: "budget_exceeded".into(), summary: "Workflow \"Release\" budget exceeded: agents".into(), ..Default::default() };
+        assert_eq!(run.name(), ("Release".to_string(), true));
     }
 
     #[test]
@@ -572,11 +638,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_has_a_short_title_and_is_whole_under_it() {
+        let script = format!("cd /srv\npython3 - <<'PY'\nprint('{}')\nPY", "x".repeat(300));
+        let of = |title: &str, input: Value| { let h = heading(&tool(title, "execute", input)); (h.title, h.detail) };
+        assert_eq!(of("Count them", json!({"command": script, "description": "Count them"})), ("Count them".into(), Some(script.clone())));
+        // With no words of its own it is called after what it runs.
+        for title in ["", script.as_str()] {
+            assert_eq!(of(title, json!({"command": script})), ("Run python3".into(), Some(script.clone())));
+        }
+        let long = format!("./deploy.sh --prod {}", "y".repeat(200));
+        assert_eq!(of("./deploy.sh --prod yyyy...", json!({"command": long})), ("Run deploy.sh".into(), Some(long.clone())));
+    }
+
+    #[test]
     fn mcp_calls_name_their_server() {
-        let mut t = tool("mcp__plan__plan_set", "other", json!({"title": "Ship it"}));
-        t.name = Some("mcp__plan__plan_set".into());
+        // The harness's own servers have headings of their own.
+        let mut t = tool("mcp__linear__linear_close_issue", "other", json!({"title": "Ship it"}));
+        t.name = Some("mcp__linear__linear_close_issue".into());
         let h = heading(&t);
-        assert_eq!((h.server.as_deref(), h.title.as_str(), h.detail.as_deref()), (Some("Plan"), "Set", Some("Ship it")));
+        assert_eq!((h.server.as_deref(), h.title.as_str(), h.detail.as_deref()), (Some("Linear"), "Close Issue", Some("Ship it")));
     }
 
     #[test]

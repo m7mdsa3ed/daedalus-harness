@@ -8,10 +8,12 @@ use crate::error::Failure;
 use crate::permissions::{Ask, Group};
 use crate::session::Session;
 use crate::util::{Json, chars, head};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{ImageFormat, ImageReader};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -19,6 +21,9 @@ use tokio::sync::Mutex;
 
 const READ_CHARS: usize = 60_000;
 const READ_LINES: usize = 2_000;
+/// A provider refuses an image past 5 MB, and base64 makes it a third larger.
+/// One that is refused stays in the history, and every later request with it.
+const READ_IMAGE: u64 = 3_750_000;
 
 thread_local! {
     static WRITING: RefCell<HashMap<PathBuf, Rc<Mutex<()>>>> = RefCell::default();
@@ -97,11 +102,69 @@ fn note_read(session: &Session, path: &Path) {
 }
 
 pub fn read_file(rt: &Rt) -> Tool {
-    let session = rt.session.clone();
-    Tool::new(definition("read_file"), move |input, _| {
-        let session = session.clone();
-        async move { read(&session, &input).map(Value::String) }
+    let rt = rt.clone();
+    Tool::new(definition("read_file"), move |input, ctx| {
+        let rt = rt.clone();
+        async move {
+            let path = rt.session.path(input.text("path").unwrap_or_default());
+            match picture(&path) {
+                Some(found) => {
+                    note_read(&rt.session, &path);
+                    Ok(look(&rt, &ctx.id, &path, found).into())
+                }
+                None => read(&rt.session, &input).map(Value::String),
+            }
+        }
     })
+}
+
+struct Picture {
+    data: String,
+    media_type: &'static str,
+    /// Its type, size on the screen and size on the disk.
+    label: String,
+}
+
+/// The file as an image, or why it cannot be shown. Nothing when it is not one:
+/// what it is decides, and not what it is called.
+fn picture(path: &Path) -> Option<Result<Picture, String>> {
+    let mut start = Vec::new();
+    std::fs::File::open(path).ok()?.take(16).read_to_end(&mut start).ok()?;
+    let format = image::guess_format(&start).ok()?;
+    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP) {
+        return None;
+    }
+    let media_type = format.to_mime_type();
+    let size = std::fs::metadata(path).ok()?.len();
+    if size > READ_IMAGE {
+        return Some(Err(format!("{media_type}, {size} bytes. Too large to show: the most is {READ_IMAGE}. Make a smaller copy and read that")));
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(match ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions() {
+        Ok((width, height)) => Ok(Picture { data: STANDARD.encode(&bytes), media_type, label: format!("{media_type}, {width}x{height}, {size} bytes") }),
+        Err(err) => Err(format!("{media_type}, {size} bytes. It cannot be read: {err}")),
+    })
+}
+
+/// Shows an image to whoever can see it, and says who that is.
+fn look(rt: &Rt, call: &str, path: &Path, found: Result<Picture, String>) -> String {
+    let at = path.display();
+    let Picture { data, media_type, label } = match found {
+        Ok(picture) => picture,
+        Err(why) => return format!("[{at} is an image — {why}.]"),
+    };
+    let returned = &rt.session.returned;
+    // What is kept for the model joins the thread's next step, not a subagent's.
+    let seen = if rt.subagent {
+        "Shown to the user only: a subagent is not sent images"
+    } else if !rt.takes(media_type) {
+        "Shown to the user only: this model takes no images"
+    } else {
+        returned.keep(call, "read_file", vec![(data, media_type.into())]);
+        return format!("[{at} is an image — {label}. Attached for you to see.]");
+    };
+    returned.show(call, &data, media_type);
+    format!("[{at} is an image — {label}. {seen}.]")
 }
 
 fn read(session: &Session, input: &Value) -> Result<String, Failure> {
@@ -410,6 +473,27 @@ mod tests {
         assert!(edit("two", false).unwrap_err().contains("2 times in a.txt (lines 2, 3)"));
         assert_eq!(edit("two", true).unwrap().0, "alpha beta gamma\nnew\nnew\n");
         assert!(edit("new", false).unwrap_err().contains("identical"));
+    }
+
+    #[test]
+    fn an_image_is_known_by_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 3).write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let found = picture(&put("shot.txt", &png)).unwrap().unwrap();
+        assert_eq!((found.media_type, STANDARD.decode(&found.data).unwrap()), ("image/png", png.clone()));
+        assert_eq!(found.label, format!("image/png, 4x3, {} bytes", png.len()));
+        assert!(picture(&put("words.png", b"not a picture")).is_none());
+        assert!(picture(&dir.path().join("gone.png")).is_none() && picture(dir.path()).is_none());
+        assert!(picture(&put("cut.png", &png[..12])).unwrap().is_err_and(|why| why.contains("cannot be read")));
+        let large = [png, vec![0; READ_IMAGE as usize]].concat();
+        assert!(picture(&put("large.png", &large)).unwrap().is_err_and(|why| why.contains("Too large to show")));
     }
 
     #[test]

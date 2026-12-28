@@ -1,6 +1,6 @@
 # Subagents: hand over context, and pick effort and model per task (plan)
 
-Status: **plan, nothing built**. Code read and journal measured 2026-12-09.
+Status: **Phase 2, 3.2-3.5 without the role's own effort, and Phase 4 without `recap` are built (2026-12-27)**; 0, 1, 3.1, 3.6, 3.7, 5 and 6 are open. Code read and journal measured 2026-12-09.
 
 This is a delivery plan, not a new design. Four plans already decide most of it and none of the
 items below has shipped: `agent-speed.md` (B1, C3, D1, D3), `agent-tool-v2.md` (0.8, 0.12, 3.1),

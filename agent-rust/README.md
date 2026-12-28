@@ -1,8 +1,9 @@
 # agent-rust
 
-The Daedalus agent in Rust: the runtime `agent/` is in TypeScript, as one binary
-with a terminal UI. `agent/` stays the reference and what the harness spawns by
-default. Nothing here replaces it until an agent row is pointed at it.
+The Daedalus agent, as one binary with a terminal UI. All work on the agent goes
+here. `agent/` is the same runtime in TypeScript and is deprecated, but it is
+still what the `daedalus` row and a new install run (see
+[Not here yet](#not-here-yet)).
 
 ```
 scripts/install.sh           build the release binary, link it as ~/.local/bin/daedalus-rs
@@ -57,24 +58,28 @@ it can do nothing a harness cannot.
 - `mcp.rs` is the MCP client: stdio, streamable HTTP, SSE.
 - `tools/repl.rs` runs scripts in an embedded QuickJS, so code mode needs no Node.
 - `cli.rs` is the command, `tui/` the terminal UI.
-- `assets/` is **generated from `agent/`** by `scripts/assets.mjs`: the prompts, the
-  tools' schemas and descriptions, the built-in provider. Change them there and
-  regenerate; never edit them here.
+- `assets/` holds the words: the system prompt (`core.md`, with a `{{passage}}`
+  where `core/` has one wording for each situation, picked in `prompt.rs`), the
+  tools' descriptions and schemas (`tools.json`) and the built-in provider. They
+  came from `agent/` and are edited here now.
+- `media.rs` is what a tool answered with that is not words: for the model with its
+  next step, for the reader on the call's own row.
 
 ## Checks
 
 ```
 cargo test && cargo clippy --all-targets
-node scripts/assets.mjs --check      the prompts and schemas are agent/'s
 node tests/parity/run.mjs [name...]  one ACP conversation, both runtimes
 node tests/parity/cli.mjs            both commands
 node tests/tui/run.mjs [name...]     the terminal UI, in tmux
 ```
 
 The parity runs hold the same conversation with both runtimes against a scripted
-provider, and compare the request bodies, the updates and the stored log. A
-change to `agent/`'s behaviour belongs in both, and in a scenario. They need
-`agent/`'s dependencies installed.
+provider, and compare the request bodies, the updates and the stored log. They
+need `agent/`'s dependencies installed. The wording of the prompt and of the
+tools, and the token counts that follow from it, are not compared. A change of
+behaviour is made here only: give it a test in the crate, and where a scenario
+parts from `agent/` because of it, take that out in `known.mjs` and add it below.
 
 ## What differs from `agent/`
 
@@ -88,3 +93,25 @@ change to `agent/`'s behaviour belongs in both, and in a scenario. They need
 - A changed MCP tool list is read again at once.
 - A search for a tool that is already loaded finds it.
 - Script errors carry QuickJS's stack, malformed arguments this parser's words.
+- `read_file` shows a PNG, JPEG, GIF or WebP to the model and to the reader, up to
+  3.75 MB. `agent/` says that it is a binary file.
+
+## Not here yet
+
+What still needs `agent/`, in the order to do it before it can be removed. An
+entry that is done leaves the list.
+
+1. **A new install** has Node and no cargo, so `setup.sh` needs a built binary to
+   fetch for its platform.
+2. **The `daedalus` row** is seeded as `node {daedalusAgentEntry}`
+   (`server/src/registry.ts`), and `pm2:start` builds `agent/`. Seeding never
+   replaces a row's command, so existing installs need a way over. Change the
+   row's command and keep its id: threads and projects point at it.
+3. **The parity runs** use `agent/` as the other side, and the MCP servers in
+   `agent/test/helpers`. The scenarios need recorded answers, and the servers a
+   place here.
+4. **The guide** in `agent/docs/` has to move here.
+5. **The `daedalus` command**, where it was linked, is `agent/dist/cli.js`.
+   `scripts/install.sh daedalus` takes the name over once that link is gone.
+6. **A test of the server** (`mcp-check`) starts an MCP server from
+   `agent/test/helpers`.

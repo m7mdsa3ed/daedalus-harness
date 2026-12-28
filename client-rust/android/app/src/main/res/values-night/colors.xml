@@ -3,4 +3,8 @@
 <resources>
     <color name="splash_ground">#111111</color>
     <color name="splash_mark">#e5e5e5</color>
+    <color name="urgent_card">#1c1c1c</color>
+    <color name="urgent_line">#24ffffff</color>
+    <color name="urgent_soft">#1fffffff</color>
+    <color name="urgent_muted">#a8a8a8</color>
 </resources>

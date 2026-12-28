@@ -40,7 +40,7 @@ async function test(name: string, fn: () => void | Promise<void>) {
    chunks. `requests` keeps the bodies, so a test can read what the model saw. */
 type Reply = { tool: { name: string; args: unknown } } | { text: string };
 const script: Reply[] = [];
-const requests: Array<{ messages: Array<{ role: string; content?: unknown }>; tools?: Array<{ function: { name: string } }> }> = [];
+const requests: Array<{ model: string; messages: Array<{ role: string; content?: unknown }>; tools?: Array<{ function: { name: string } }> }> = [];
 
 const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -81,6 +81,7 @@ const profile = await createProfile({
   apiKey: "sk-assistant",
   models: [
     { id: "chat-small", label: "Chat small", reasoningEfforts: [] },
+    { id: "chat-next", label: "Chat next", reasoningEfforts: [] },
     { id: "fim-only", label: "FIM", reasoningEfforts: [], kind: "completion", wire: "openai-completions" },
   ],
   defaultModel: "chat-small",
@@ -180,7 +181,7 @@ await test("a destructive operation waits, and a denial leaves the row and tells
     const data = c.data as { state: string; toolCallId: string; title: string };
     seen.push(data.state);
     if (data.state === "pending") {
-      assert.match(data.title, /^Delete/);
+      assert.equal(data.title, 'Delete a library row: "standup-voice" (resource: commands)');
       const res = await call(`/api/helper-sessions/${sessionId}/approve`, json("POST", { toolCallId: data.toolCallId, approve: false }));
       assert.equal(res.status, 200);
     }
@@ -246,6 +247,16 @@ await test("an app error is the tool's error, and a bad page tool name never rea
   assert.equal(asked, 1, "only the valid name was sent to the app");
   const errors = chunks.filter((c) => c.type === "tool-output-error").map((c) => c.errorText);
   assert.deepEqual(errors, ["no tab zz", "tool must be a page tool name from page_help"]);
+});
+
+await test("a conversation answers with the model that is set now, not the one it started on", async () => {
+  assert.equal(requests.at(-1)!.model, "chat-small");
+  await call("/api/assistant-model", json("PUT", { profileId: profile.id, model: "chat-next" }));
+  script.push({ text: "Still here." });
+  assert.equal(textOf(await turn(sessionId, "are you there")), "Still here.");
+  assert.equal(requests.at(-1)!.model, "chat-next");
+  const { session } = (await (await call(`/api/helper-sessions/${sessionId}`)).json()) as { session: { model: string } };
+  assert.equal(session.model, "chat-next", "the row names the pair that answered");
 });
 
 await call(`/api/helper-sessions/${sessionId}`, { method: "DELETE" });

@@ -67,6 +67,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   permission mode and every non-model/effort option from the live bridge, kills the process,
   spawns, `session/load`s, and puts the settings back before it answers, skipping whatever
   the new session already agrees with (`AcpBridge.captureRestoreState` / `applyRestore`).
+  **The live bridge is read only once its handshake finished (`AcpBridge.settled`); before that
+  the row is what knows.** A failed revive leaves a bridge holding the agent's defaults or
+  less, and reading it brought a thread in plan mode back in the default one. For the same
+  reason nothing the handshake says reaches the row until the settings are back on
+  (`reportState`), and a spawn that fails puts back everything it moved (`spawnSettings`) and
+  re-stages the patch it had taken. An option only some models offer keeps its last value in
+  `config_choices` while it is out of sight and gets it back when it returns (`takeOptions`).
+  A saved mode, model or option the agent will not take is said once in the transcript
+  (`refuse`), and the row moves to what the thread runs on.
   Driving that from the browser is what used to leave a half-restored thread when a tab
   closed halfway through. Both menus read Profile → Model → Effort, with mode and the rest
   under "Agent options", because the profile decides what the two lists below it can contain.
@@ -188,7 +197,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   thread a second time. Staged, the pick costs nothing and the send costs one spawn.
 
   So `applyConfig` puts it in `session.stagedConfig` (in memory, never a column: a server
-  that restarts has already lost the process the patch was picked against, and `caught_up`
+  that restarts has already lost the process the patch was picked against — unless the
+  sandbox outlives it, where the patch is saved with the process, `SavedSession.staged`, and
+  put back at adoption — and `caught_up`
   normalises `staged ?? null` so a reattach clears the banner rather than leaving a ghost),
   and **two mechanisms take it, no third and no timer**:
 
@@ -527,7 +538,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `PersonaVia` in `registry.ts`) — **ACP's own `systemPrompt`** (`"acp-system-prompt"`:
   claude-code and codex since seed 40), AIR's `_meta.jetbrains.air.customInstructions`
   (`"air-meta"`: the daedalus agent since seed 29), `_meta.systemPrompt.append` (`"acp-meta"`,
-  still honoured), `{personaPrompt}`/`{personaFile}` (`"env"`: opencode) — and no door learns
+  still honoured), agy's `_meta.antigravity.systemPrompt.append` (`"antigravity-meta"`:
+  antigravity since seed 46), `{personaPrompt}`/`{personaFile}` (`"env"`: opencode) — and no door learns
   rules exist. **Spawn-time**: live threads pick a change up on their next respawn, which
   `session/resume`/`session/load` make cheap — every door but env is carried on both.
 - **The `"acp-system-prompt"` door is ACP v1.29's `systemPrompt {mode, content}` on
@@ -565,6 +577,61 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   new, load and resume alike (`customInstructions` since 0.89, `systemPrompt` since 0.100), and
   an older adapter ignores a key it does not know (rules silently lost), which is why the
   minimums moved.
+- **The `"antigravity-meta"` door is Antigravity's own key, and it only adds.** `agy acp`
+  advertises `agentCapabilities._meta.antigravity.systemPrompt.append` and not the spec's
+  `systemPrompt`; a `replace` there is ignored. It saves the text with the session: the same
+  text sent on a resume stays one copy, a changed one is put beside the old. So the door leads
+  the rules with one constant line saying they replace every earlier version
+  (`ANTIGRAVITY_PERSONA_LEAD`), which is the one place this text is not byte-for-byte what the
+  other doors carry. Measured on agy 1.6.4: a change and a change back both took effect.
+
+## Antigravity
+
+- **The row runs the CLI's own server, `agy acp`, and a profile drives it through agy's
+  enterprise-gateway mode** (`AGY_LLM_GATEWAY_*`), which needs no Google login: OpenAI chat
+  completions, `http://` only for localhost. The Default profile sets none of it and agy uses
+  its own login. The thread's model is the only one listed, because agy starts on the first
+  entry and has no model flag, so a model change is a respawn.
+- **A gateway model whose id names no Gemini, GPT or Claude gets a 32k window**, and nothing in
+  the environment raises it. Long threads on such a model compact early, and **changing the rules
+  of a started thread can end it**: agy keeps both versions, two full copies do not fit, and every
+  turn fails with `maxMessageTokens must be positive` (a new thread is fine). To give the model
+  its real window, list it in `models.list` (`modelId`, `maxTokens`, `maxOutputTokens`) in
+  `~/.gemini/config/config.json` **and** remove `AGY_LLM_GATEWAY_MODELS` from the agent's env,
+  because the variable outranks the file. The model is then the file's to name.
+- **In its Default mode agy writes files in the workspace without asking** (1.6.4, measured);
+  shell commands and MCP tools do ask.
+- **agy asks about every MCP call, in Default and in Auto, and the harness answers for its own.**
+  agy offers only Allow and Deny (no "always"), ignores `--settings` in ACP mode, and reads an
+  allow rule only from `~/.gemini/antigravity-cli/settings.json`, which is the user's. So the row
+  says how its MCP calls are named (`builtinTools`: `via: "acp-permission"`, `mcpCall`), and the
+  bridge says yes for `web-search`, `agents`, `plan` and `inbox` where they are linked
+  (`asksForOwnServer`): the same four Claude Code's allow rule covers. `harness`, `knowledge` and
+  every other server ask each time; a rule such as `mcp(github/*)` under `permissions.allow` in
+  that file is the user's way to stop it.
+- **agy's own tools cannot be switched off, so the instructions name what replaces them.**
+  `disallowedTools` leaves them in, a custom agent (`--agent`) loses the thread's MCP servers, and
+  a `PreToolUse` hook works but lives in the user's config or the project's files. So the row
+  lists them (`builtinTools.tools`) and `replacedToolsInstructions` says, for each linked server,
+  "`update_steps`: call plan_set". The name matters: "a todo list of your own" left GPT-6 Luna
+  calling `update_steps`, and with the name it used the board. It is a request and not a lock.
+  With no `plan` server linked `update_steps` is the right tool, and the client draws it as the
+  checklist every runtime keeps.
+- **A mode picked while a turn runs counts from the next turn** (`modeTakes: "next-turn"`). agy
+  answers and reports the new mode at once and goes on in the old one, in both directions, and a
+  steer does not change that (measured on 1.6.4; antigravity-cli issues 1965 and 2524). The
+  transcript says "from the next turn". Stopping the turn and sending a message is what applies
+  it now.
+- **Bypass is a flag and not a mode**: `agy acp --dangerously-skip-permissions`, for the life of
+  the process. It asks nothing, commands outside the sandbox and MCP tools included. The row does
+  not set it; put it in the agent's arguments to have it on every Antigravity thread.
+- **agy sends every MCP call as `call_mcp_tool`, kind `execute`**, with the server, the tool and its
+  arguments inside `rawInput`, and gives its own tools arguments in capitals (`CommandLine`,
+  `Path`). `client-rust/src/tools/unwrapped.rs` puts both in the shape every other runtime sends,
+  where a call comes in, so old threads read right too.
+- **Its Google login must never be read or reused outside agy.** Google's terms allow running the
+  unmodified CLI behind another interface over ACP, and suspend accounts whose token is used by a
+  router or a proxy. No quota probe for that reason.
 
 ## The virtual Default profile
 
@@ -589,8 +656,17 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `session/new`, and kills it (`server/src/probe.ts`). The answer is cached **in the
   database**, keyed `profileId:agentId:cwd` (cwd is in the key because it changes the answer),
   with an in-flight map so two tabs asking at once spawn one agent, not two — so it is one
-  spawn ever, not one per page-load, and `?refresh=1` is the escape hatch for an upgraded
-  binary or a changed gateway catalog. Picks are held on the draft, sent as `configChoices`
+  spawn ever, not one per page-load, and `?refresh=1` is the escape hatch for a changed
+  gateway catalog or a binary upgraded outside the harness (its own Install evicts).
+  **Every eviction goes through `server/src/option-cache.ts`, because deleting the row is
+  half of it**: a probe takes seconds, and one already running when the profile was saved,
+  the agent upgraded or the cache cleared used to file the old answer over the empty place.
+  So an eviction also moves a generation and a probe files only into the one it started in;
+  one overtaken still answers who asked, with an `expiresAt` already past. The profile's own
+  settings are hashed into the key, for a request that read the row just before a save, and a
+  refresh joins only another refresh. **The model sweep has a budget inside the probe's**
+  (`SWEEP_MARGIN_MS`): what it did not reach, for time or past `MAX_MODEL_SWEEP`, is named in
+  `unswept`, so a client shows no effort list for it rather than another model's. Picks are held on the draft, sent as `configChoices`
   in `POST /api/sessions`, and applied by the bridge right after `session/new`. The probe's
   answer also carries the agent's **`modes`** — which daedalus advertises only on that
   channel, so without storing it the one runtime you own would be the one you cannot start
@@ -631,6 +707,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   same (profile, agent) pair was set to. A thread on another server probes *its own*
   install (`learnAgentOptions`'s `askOn`, passed by both menus from the server provider they
   sit under) rather than resolving a project the primary may not have cached.
+  **`client-rust` keeps the answers in its store** (`options_path` in `config.rs`), keyed by
+  profile, agent *and project*, since the answer is the folder's. `Query::due` decides when one
+  is asked for again: past `expiresAt`, after the `agentOptions` hint of `/events`, or after a
+  refusal, waiting 15 s and twice as long each time. Another profile's answer is lent without
+  its model and effort (`borrowed`), which are that profile's.
   A profile write invalidates the **agent registry along with the profiles**
   (`useInvalidateProfileCatalog`), since every agent's virtual Default is synthesized from
   it — an agent the client last read at boot leaves a Default profile in the list that no

@@ -670,9 +670,10 @@ export class PgStore implements SignalStore {
       data: input.data,
       at: now,
     });
-    this.onNotified?.(notice, { push: input.push === true });
+    const fullScreen = input.fullScreen === true;
+    this.onNotified?.(notice, { push: input.push === true || fullScreen, fullScreen });
   }
 
-  /** Told after every signal notice lands — the server's push (index.ts). `push`: the step asked for one whatever the level. */
-  onNotified: ((notice: AppNotification, options: { push: boolean }) => void) | null = null;
+  /** Told after every signal notice lands — the server's push (index.ts). `push`: the step asked for one whatever the level. `fullScreen`: and for the phone's whole screen. */
+  onNotified: ((notice: AppNotification, options: { push: boolean; fullScreen: boolean }) => void) | null = null;
 }

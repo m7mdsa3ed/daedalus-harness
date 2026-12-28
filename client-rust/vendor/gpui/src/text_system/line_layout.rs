@@ -703,6 +703,26 @@ pub(crate) struct LineLayoutIndex {
     wrapped_lines_index: usize,
 }
 
+/// Not in upstream, see `carried` in `window.rs`. Another generation of fonts begins with no lines at all.
+impl LineLayoutIndex {
+    pub(crate) fn moved(&self, from: &Self, to: &Self) -> Option<Self> {
+        (self.font_generation == from.font_generation && self.font_generation == to.font_generation)
+            .then_some(())?;
+        Some(Self {
+            font_generation: self.font_generation,
+            lines_index: self.lines_index.checked_sub(from.lines_index)? + to.lines_index,
+            wrapped_lines_index: self.wrapped_lines_index.checked_sub(from.wrapped_lines_index)?
+                + to.wrapped_lines_index,
+        })
+    }
+
+    pub(crate) fn within(&self, end: &Self) -> bool {
+        self.font_generation == end.font_generation
+            && self.lines_index <= end.lines_index
+            && self.wrapped_lines_index <= end.wrapped_lines_index
+    }
+}
+
 impl LineLayoutCache {
     pub fn new(
         platform_text_system: Arc<dyn PlatformTextSystem>,

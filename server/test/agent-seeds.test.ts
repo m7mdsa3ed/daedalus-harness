@@ -6,8 +6,8 @@
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { agents as agentsTable, db } from "../src/db/index.js";
-import { getAgent, resolveSpawn, seedAgents } from "../src/registry.js";
-import type { Profile } from "../src/profiles.js";
+import { getAgent, resolveSpawn, seedAgents, type PersonaVia } from "../src/registry.js";
+import { defaultProfileFor, type Profile } from "../src/profiles.js";
 import type { Project } from "../src/projects.js";
 
 let passed = 0;
@@ -21,7 +21,7 @@ async function test(name: string, fn: () => Promise<void>) {
   }
 }
 
-async function resetAgents(rows: { id: string; env: Record<string, string>; seededVersion: number; personaVia?: "acp-meta" | "air-meta" | "env" | "acp-system-prompt" }[]) {
+async function resetAgents(rows: { id: string; env: Record<string, string>; seededVersion: number; personaVia?: PersonaVia }[]) {
   await db.delete(agentsTable);
   for (const row of rows) await db.insert(agentsTable).values({ name: row.id, command: row.id, args: [], spawnCategories: null, ...row });
 }
@@ -192,6 +192,54 @@ await test("seed 44 adds builtin:plan once to the Daedalus agent's required serv
   await resetAgents([{ id: "daedalus", seededVersion: 44, env: {}, requiredMcp: ["builtin:agents"] } as never]);
   await seedAgents();
   assert.deepEqual((await getAgent("daedalus"))!.requiredMcp, ["builtin:agents"], "a row past the seed that dropped it keeps it dropped");
+});
+
+// Seed 46: Antigravity, on the CLI's own ACP server.
+await test("seed 46 offers antigravity to an install that predates it and touches no other row", async () => {
+  await resetAgents([{ id: "opencode", seededVersion: 45, env: { MY_OWN: "keep" }, personaVia: "env" }]);
+  await seedAgents();
+  const agent = (await getAgent("antigravity"))!;
+  assert.equal(agent.command, "agy");
+  assert.deepEqual(agent.args, ["acp"]);
+  assert.equal(agent.personaVia, "antigravity-meta");
+  assert.equal(agent.rewindVia, "acp-fork-point");
+  assert.equal(agent.liveConfig, null, "a model change is a respawn");
+  assert.deepEqual(agent.workspaceLayout, { dir: ".agents", skills: "skills" });
+  assert.match(agent.install ?? "", /antigravity\.google\/cli\/install\.sh/);
+  assert.deepEqual((await getAgent("opencode"))!.env, { MY_OWN: "keep" });
+  assert.equal(await getAgent("codex"), undefined, "a built-in missing since an earlier seed stays missing");
+});
+
+await test("seed 47 lets the harness's own servers run on an antigravity row that has no word on it, and only there", async () => {
+  await resetAgents([{ id: "antigravity", seededVersion: 46, env: { MY_OWN: "keep" }, personaVia: "antigravity-meta" }]);
+  await seedAgents();
+  const row = (await getAgent("antigravity"))!;
+  assert.deepEqual(row.builtinTools, {
+    via: "acp-permission",
+    tools: { webSearch: ["search_web"], workflow: ["run_workflow"], subagent: ["invoke_subagent", "define_subagent"], plan: ["update_steps"] },
+    mcpCall: { name: "call_mcp_tool", server: "ServerName" },
+  });
+  assert.equal(row.modeTakes, "next-turn");
+  assert.equal((await getAgent("claude-code"))?.modeTakes ?? null, null);
+  assert.deepEqual(row.env, { MY_OWN: "keep" });
+
+  const mine = { via: "acp-permission" as const, tools: {} };
+  await resetAgents([{ id: "antigravity", seededVersion: 46, env: {}, builtinTools: mine } as never]);
+  await seedAgents();
+  assert.deepEqual((await getAgent("antigravity"))!.builtinTools, mine, "a row that says its own is left alone");
+  await resetAgents([]);
+  await seedAgents();
+});
+
+await test("antigravity's gateway env follows the profile, and the Default profile leaves its own login alone", async () => {
+  const agent = (await getAgent("antigravity"))!;
+  assert.deepEqual(resolveSpawn(agent, profile, project, "m").env, {
+    AGY_LLM_GATEWAY_URL: "https://gw.example/v1",
+    AGY_LLM_GATEWAY_API_KEY: "sk",
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+    AGY_LLM_GATEWAY_MODELS: "m",
+  });
+  assert.deepEqual(resolveSpawn(agent, defaultProfileFor("antigravity"), project).env, {});
 });
 
 console.log(`agent-seeds: ${passed} passed, ${failures.length} failed`);

@@ -1,7 +1,7 @@
 //! How a task list is read: filters, grouping, sorting, and the facts every view draws from. No
 //! drawing and no store, so a saved view and the live toolbar are the same thing.
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Local, Months, NaiveDate, TimeDelta, TimeZone};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -24,7 +24,12 @@ macro_rules! row {
     };
 }
 
-row!(Check { id: String, text: String, done: bool, status: Option<String> });
+// The server takes no `null` status, and reads a `null` parent as "make this a top-level item".
+row!(Check {
+    id: String, text: String, done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] parent_id: Option<String>,
+});
 row!(Task {
     id: String, board_id: String, number: Option<i64>, #[serde(rename = "type")] kind: String, title: String,
     description: Option<String>, status_id: String, priority: String, labels: Vec<String>, assignee: Option<String>,
@@ -547,6 +552,62 @@ pub fn moved(columns: &[(String, Vec<String>)], id: &str, to: &str, at: usize) -
     out
 }
 
+/// Where the keys send a card: a column, and its place among the others there. Nothing past the end of either.
+pub fn carried(columns: &[(String, Vec<String>)], id: &str, across: isize, down: isize) -> Option<(String, usize)> {
+    let (column, at) = columns.iter().enumerate().find_map(|(n, (_, ids))| Some((n, ids.iter().position(|i| i == id)?)))?;
+    let to = column.checked_add_signed(across).filter(|n| *n < columns.len())?;
+    if to != column {
+        return Some((columns[to].0.clone(), at.min(columns[to].1.len())));
+    }
+    let next = at.checked_add_signed(down).filter(|n| *n != at && *n < columns[to].1.len())?;
+    Some((columns[to].0.clone(), next))
+}
+
+/// What stands at the same height in the nearest column to this side that has anything, or the last of it.
+pub fn across(columns: &[Vec<String>], id: &str, by: isize) -> Option<String> {
+    let (mut column, at) = columns.iter().enumerate().find_map(|(n, ids)| Some((n, ids.iter().position(|i| i == id)?)))?;
+    loop {
+        column = column.checked_add_signed(by).filter(|n| by != 0 && *n < columns.len())?;
+        if let Some(last) = columns[column].len().checked_sub(1) {
+            return Some(columns[column][at.min(last)].clone());
+        }
+    }
+}
+
+/// Where a key leads in a month of days, each a head and what stands under it: along one day, out of it into the
+/// week above or below, and sideways to the day beside.
+pub fn led(days: &[Vec<String>], id: &str, key: &str) -> Option<String> {
+    let (n, at) = days.iter().enumerate().find_map(|(n, own)| Some((n, own.iter().position(|i| i == id)?)))?;
+    let head = |n: usize| days.get(n).and_then(|d| d.first()).cloned();
+    match key {
+        "down" => days[n].get(at + 1).cloned().or_else(|| head(n + 7)),
+        "up" if at > 0 => days[n].get(at - 1).cloned(),
+        "up" => days[n.checked_sub(7)?].last().cloned(),
+        "left" => head(n.checked_sub(1)?),
+        "right" => head(n + 1),
+        "home" => head(n - n % 7),
+        "end" => head(n - n % 7 + 6),
+        _ => None,
+    }
+}
+
+/// The day a key leads to from another in a month to pick from.
+pub fn day_by(day: Day, key: &str) -> Option<Day> {
+    let on = |n: i64| day.checked_add_signed(TimeDelta::days(n));
+    let past = day.weekday().num_days_from_monday() as i64;
+    match key {
+        "left" => on(-1),
+        "right" => on(1),
+        "up" => on(-7),
+        "down" => on(7),
+        "home" => on(-past),
+        "end" => on(6 - past),
+        "pageup" => day.checked_sub_months(Months::new(1)),
+        "pagedown" => day.checked_add_months(Months::new(1)),
+        _ => None,
+    }
+}
+
 /// Put the tasks a filter hides back among the ones it shows, each after as many of them as it was
 /// after before.
 fn weave(full: &[&Task], shown: &[String], moved: &HashSet<&String>) -> Vec<String> {
@@ -681,6 +742,44 @@ mod tests {
         let said = |ahead: i64| due_label(Some(noon(day) + ahead * DAY), day).unwrap();
         assert_eq!([-2, 0, 1, 3].map(said), ["Overdue \u{b7} Dec 20", "Today", "Tomorrow", "Dec 25"]);
         assert_eq!(due_label(None, day), None);
+    }
+
+    #[test]
+    fn the_keys_carry_a_card_as_far_as_there_is_somewhere_to_go() {
+        let columns = [("todo".to_string(), strings(&["a", "b", "c"])), ("doing".into(), strings(&["d"])), ("done".into(), vec![])];
+        let to = |id: &str, across: isize, down: isize| carried(&columns, id, across, down);
+        assert_eq!((to("a", 0, 1), to("c", 0, -1)), (Some(("todo".into(), 1)), Some(("todo".into(), 1))));
+        assert_eq!([to("a", 0, -1), to("c", 0, 1), to("a", -1, 0), to("gone", 1, 0)], [None, None, None, None]);
+        // At the same height, or under the last where the column is shorter.
+        assert_eq!((to("c", 1, 0), to("d", 1, 0), to("d", -1, 0)), (Some(("doing".into(), 1)), Some(("done".into(), 0)), Some(("todo".into(), 0))));
+        // Handed to what a drop hands it to, it is one step.
+        assert_eq!(moved(&columns, "a", "todo", 1), BTreeMap::from([("todo".to_string(), strings(&["b", "a", "c"]))]));
+    }
+
+    #[test]
+    fn the_arrows_pass_over_an_empty_column() {
+        let columns = [strings(&["a", "b", "c"]), vec![], strings(&["d", "e"]), vec![]];
+        let to = |id: &str, by: isize| across(&columns, id, by);
+        assert_eq!((to("c", 1).as_deref(), to("a", 1).as_deref(), to("e", -1).as_deref()), (Some("e"), Some("d"), Some("b")));
+        assert_eq!([to("d", 1), to("a", -1), to("gone", 1), to("a", 0)], [None, None, None, None]);
+    }
+
+    #[test]
+    fn a_month_is_gone_through_by_day_and_by_what_is_due() {
+        let days: Vec<Vec<String>> = (0..14).map(|n| if n == 1 { strings(&["1", "a", "b"]) } else { vec![n.to_string()] }).collect();
+        let to = |id: &str, key: &str| led(&days, id, key);
+        assert_eq!((to("1", "down").as_deref(), to("b", "down").as_deref(), to("8", "up").as_deref()), (Some("a"), Some("8"), Some("b")));
+        assert_eq!((to("a", "right").as_deref(), to("a", "left").as_deref(), to("9", "home").as_deref(), to("a", "end").as_deref()), (Some("2"), Some("0"), Some("7"), Some("6")));
+        assert_eq!([to("0", "left"), to("0", "up"), to("13", "down"), to("13", "right"), to("0", "x")], [None, None, None, None, None]);
+    }
+
+    #[test]
+    fn a_day_is_reached_with_the_keys_and_a_shorter_month_ends_sooner() {
+        let day = |m: u32, d: u32| Day::from_ymd_opt(2026, m, d).unwrap();
+        // A Tuesday.
+        let to = |key: &str| day_by(day(3, 31), key);
+        assert_eq!([to("left"), to("down"), to("home"), to("end"), to("pageup")], [Some(day(3, 30)), Some(day(4, 7)), Some(day(3, 30)), Some(day(4, 5)), Some(day(2, 28))]);
+        assert_eq!(to("a"), None);
     }
 
     #[test]

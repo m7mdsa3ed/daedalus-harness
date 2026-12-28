@@ -7,6 +7,7 @@
 use crate::background;
 use crate::commands::Command;
 use crate::error::{Failure, RpcError};
+use crate::media::Returned;
 use crate::provider::{ToolSpec, deepest, sse};
 use crate::rpc::{Answer, Dialect, Handler, Peer};
 use crate::tools::{CallCtx, Tool};
@@ -31,14 +32,6 @@ const CONNECT: Duration = Duration::from_secs(15);
 const CALL: Duration = Duration::from_secs(600);
 const PROTOCOL: &str = "2025-11-25";
 
-/// An image or a sound a tool answered with. A tool message carries text only,
-/// so it waits here and joins the next step as the user's.
-pub struct Media {
-    pub tool: String,
-    pub data: String,
-    pub media_type: String,
-}
-
 /// What a server may ask for. What is not offered is a capability not
 /// declared, so nothing is asked that cannot be answered.
 pub trait Hooks {
@@ -54,7 +47,6 @@ pub trait Hooks {
 pub struct Mcp {
     servers: Vec<Rc<Server>>,
     pub failures: Vec<String>,
-    pub media: Rc<RefCell<Vec<Media>>>,
 }
 
 struct Server {
@@ -67,7 +59,7 @@ struct Server {
     /// Who hears a running call's progress, by its token.
     progress: RefCell<HashMap<u64, mpsc::UnboundedSender<String>>>,
     tokens: Cell<u64>,
-    media: Rc<RefCell<Vec<Media>>>,
+    returned: Returned,
     hooks: Rc<dyn Hooks>,
 }
 
@@ -90,13 +82,12 @@ impl Mcp {
     /// Connect to them all at once, since the first message waits for it, and
     /// keep them in the order given, so the tool list does not depend on who
     /// answered first.
-    pub async fn connect(servers: &[Value], hooks: &Rc<dyn Hooks>) -> Self {
+    pub async fn connect(servers: &[Value], hooks: &Rc<dyn Hooks>, returned: &Returned) -> Self {
         let mut mcp = Self::default();
-        let media = mcp.media.clone();
         let connecting = servers.iter().map(|spec| {
             let name = spec.text("name").unwrap_or("server").to_string();
-            let (hooks, media) = (hooks.clone(), media.clone());
-            async move { Server::connect(&name, spec, hooks, media).await.map_err(|err| format!("{name}: {err}")) }
+            let (hooks, returned) = (hooks.clone(), returned.clone());
+            async move { Server::connect(&name, spec, hooks, returned).await.map_err(|err| format!("{name}: {err}")) }
         });
         for connected in join_all(connecting).await {
             match connected {
@@ -137,7 +128,7 @@ async fn within<T>(limit: Duration, what: &str, work: impl Future<Output = Resul
 }
 
 impl Server {
-    async fn connect(name: &str, spec: &Value, hooks: Rc<dyn Hooks>, media: Rc<RefCell<Vec<Media>>>) -> Result<Rc<Self>, Failure> {
+    async fn connect(name: &str, spec: &Value, hooks: Rc<dyn Hooks>, returned: Returned) -> Result<Rc<Self>, Failure> {
         let (out, outgoing) = mpsc::unbounded_channel();
         let (inward, incoming) = mpsc::unbounded_channel();
         let peer = Peer::new(out, Dialect::Mcp);
@@ -151,7 +142,7 @@ impl Server {
             prompts: RefCell::default(),
             progress: RefCell::default(),
             tokens: Cell::new(0),
-            media,
+            returned,
             hooks,
         });
         tokio::task::spawn_local(peer.serve(incoming, server.clone()));
@@ -257,7 +248,7 @@ impl Server {
             let (server, name, key) = (server.clone(), name.clone(), key.clone());
             async move {
                 let result = server.call(&name, input, &ctx).await?;
-                server.answer(&result, &key)
+                server.answer(&result, &key, &ctx.id)
             }
         })
     }
@@ -289,7 +280,7 @@ impl Server {
 
     /// A tool's answer as the model reads it. A server with an output schema
     /// says the same thing twice, and the typed one is taken.
-    fn answer(&self, result: &Value, tool: &str) -> Result<Value, Failure> {
+    fn answer(&self, result: &Value, tool: &str, call: &str) -> Result<Value, Failure> {
         let (text, media) = blocks_text(result.list("content"));
         let out = match result.at(&["structuredContent"]) {
             Some(structured) => structured.clone(),
@@ -299,8 +290,7 @@ impl Server {
         if result.flag("isError") == Some(true) {
             return Err(Failure::new(out.as_str().map_or_else(|| out.to_string(), Into::into)));
         }
-        let named = media.into_iter().map(|(data, media_type)| Media { tool: tool.into(), data, media_type });
-        self.media.borrow_mut().extend(named);
+        self.returned.keep(call, tool, media);
         Ok(out)
     }
 
@@ -349,13 +339,13 @@ impl Server {
             }
         };
         let (server, key) = (self.clone(), tool_key(name, "read_resource"));
-        let read = move |input: Value, _: CallCtx| {
+        let read = move |input: Value, ctx: CallCtx| {
             let (server, key) = (server.clone(), key.clone());
             async move {
                 let uri = input.text("uri").filter(|u| !u.is_empty()).ok_or_else(|| Failure::new("uri is required"))?;
                 let what = format!("read resource {uri} from {}", server.name);
                 let got = within(CALL, &what, server.peer.request("resources/read", json!({ "uri": uri }))).await?;
-                server.answer(&json!({ "content": got["contents"] }), &key)
+                server.answer(&json!({ "content": got["contents"] }), &key, &ctx.id)
             }
         };
         [

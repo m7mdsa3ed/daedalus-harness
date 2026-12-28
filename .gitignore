@@ -17,6 +17,8 @@
 # Crash dumps from an agent or server process.
 core
 core.[0-9]*
+# The Rust agent's prompt passages are a folder of that name.
+!agent-rust/assets/core/
 
 # A local npm prefix (`npm i -g --prefix server`): its `lib/` and the `bin/`
 # shims that point into it exist on one machine only.
@@ -28,5 +30,3 @@ node_modules/
 # Desktop build settings (DAEDALUS_UPDATE_URL)
 client/.env
 
-# docker compose settings (POSTGRES_PASSWORD, ports) — docs/docker.md
-/.env

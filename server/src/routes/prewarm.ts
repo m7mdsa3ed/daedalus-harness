@@ -2,7 +2,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { getAgent } from "../registry.js";
 import { resolveProfileAgent, getProfile } from "../profiles.js";
-import { getProject } from "../projects.js";
+import { getProject, HelperModelsSchema } from "../projects.js";
 import { drop, prewarm } from "../prewarm.js";
 import type { SessionManager } from "../sessions.js";
 import { UUID_RE } from "./helpers.js";
@@ -33,7 +33,6 @@ import { UUID_RE } from "./helpers.js";
     so it is part of what makes a warm process the one the thread would start.
     Kept apart from `routes/sessions.ts`'s copy only because that one is local
     to that file; the shape and the refusal are identical. */
-const helperModelsSchema = z.array(z.object({ role: z.string(), model: z.string() }));
 
 const WarmSchema = z.object({
   id: z.string(),
@@ -43,7 +42,7 @@ const WarmSchema = z.object({
   projectId: z.string().min(1),
   model: z.string().optional(),
   effort: z.string().optional(),
-  helperModels: helperModelsSchema.optional(),
+  helperModels: HelperModelsSchema.optional(),
 });
 
 /** What both routes answer. `ok` is a log line's worth of information, never a

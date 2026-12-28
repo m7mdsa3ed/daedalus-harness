@@ -11,7 +11,7 @@ use crate::{
     Along as _, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, DispatchPhase, Edges,
     Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     Overflow, Pixels, Point, ScrollDelta, ScrollEvent, Size, Style, StyleRefinement, Styled,
-    Window, point, px, size,
+    TouchDragEvent, TouchPhase, Window, point, px, size,
 };
 use refineable::Refineable as _;
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
@@ -1575,6 +1575,8 @@ impl Element for List {
             ) {
                 Ok(layout) => break layout,
                 Err(autoscroll_request) => {
+                    // Not in upstream: a list that follows its end would go straight back there.
+                    state.follow_state.stop_following();
                     state.set_scroll_anchor(Some(autoscroll_request));
                     autoscroll = false;
                 }
@@ -1608,8 +1610,20 @@ impl Element for List {
         let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         let mut accumulated_scroll_delta = ScrollDelta::default();
+        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble
+                && event.phase == TouchPhase::Started
+                && hitbox_id.should_handle_scroll(window)
+            {
+                window.wake_for_touch(current_view);
+            }
+        });
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+                // Not in upstream. Less than a pixel is its top.
+                if scroll_top.item_ix > 0 || scroll_top.offset_in_item >= px(1.) {
+                    window.passed_scrolled = true;
+                }
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(

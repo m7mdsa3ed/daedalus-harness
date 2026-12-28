@@ -10,7 +10,7 @@ import type { WebSocket } from "ws";
 import type * as acp from "./acp.js";
 import { db, sessions as sessionsTable } from "./db/index.js";
 import { SESSION_LINKS, emptyLinks, linksOf, readLinks, unionLinks, writeLinks, type LinkSet } from "./db/links.js";
-import { ensureProjectDir, materializeModelAllowlist, materializeWorkspace, sweepSubagentRoles } from "./materialize.js";
+import { ensureProjectDir, materializeModelAllowlist, materializeSkillsUnion, materializeWorkspace, materializeWorkspaceUnion, sweepSubagentRoles } from "./materialize.js";
 import { BUILTIN_MCP, builtinKindOfId, commands as commandLibrary, mcpServers as mcpLibrary, personas as personaLibrary, skills as skillLibrary } from "./library.js";
 import { isConnected as isMcpConnected } from "./mcp-oauth.js";
 import { mcpProxyUrlFor } from "./mcp-shim.js";
@@ -25,6 +25,7 @@ import {
   suggestKindsOf,
   UI_GROUP_IDS,
   uiGroupsOf,
+  replacedTools,
 } from "./personas.js";
 import type { SuggestKind, SuggestableCommand } from "./personas.js";
 import { diffConfig, type ConfigReading } from "./config-diff.js";
@@ -54,12 +55,14 @@ import { defaultSearchProvider } from "./search-providers.js";
 import { pruneWebSearchUsage, recordWebSearchUsage } from "./websearch-usage.js";
 import { readJournalRetentionDays, setJournalRetentionDays as storeJournalRetentionDays } from "./journal-retention.js";
 import { KNOWLEDGE_SERVER_NAME, toKnowledgeServerEnv } from "./knowledge-db.js";
+import type { LongCommand } from "./command-watch.js";
 import { AcpBridge, isGoalCommand, planGoalAction, resolveAgentSpawn, sameGoal, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
 import { archiveAgentSessions } from "./session-archive.js";
 import { AcpPool, detachAllConnections, flushAllProcessStates, pool, type AcpConnection } from "./acp-connection.js";
 import type { SavedSession } from "./adopt-state.js";
 import { makeBridgeHost, makeCallThread } from "./bridge-host.js";
 import { chooseDoor, fileCall, pruneModelCalls, recordCall, usageFallback, type ChosenDoor } from "./model-calls/index.js";
+import type { Waiting } from "./push-ask.js";
 import { enrichError, pushStderr, resetStderr, spliceStderr } from "./stderr-ring.js";
 import { checkInstalled } from "./agent-status.js";
 import { STEER_GRACE_MAX_MS, SessionQueue, steerGraceMs } from "./session-queue.js";
@@ -85,12 +88,13 @@ import {
   type PromptReply,
   type StagedConfig,
   type ThreadEvent,
+  type ThreadBrowser,
   type ThreadGoal,
   type ThreadStatus,
   type TpsStats,
   type WireError,
 } from "./protocol.js";
-import { enqueue } from "./queue.js";
+import { countQueued, enqueue } from "./queue.js";
 import {
   claimAttachments,
   claimedAttachmentIds,
@@ -165,6 +169,8 @@ export interface Peer {
    * the replay, which is bounded by `to`.
    */
   pending: string[] | null;
+  /** This device can host the project's browser, so the `/cdp` relay may ask it to. */
+  browserHost?: true;
   /**
    * This peer's page is frozen, so it cannot raise a notification of its own.
    *
@@ -283,6 +289,9 @@ export interface Session {
       the bridge's failed `session/load`, handed to every peer on attach, and
       cleared by the next spawn — the same lifetime as the process it describes. */
   historyLost: HistoryLost | null;
+  /** The process was adopted at boot, not spawned by this server: it may hold a loopback key
+      from an older build (`WorkflowEngine.resolveCaller`). */
+  adoptedProcess?: boolean;
   createdAt: number;
   /** Epoch ms of the newest turn on this thread — the sidebar's order. A
       thread is recent because something was *said* in it, not because it was
@@ -315,6 +324,9 @@ export interface Session {
       lives and dies with its process, so a row would only ever be stale. Set
       by `emit` from the bridge's absolute `goal` event; null = none. */
   goal: ThreadGoal | null;
+  /** Where the agent is in a browser, or a child's of this thread; null = in none.
+      In memory only: the tabs it names do not outlive this server. */
+  browser: ThreadBrowser | null;
   /** Events ever journaled for this session. `cursor` is an index into this,
       not into any array — the log itself is a table (see session-journal.ts),
       so nothing about a long thread is held in memory. */
@@ -351,8 +363,9 @@ export interface Session {
   notify: boolean | null;
   /** Epoch ms this thread was closed; null = open. Closing stops the process
       and takes the thread out of the default lists without trashing it —
-      reopening brings it back. The `closed` tag is derived from this
-      timestamp (`thread-tags.ts`). */
+      reopening brings it back. A signal's own thread is born open like any
+      other. The `closed` tag is derived from this timestamp
+      (`thread-tags.ts`). */
   closedAt: number | null;
   /** The thread's stored tags (`thread_tags.id`), in the order they were put
       on. The derived builtins (`deleted`/`hidden`/`closed`) are folded in at
@@ -394,7 +407,9 @@ export interface Session {
   unwire: (() => void) | null;
   /** A config change waiting for the running turn to end — see `StagedConfig`.
       In memory, never a column: its whole lifetime is the turn it is held
-      behind, and a server that restarted has killed that turn. Cleared by the
+      behind, and a server that restarted has killed that turn — except over a
+      sandbox whose processes outlive the server, where it is saved with the
+      process (`SavedSession.staged`) and put back at adoption. Cleared by the
       flush, by a cancel, and by any respawn (which has just applied something
       newer than it). */
   stagedConfig: StagedConfig | null;
@@ -408,6 +423,10 @@ export interface Session {
       the items it is about to send cannot also be drained by the turn it just
       cancelled. Null when idle. */
   queueChain: Promise<unknown> | null;
+  /** How many rows this thread has in the queue table, as of the newest
+      `emitQueue` (seeded by `reload`): the status reading is synchronous and
+      cannot ask the database. */
+  queued: number;
   /** The thread this one is a workflow step of (workflows.ts), else null. A
       child never pushes, is never idle-retired, is hidden from the sidebar and
       is never handed the workflow server itself. Persisted. */
@@ -714,16 +733,21 @@ export function inboxServer(session: Pick<Session, "id">, source: HarnessUrlSour
 
 export interface SessionEvents {
   /** Fired only while no client is attached — used for push notifications. */
-  onPermissionRequest?: (session: Session) => void;
+  onPermissionRequest?: (session: Session, ask: Waiting) => void;
   /** The agent asked the user something (elicitation/create) with nobody
       attached to answer. Same push case as a permission, different sentence. */
-  onElicitationRequest?: (session: Session) => void;
+  onElicitationRequest?: (session: Session, ask: Waiting) => void;
   /** `error` is the error the prompt failed with, when it failed. `promptText`
       is the message that opened the turn, so a notification can say what was
       asked and not merely that something finished. `reply` is the prose the
       turn closed on (`AcpBridge.closingProse`), so it can be read for a
       question to the reader (`classify/turn-end.ts`). */
   onTurnEnd?: (session: Session, error?: unknown, promptText?: string, reply?: string) => void;
+  /** Whether a command that has held its turn for a minute can go to the
+      background (`classify/long-command.ts`). */
+  canGoToBackground?: (session: Session, command: LongCommand) => Promise<boolean>;
+  /** It can, and nobody is attached to be offered it. */
+  onBackgroundSuggested?: (session: Session, label: string) => Promise<void>;
   /** The process is gone — retired, collapsed, or the thread deleted. Fired
       for every session, live or not; the workflow runner cancels whatever this
       thread was orchestrating. */
@@ -800,6 +824,7 @@ const ADOPT_WAIT_MS = 20_000;
 
 export class SessionManager {
   private sessions = new Map<string, Session>();
+  private workspaceMaterializations = new Map<string, Promise<void>>();
   /** Server-side subscribers to a session's events (the workflow runner
       mirroring a step into its parent). Tapped after the journal, whether or
       not a peer is attached. */
@@ -975,6 +1000,7 @@ export class SessionManager {
        was last written to, so the backfill is one grouped scan here rather
        than a migration — and it is written back, so it happens once. */
     const activity = await this.log.lastActivityBySession();
+    const queued = await countQueued();
     const rows = await db.select().from(sessionsTable);
     const links = await readLinks(SESSION_LINKS, rows.map((r) => r.id));
     const seen = new Set<string>();
@@ -1020,6 +1046,7 @@ export class SessionManager {
         liveAcpSessionId: null,
         historyLost: null,
         goal: null,
+        browser: null,
         /* Picked up where the last process left it, because the rows it wrote
            are still there — see SessionJournal.nextSeqBySession for why a
            count that restarted at 0 would collide. */
@@ -1039,6 +1066,7 @@ export class SessionManager {
         stagedConfig: null,
         stagedSteer: null,
         queueChain: null,
+        queued: queued.get(row.id) ?? 0,
         /* Autonomy is not a column and never revives with a thread: a run a
            person opens by hand tomorrow is a thread with a human in front of
            it, and it must not come back holding last night's standing grant.
@@ -1179,6 +1207,7 @@ export class SessionManager {
     }
     if (!found) return null;
     const session = found;
+    session.adoptedProcess = true; // its tools may call back before the bind
     let open!: () => void;
     const hold = new Promise<Session>((resolve) => (open = () => resolve(session)));
     session.respawnChain = hold;
@@ -1218,6 +1247,8 @@ export class SessionManager {
         revive: true,
         ...(claim.saved ? { attach: claim.saved } : {}),
       });
+      // After the bind: a patch staged before it would be folded into a spawn that is not one.
+      if (claim.saved?.staged && !session.stagedConfig) this.setStaged(session, claim.saved.staged);
       return session.bridge;
     } catch (error) {
       console.warn(`[adopt] ${claim.sessionId.slice(0, 8)} could not be bound: ${describe(error)}`);
@@ -1312,6 +1343,14 @@ export class SessionManager {
     return next;
   }
 
+  /** Undo what a spawn that failed had moved. */
+  private async putBackSettings(session: Session, prev: SpawnSettings): Promise<void> {
+    const { links, ...row } = prev;
+    Object.assign(session, row);
+    if (session.links !== links) session.links = await this.writeLinkSelection(session, links);
+    await this.persist(session);
+  }
+
   private async applyStagedLinks(session: Session, staged: StagedConfig): Promise<void> {
     if (
       staged.mcpServerIds === undefined &&
@@ -1344,6 +1383,42 @@ export class SessionManager {
    * handed is the union over all of them; a thread being spawned counts as
    * live already, and a retired one has no process to lose anything.
    */
+  private async serializeWorkspaceMaterialization(cwd: string, write: () => Promise<void>): Promise<void> {
+    const previous = this.workspaceMaterializations.get(cwd) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(write);
+    this.workspaceMaterializations.set(cwd, next);
+    try {
+      await next;
+    } finally {
+      if (this.workspaceMaterializations.get(cwd) === next) this.workspaceMaterializations.delete(cwd);
+    }
+  }
+
+  /** Recompute the live cwd/layout union after taking that cwd's materialization lock. */
+  private async materializeWorkspaceForCwd(cwd: string, include?: Session): Promise<void> {
+    const entries: { layout: WorkspaceLayout; links: LinkSet }[] = [];
+    const agents = new Map<string, AgentDef | undefined>();
+    for (const session of this.sessions.values()) {
+      if (session.deletedAt !== null || (session !== include && session.exited) || !session.project || threadCwd(session, session.project) !== cwd) continue;
+      if (!agents.has(session.agentId)) agents.set(session.agentId, await getAgent(session.agentId));
+      const layout = agents.get(session.agentId)?.workspaceLayout;
+      if (layout?.skills) entries.push({ layout, links: this.effectiveLinks(session) });
+    }
+    await materializeSkillsUnion(cwd, entries);
+  }
+
+  /** Refresh managed skill projections for every active workspace, preserving each cwd/layout union. */
+  async refreshSkillWorkspaces(): Promise<void> {
+    await this.ready;
+    const cwds = new Set<string>();
+    for (const session of this.sessions.values()) {
+      if (!session.exited && session.deletedAt === null && session.proc && session.project) cwds.add(threadCwd(session, session.project));
+    }
+    await Promise.all([...cwds].filter(existsSync).map((cwd) =>
+      this.serializeWorkspaceMaterialization(cwd, () => this.materializeWorkspaceForCwd(cwd)),
+    ));
+  }
+
   private async materializeFor(session: Session, profile: Profile, project: Project): Promise<void> {
     /* One sweep per *layout*, not one per cwd: where a skill or a command has
        to land is the runtime's fact (`AgentDef.workspaceLayout`), two runtimes
@@ -1358,26 +1433,7 @@ export class SessionManager {
     /* A worktree thread shares its directory with no one but the threads in
        the same worktree, so the union is per *thread* cwd. */
     const cwd = threadCwd(session, project);
-    const layouts = new Map<string, { layout: WorkspaceLayout; sets: LinkSet[] }>();
-    const agentCache = new Map<string, AgentDef | undefined>();
-    const add = async (agentId: string, links: LinkSet) => {
-      if (!agentCache.has(agentId)) agentCache.set(agentId, await getAgent(agentId));
-      const layout = agentCache.get(agentId)?.workspaceLayout;
-      if (!layout) return;
-      const key = JSON.stringify(layout);
-      const entry = layouts.get(key) ?? { layout, sets: [] };
-      entry.sets.push(links);
-      layouts.set(key, entry);
-    };
-    await add(session.agentId, this.effectiveLinks(session, profile));
-    for (const other of this.sessions.values()) {
-      if (other === session || other.exited || other.deletedAt !== null) continue;
-      if (!other.project || threadCwd(other, other.project) !== cwd) continue;
-      await add(other.agentId, this.effectiveLinks(other));
-    }
-    for (const { layout, sets } of layouts.values()) {
-      await materializeWorkspace(cwd, layout, unionLinks(...sets));
-    }
+    await this.serializeWorkspaceMaterialization(cwd, () => this.materializeWorkspaceForCwd(cwd, session));
     /* The attachments materialised into `<cwd>/.daedalus/attachments/` follow
        the same rule and for the same reason: the directory is shared by every
        thread of the project, so the keep-set is the union across every live
@@ -1652,6 +1708,7 @@ export class SessionManager {
       case "background":
       case "paused":
       case "restart":
+      case "queue":
         serverEvents.markDirty(session.id);
         return;
       case "permission":
@@ -1858,7 +1915,32 @@ export class SessionManager {
       browser. Live-only (not in `JOURNALED_EVENTS`), to every peer. */
   browserActivity(id: string, projectId: string, tabId: string | null): void {
     const session = this.sessions.get(id);
-    if (session) this.emit(session, { ev: "browser_activity", projectId, tabId });
+    if (!session) return;
+    this.emit(session, { ev: "browser_activity", projectId, tabId });
+    // A child has nobody reading it: its parent's panel is the one there is.
+    const parent = session.parentSessionId ? this.sessions.get(session.parentSessionId) : undefined;
+    if (parent) this.emit(parent, { ev: "browser_activity", projectId, tabId });
+  }
+
+  /** The relay saying where this thread's agent is in a browser now, or that it
+      is in none. On the parent as well, unless somebody else is in one there. */
+  setBrowser(id: string, browser: ThreadBrowser | null): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    const parent = session.parentSessionId ? this.sessions.get(session.parentSessionId) : undefined;
+    for (const thread of parent ? [session, parent] : [session]) {
+      if (!browser && thread.browser?.sessionId !== id) continue;
+      thread.browser = browser;
+      this.emit(thread, { ev: "browser_tab", browser });
+    }
+  }
+
+  /** Whether a device that can host a browser has this thread open, or the
+      thread that handed it its work. */
+  hasBrowserHost(id: string): boolean {
+    const session = this.sessions.get(id);
+    const parent = session?.parentSessionId ? this.sessions.get(session.parentSessionId) : undefined;
+    return [session, parent].some((s) => s && [...s.peers].some((peer) => peer.browserHost));
   }
 
   /** A server-side subsystem (the task tailer) telling a thread's live peers
@@ -1910,7 +1992,7 @@ export class SessionManager {
       /* The workflow engine's notice rule: `prompt` queues it behind a turn
          already running, and a lost one is logged, not thrown into the bridge. */
       promptNotice: (s, text) => {
-        void this.prompt(s.id, text).catch((error: unknown) => {
+        void this.prompt(s.id, text, undefined, { keepClosed: true }).catch((error: unknown) => {
           console.error(`[${s.id.slice(0, 8)}] could not deliver a background job's notice`, error);
         });
       },
@@ -2115,6 +2197,12 @@ export class SessionManager {
       /** The tags to put on at birth, stored ids only — the derived builtins
           follow the timestamps. A signal's thread is born `signal`. */
       tagIds?: string[];
+      /** Told once the thread has its row, before its agent has started: a
+          handshake takes seconds, and whoever draws the thread need not wait. */
+      onRow?: (session: Session) => void;
+      /** Born closed: out of the open lists from the start, though its process
+          runs like any other, until a person reopens it. */
+      closed?: boolean;
     } = {},
   ): Promise<Session> {
     await this.ready;
@@ -2154,6 +2242,7 @@ export class SessionManager {
         autonomy: opts.autonomy,
         taskId: opts.taskId,
         tagIds: opts.tagIds,
+        closed: opts.closed,
         ...(opts.aside ? { forkedFrom: { sessionId: opts.aside.of, turnId: null }, asideQuote: opts.aside.quote } : {}),
       });
     } catch (error) {
@@ -2173,6 +2262,7 @@ export class SessionManager {
       // to exist by the time the agent's first update arrives.
       await this.createRow(session);
       await this.persistLinks(session);
+      opts.onRow?.(session);
       const bridge = await this.start(session, profile, project, model, effort, {
         configChoices,
         restore: opts.restore,
@@ -2181,6 +2271,7 @@ export class SessionManager {
       /* The handshake is part of creating: a thread whose agent never answered
          is not one. */
       await bridge.ready;
+      bridge.sayRefused();
     } catch (error) {
       const message = spliceStderr(session, describe(error));
       this.sessions.delete(session.id);
@@ -2285,6 +2376,8 @@ export class SessionManager {
       /** The tags to put on at birth — a signal's thread is born `signal` (and
           its source's tag) the same way it is born with its title. */
       tagIds?: string[];
+      /** Born closed; see `create`. */
+      closed?: boolean;
       /** Project-relative worktree this thread runs in. */
       worktree?: string | null;
       /** An imported thread already had a life before this row existed; its
@@ -2331,6 +2424,7 @@ export class SessionManager {
       context: null,
       tps: null,
       goal: null,
+      browser: null,
       eventCount: 0,
       stderr: [],
       stderrCount: 0,
@@ -2343,7 +2437,7 @@ export class SessionManager {
       pinnedAt: null,
       hiddenAt: null,
       notify: null,
-      closedAt: null,
+      closedAt: opts.closed ? now : null,
       tagIds: opts.tagIds ?? [],
       askProfiles: opts.askProfiles ?? {},
       exited: false,
@@ -2354,6 +2448,7 @@ export class SessionManager {
       stagedConfig: null,
       stagedSteer: null,
       queueChain: null,
+      queued: 0,
       parentSessionId: opts.parentSessionId ?? null,
       childKind: opts.childKind ?? null,
       childRunId: opts.childRun?.id ?? null,
@@ -2509,6 +2604,7 @@ export class SessionManager {
         /* The plan as it stands, for a thread that can call the plan tools — a
            respawn, a revive and a rewind all start from what is on the card. */
         plan: planOn ? await getPlan(session) : null,
+        replaced: replacedTools(agent?.builtinTools, { ...servers, planViaMcp: planOn }),
       },
       rules,
       /* Read now, like the rules: an edit to the persona reaches the next spawn,
@@ -2518,6 +2614,7 @@ export class SessionManager {
     );
     const adoptedBy = this.adopting.get(session.id);
     this.adopting.delete(session.id);
+    session.adoptedProcess = !!adoptedBy;
     const spec = await resolveAgentSpawn(
         profile,
         session.agentId,
@@ -2592,6 +2689,7 @@ export class SessionManager {
       sessionEnv,
       ...opts,
       agentOwned: ownsCatalog ? undefined : { model, effort },
+      remembered: session.configChoices,
       websearchViaMcp,
       workflowViaMcp,
       planViaMcp,
@@ -2601,6 +2699,7 @@ export class SessionManager {
          runtime as two literal name lists; it is the row's, so an agent with
          no entry keeps its built-ins and one that grows a switch can say so. */
       builtinTools: agent?.builtinTools ?? null,
+      modeTakes: agent?.modeTakes ?? null,
       /* Every door but `"env"` is the bridge's to open (`personaRequestFields`);
          an `"env"` row's persona went into the spawn above and is not repeated.
          `personaInEnv` is the `"acp-system-prompt"` row whose fallback did the
@@ -2947,6 +3046,7 @@ export class SessionManager {
        `start` reads them off the session (it has to, since a revive with no
        caller spawns from the row alone). Written here so the process that
        comes back is the one the user asked for. */
+    const prev = spawnSettings(session);
     if (next.suggestKinds !== undefined) session.suggestKinds = normalizeSuggestKinds(next.suggestKinds);
     if (next.uiGroups !== undefined) session.uiGroups = normalizeUiGroups(next.uiGroups);
     if (next.personaId !== undefined) session.personaId = next.personaId || null;
@@ -2957,7 +3057,7 @@ export class SessionManager {
        settings — and it is dropped before the restart is announced, so a peer
        that reattaches at `ready` cannot be handed a stale one on `caught_up`. */
     this.clearStaged(session);
-    const restart = this.restartWith(session, next, next.effort, before);
+    const restart = this.restartWith(session, next, next.effort, before, prev);
     /* Answered before the restart — but only for a caller that said it is
        attached and will follow the `restart` events. One that is not (a device
        reading a retired thread, a script) has no way to learn how this ended,
@@ -3006,6 +3106,8 @@ export class SessionManager {
     effort: string | undefined,
     /** The readings taken before any of this moved — see `noteConfig`. */
     before: Record<ConfigNoticeLabel, ConfigReading>,
+    /** What the thread was on, for a restart that does not come up. */
+    prev: SpawnSettings,
   ): Promise<unknown> {
     /* Three conditions, and every one of them is "the log in front of this
        thread is the conversation the load is about to restate":
@@ -3026,6 +3128,9 @@ export class SessionManager {
     } catch (error) {
       /* The agent's own words for why it would not come up — the same splice
          the respawn route and a ready rejection make. */
+      await this.putBackSettings(session, prev).catch((failure: unknown) =>
+        console.error(`[${session.id.slice(0, 8)}] could not put its settings back after a failed restart`, failure),
+      );
       const wire = toWireError(error);
       this.emit(session, { ev: "restart", state: "failed", error: { ...wire, message: spliceStderr(session, wire.message) } });
       return error;
@@ -3066,6 +3171,7 @@ export class SessionManager {
 
   private setStaged(session: Session, staged: StagedConfig | null): void {
     session.stagedConfig = staged;
+    session.bridge?.savedStateChanged();
     // Nothing left to steer is nothing left to count down to.
     if (!staged) this.disarmStagedSteer(session);
     this.emit(session, {
@@ -3157,6 +3263,15 @@ export class SessionManager {
     };
     this.setStaged(session, staged);
     return staged;
+  }
+
+  /** Put back a patch that was taken by a spawn that failed. A pick made
+      meanwhile is the newer one. */
+  private restage(session: Session, staged: StagedConfig): void {
+    const since = session.stagedConfig;
+    if (since === staged) return;
+    const options = { ...staged.options, ...since?.options };
+    this.setStaged(session, { ...staged, ...since, ...(Object.keys(options).length > 0 ? { options } : {}) });
   }
 
   /** Forget a staged change without applying it — the menu's Cancel, and every
@@ -3303,16 +3418,7 @@ export class SessionManager {
          (including the link rows) rather than routing through applyConfig,
          which can accept the unchanged/live model and clear it without a spawn. */
       if (hasLinks(staged)) {
-        const previousLinks = session.links;
-        try {
-          await this.respawn(session.id, profile, session.agentId, project, model, effort);
-        } catch (error) {
-          if (session.links !== previousLinks) {
-            session.links = await this.writeLinkSelection(session, previousLinks);
-          }
-          if (session.stagedConfig !== staged) this.setStaged(session, staged);
-          throw error;
-        }
+        await this.respawn(session.id, profile, session.agentId, project, model, effort);
         return;
       }
       await this.applyConfig(
@@ -3337,7 +3443,7 @@ export class SessionManager {
          stale one — which makes putting it back this path's job. It has to go
          back: the pick would otherwise be lost by the one failure the user is
          actually watching, and the send is about to fail with it. */
-      if (session.stagedConfig !== staged) this.setStaged(session, staged);
+      this.restage(session, staged);
       throw error;
     }
     /* After the spawn, on the process that is there now — `applyConfig` dropped
@@ -3768,6 +3874,9 @@ export class SessionManager {
        announces the restart, so the fold below is a no-op on that path and the
        notices it would duplicate are `restartWith`'s own. */
     const staged = session.stagedConfig;
+    /* Put back if the spawn fails: the row must name what is actually running
+       — or, with nothing running, what last did. */
+    const prev = spawnSettings(session);
     const stagedBefore = staged ? await this.configLabels(session) : null;
     let spawnProfile = profile;
     let spawnModel = model;
@@ -3804,14 +3913,17 @@ export class SessionManager {
        lost — every other selector it recorded, replayed below through
        `configChoices` rather than here, because `applyRestore` compares whole
        options and the row holds only values. Either way the settings the user
-       did not touch survive the one they did. */
-    const live = session.bridge?.captureRestoreState();
+       did not touch survive the one they did.
+
+       A bridge whose handshake never finished knows nothing: it is what a
+       failed revive leaves behind, and what it holds is the agent's defaults or
+       less. Reading it put a thread in plan mode back on the default one. */
+    const live = session.bridge?.settled ? session.bridge.captureRestoreState() : undefined;
     const restore = live ?? { modeId: session.modeId ?? undefined, configOptions: [] };
-    const choices = live ? undefined : session.configChoices;
+    /* Beside a live capture too: the row also holds the options the current
+       model does not offer. What already agrees costs no request. */
+    const choices = session.configChoices;
     const oldBridge = session.bridge;
-    /* Put back if the spawn fails: the row must name what is actually running
-       — or, with nothing running, what last did. */
-    const prev = { profileId: session.profileId, agentId: session.agentId, model: session.model, effort: session.effort };
     session.bridge = null; // stale generation from here on
     this.adoptedTurns.delete(session.id); // its process is about to be replaced
     serverEvents.markDirty(session.id);
@@ -3877,7 +3989,7 @@ export class SessionManager {
           : {
               load: session.acpSessionId ? { acpSessionId: session.acpSessionId, resume: keep } : undefined,
               restore,
-              ...(choices && Object.keys(choices).length > 0 ? { configChoices: choices } : {}),
+              ...(Object.keys(choices).length > 0 ? { configChoices: choices } : {}),
             },
       );
       this.persist(session);
@@ -3901,8 +4013,13 @@ export class SessionManager {
         session.proc = null;
         this.processGone(session, describe(error));
       }
-      Object.assign(session, prev);
-      this.persist(session);
+      await this.putBackSettings(session, prev).catch((failure: unknown) =>
+        console.error(`[${session.id.slice(0, 8)}] could not put its settings back after a failed spawn`, failure),
+      );
+      /* The patch goes back too, whoever asked for this spawn: a send reviving
+         the thread took it on the way, and a pick must not be lost to a failure
+         that had nothing to do with it. */
+      if (staged) this.restage(session, staged);
       throw error;
     } finally {
       /* The load is over either way it went, and a flag left standing would
@@ -3911,15 +4028,17 @@ export class SessionManager {
       session.loadBuffer = null;
       session.loadAttachmentTurns = undefined;
     }
+    /* Re-read off the map: `session.bridge` was assigned null above, and
+       control flow has not heard that `start` put another there. */
+    const bridge = this.sessions.get(session.id)?.bridge;
+    bridge?.sayRefused();
     /* A fold moved settings nobody has announced yet — `restartWith` says what
        it moved because it knows, and this spawn happened for some other reason
        entirely (a send reviving the thread, a rewind, the restart route). Said
        here, after the load, for `restartWith`'s own reason: before it, a clear
        would take the rows straight back out again. */
     if (staged && (staged.modeId !== undefined || staged.options)) {
-      /* Re-read off the map: `session.bridge` was assigned null above, and
-         control flow has not heard that `start` put another there. */
-      await this.sessions.get(session.id)?.bridge?.applyPicks({ modeId: staged.modeId, options: staged.options });
+      await bridge?.applyPicks({ modeId: staged.modeId, options: staged.options });
     }
     if (stagedBefore) {
       this.noteConfig(session, stagedBefore, await this.configLabels(session));
@@ -4159,6 +4278,7 @@ export class SessionManager {
       suggestKinds: session.suggestKinds,
       uiGroups: session.uiGroups,
       personaId: session.personaId,
+      helperModels: session.helperModels,
       /* A name the user did not type is still a name the sniff must not
          replace — which is why it is set here rather than left to the
          "New thread" default. */
@@ -4177,6 +4297,8 @@ export class SessionManager {
     /* A branch of a worktree thread is in the same worktree: its conversation
        names that cwd, and so do the files the fork point describes. */
     child.worktree = session.worktree;
+    // The agent's selectors are a process's, and the branch gets one of its own.
+    child.configChoices = { ...session.configChoices };
     this.sessions.set(child.id, child);
     serverEvents.invalidate({ key: "sessions" });
     // Before the bridge, for the same reason `create` does it this way: the
@@ -4188,9 +4310,11 @@ export class SessionManager {
     const childBridge = await this.start(child, profile, project, child.model || undefined, child.effort || undefined, {
       load: { acpSessionId: forkId },
       modeId: child.modeId ?? undefined,
+      ...(Object.keys(child.configChoices).length > 0 ? { configChoices: child.configChoices } : {}),
     });
     this.armDeadline(child);
     await childBridge.ready; // collapsed by `start` if it fails
+    childBridge.sayRefused();
     /* Drawn, not followed: the only thing the transcript needs to say about a
        branch is where it came from, said once, above the prefix it carries. */
     this.emit(child, {
@@ -4285,7 +4409,7 @@ export class SessionManager {
     id: string,
     text: string,
     peer?: Peer,
-    opts: { steer?: boolean; steerDelayMs?: number; attachmentIds?: string[]; forceLink?: boolean } = {},
+    opts: { steer?: boolean; steerDelayMs?: number; attachmentIds?: string[]; forceLink?: boolean; keepClosed?: boolean } = {},
   ): Promise<PromptReply> {
     const session = this.sessions.get(id);
     if (!session) throw new Error("this thread has no running agent");
@@ -4293,8 +4417,9 @@ export class SessionManager {
        a retired thread gives (it spawns again). Doing it here, before the
        spawn, so the revive's own checks and the row agree; a queue drain
        never reaches `prompt`, so a message queued before closing does not
-       reopen by itself. */
-    if (session.closedAt !== null) this.setClosed(id, false);
+       reopen by itself. `keepClosed` is the harness speaking (a signal's own
+       turn, a run's or a job's notice): nobody asked for the thread back. */
+    if (session.closedAt !== null && !opts.keepClosed) this.setClosed(id, false);
     let bridge = await this.whenSpawnable(session);
     /* Claimed before the turn starts, so a row exists to sweep against — and
        before the queue branch too, since a queued message's attachments are
@@ -4643,6 +4768,8 @@ export class SessionManager {
          turn held at a failure. */
       waiting: (s.bridge?.pending.size ?? 0) > 0,
       held: !!s.bridge?.paused && s.bridge.pausedReason === "error",
+      /* A held setting change is drawn as a queue row, but it is not a message. */
+      queued: s.queued + (s.bridge?.heldSteers().filter((row) => !row.setting).length ?? 0),
       /* A collapsed process keeps its bridge object (the generation token),
          so `exited` alone is the answer — but a thread mid-respawn has no
          bridge at all, and neither can take a prompt. */
@@ -5123,9 +5250,10 @@ export class SessionManager {
     cursor = 0,
     batch = false,
     window = false,
+    browserHost = false,
   ): Promise<string | null> {
     await this.ready;
-    return await this.socket.attach(id, ws, cursor, batch, window);
+    return await this.socket.attach(id, ws, cursor, batch, window, browserHost);
   }
 
   /** The attach bracket as an HTTP document — what a thread is opened with
@@ -5192,6 +5320,13 @@ function hasSpawnFields(staged: StagedConfig): boolean {
 function hasLinks(staged: StagedConfig): boolean {
   return staged.mcpServerIds !== undefined || staged.skillIds !== undefined || staged.commandIds !== undefined;
 }
+
+/** Everything a respawn may move on the row, as it stands. */
+function spawnSettings(session: Session) {
+  const { profileId, agentId, model, effort, modeId, configChoices, helperModels, suggestKinds, uiGroups, personaId, links } = session;
+  return { profileId, agentId, model, effort, modeId, configChoices, helperModels, suggestKinds, uiGroups, personaId, links };
+}
+type SpawnSettings = ReturnType<typeof spawnSettings>;
 
 function modelFor(session: Session, profile: Profile, model: string | undefined): string | undefined {
   if (!model) return model;

@@ -13,6 +13,7 @@ const { signalRoutes } = await import("../../src/routes/signals.js");
 const { SignalService } = await import("../../src/signals/service.js");
 const { agentDoorRoutes } = await import("../../src/signals/agent-door.js");
 const { derive } = await import("../../src/loopback-secret.js");
+const { buildHarnessRequest, findHarnessTool } = await import("../../src/harness-tools.js");
 
 const service = new SignalService(null, { capabilities: {} });
 const app = new Hono();
@@ -223,6 +224,38 @@ test("the assistant's tools: proposals stack on the live draft, apply through ed
   assert.equal(((await run("describe_node_type", { type: "agent.run" })) as { type: string }).type, "agent.run");
   // The copilot mode of the signals MCP server is gone: a thread no run spawned gets no door.
   assert.equal((await app.fetch(new Request(`http://local/sx/${derive("sx", "t1")}/t1/draft`, { method: "POST", body: "{}" }))).status, 404);
+});
+
+test("signals_delete: the harness operation deletes by slug, and needs force while a run is live", async () => {
+  const tool = findHarnessTool("signals_delete");
+  assert.ok(tool, "the catalog offers it");
+  assert.equal(tool.destructive, true);
+  const run = (args: Record<string, unknown>) => {
+    const request = buildHarnessRequest(tool, args);
+    return call(request.method, request.path, request.body);
+  };
+
+  const definition = {
+    triggers: [{ id: "manual", type: "manual" }],
+    nodes: [{ id: "ok", type: "ask", config: { kind: "approval", title: "Go?" } }],
+    edges: [],
+  };
+  const created = await call("POST", "/api/signals", { slug: "delete-me", name: "Delete me", definition, ...OWNER });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal((await call("POST", "/api/signals/delete-me/publish", { status: "active" })).status, 200);
+  const started = await call("POST", "/api/signals/delete-me/start", { subject: { type: "test", id: "1" } });
+  assert.equal(started.status, 201, JSON.stringify(started.body));
+
+  const refused = await run({ id: "delete-me" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.details.liveRuns, 1);
+  assert.equal((await call("GET", "/api/signals/delete-me")).status, 200, "a refusal leaves it there");
+
+  const forced = await run({ id: "delete-me", force: "1" });
+  assert.equal(forced.status, 200, JSON.stringify(forced.body));
+  assert.equal(forced.body.cancelled, 1);
+  assert.equal((await call("GET", "/api/signals/delete-me")).status, 404);
+  assert.equal((await run({ id: "delete-me" })).status, 404);
 });
 
 test("saved simulations: create, list, edit and delete a scenario per signal", async () => {

@@ -269,8 +269,16 @@ pub async fn attachment(server: &Server, id: &str) -> Option<(String, Vec<u8>)> 
 
 /// A picture from wherever it is kept, and what kind it says it is. The server's token stays home.
 pub async fn picture(url: String) -> Option<(String, Vec<u8>)> {
+    // A test asks nobody: even a refusal comes back on a thread its scheduler does not allow.
+    if cfg!(test) {
+        return None;
+    }
     let work = async move {
-        let response = client().get(url).send().await.ok().filter(|r| r.status().is_success())?;
+        let request = client().get(url);
+        // A browser would add the page's own cookies and say which page asks.
+        #[cfg(target_family = "wasm")]
+        let request = request.fetch_credentials_omit().fetch_referrer_policy("no-referrer");
+        let response = request.send().await.ok().filter(|r| r.status().is_success())?;
         let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
         let bytes = response.bytes().await.ok()?;
         (bytes.len() < 2_000_000).then(|| (kind, bytes.to_vec()))
@@ -342,6 +350,7 @@ pub enum WsEvent {
 
 enum WsCommand {
     Text(String),
+    Binary(Vec<u8>),
     Close,
 }
 
@@ -353,6 +362,10 @@ pub struct WsHandle {
 impl WsHandle {
     pub fn send(&self, text: String) -> bool {
         self.tx.unbounded_send(WsCommand::Text(text)).is_ok()
+    }
+
+    pub fn send_bytes(&self, bytes: Vec<u8>) -> bool {
+        self.tx.unbounded_send(WsCommand::Binary(bytes)).is_ok()
     }
 
     /// The next keep-alive. It goes nowhere if the socket is replaced first.
@@ -431,6 +444,12 @@ mod native {
                     command = commands.next() => match command {
                         Some(WsCommand::Text(text)) => {
                             if let Err(error) = write.send(Message::text(text)).await {
+                                reason = error.to_string();
+                                break;
+                            }
+                        }
+                        Some(WsCommand::Binary(bytes)) => {
+                            if let Err(error) = write.send(Message::binary(bytes)).await {
                                 reason = error.to_string();
                                 break;
                             }
@@ -529,6 +548,9 @@ mod web {
                 match futures::future::select(commands.next(), &mut done).await {
                     futures::future::Either::Left((Some(WsCommand::Text(text)), _)) => {
                         let _ = socket.send_with_str(&text);
+                    }
+                    futures::future::Either::Left((Some(WsCommand::Binary(bytes)), _)) => {
+                        let _ = socket.send_with_u8_array(&bytes);
                     }
                     futures::future::Either::Left((_, _)) => {
                         let _ = socket.close();

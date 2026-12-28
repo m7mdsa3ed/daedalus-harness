@@ -2,6 +2,10 @@
 //! reducer.ts: the server never interprets a `session/update`, so every client folds it, and the two
 //! folds have to agree. tests/fold.rs holds this one to snapshots written by the TypeScript one.
 
+mod part;
+
+pub use part::Part;
+
 use crate::wire::*;
 #[cfg(test)]
 use serde_json::Map;
@@ -124,11 +128,13 @@ pub struct Item {
     pub kind: Kind,
     /// Moves on every change, so a view can cache what it derived from the row.
     pub rev: u32,
+    /// It began before the part that is held (`fold/part.rs`).
+    pub borrowed: bool,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, kind: Kind) -> Self {
-        Self { id: id.into(), parent_id: None, at: None, started_at: None, ended_at: None, kind, rev: 0 }
+        Self { id: id.into(), parent_id: None, at: None, started_at: None, ended_at: None, kind, rev: 0, borrowed: false }
     }
     pub fn tool(&self) -> Option<&Tool> {
         if let Kind::Tool(tool) = &self.kind { Some(tool) } else { None }
@@ -187,10 +193,14 @@ pub struct Thread {
     pub ttft_ms: Option<i64>,
     pub calls: Vec<Value>,
     pub archived: bool,
-    /// When this thread's agent last came to the project's browser, and the tab it was on.
-    pub browser_tab: Option<(i64, Option<String>)>,
+    /// Where this thread's agent is in a browser, or an agent it gave work to.
+    pub browser: Option<ThreadBrowser>,
+    /// When the server last looked for an app that has a browser for this thread's agent.
+    pub browser_asked: Option<i64>,
     /// Moves when a row is added or removed, not when one is edited.
     pub shape: u64,
+    /// How much of it is held, when that is not all.
+    pub part: Option<Part>,
 }
 
 /// What rides beside an `update` event.
@@ -294,11 +304,16 @@ impl Thread {
         self.items.retain(keep);
         if self.items.len() != before {
             self.shape += 1;
-            self.tools.clear();
-            for (i, item) in self.items.iter().enumerate() {
-                if matches!(item.kind, Kind::Tool(_)) {
-                    self.tools.entry(item.id.clone()).or_insert(i);
-                }
+            self.index();
+        }
+    }
+
+    /// Where each call stands, after the rows moved.
+    fn index(&mut self) {
+        self.tools.clear();
+        for (i, item) in self.items.iter().enumerate() {
+            if matches!(item.kind, Kind::Tool(_)) {
+                self.tools.entry(item.id.clone()).or_insert(i);
             }
         }
     }
@@ -311,7 +326,7 @@ impl Thread {
     fn upsert(&mut self, mut item: Item) {
         match self.find(&item.id) {
             Some(i) => {
-                item.rev = self.items[i].rev + 1;
+                (item.rev, item.borrowed) = (self.items[i].rev + 1, self.items[i].borrowed);
                 self.items[i] = item;
             }
             None => self.push(item),
@@ -320,7 +335,8 @@ impl Thread {
 
     /// Where the previous step of this owner stopped: a step's own start when nothing stamped one.
     fn floor(&self, owner: &Option<String>) -> Option<i64> {
-        let item = self.items.iter().rev().find(|i| &i.parent_id == owner)?;
+        // One that is borrowed is from before what is held, and not the step before this one.
+        let item = self.items.iter().rev().find(|i| &i.parent_id == owner).filter(|i| !i.borrowed)?;
         item.ended_at.or(item.at).or(item.started_at)
     }
 
@@ -553,7 +569,13 @@ impl Thread {
                 self.staged = (!event["config"].is_null()).then(|| event["config"].clone());
                 self.staged_steer_at = event["steerAt"].as_i64();
             }
-            "browser_activity" => self.browser_tab = Some((now, text(&event["tabId"]))),
+            "browser_tab" => self.browser = event["browser"].is_object().then(|| read(&event["browser"])),
+            "browser_activity" => match text(&event["tabId"]) {
+                None => self.browser_asked = Some(now),
+                // A server that keeps it has said where already. An older one only ever says this.
+                Some(tab_id) if self.browser.as_ref().is_none_or(|b| b.tab_id != tab_id) => self.browser = Some(ThreadBrowser { tab_id, on: "server".into(), since: now, ..Default::default() }),
+                Some(_) => {}
+            },
             "ttft" => self.ttft_ms = event["ms"].as_i64(),
             "turn_changes" => {
                 if let Some(turn) = event["turn"]["turnId"].as_str() {
@@ -570,6 +592,7 @@ impl Thread {
                 self.shells = read_list(&event["shells"]);
                 self.goal = (!event["goal"].is_null()).then(|| read(&event["goal"]));
                 self.goal_actions = read_list(&event["goalActions"]);
+                self.browser = event["browser"].is_object().then(|| read(&event["browser"]));
                 if event["context"].is_object() {
                     self.context = Some(read(&event["context"]));
                 }
@@ -762,26 +785,29 @@ impl Thread {
                     ..Default::default()
                 };
                 apply_terminal(&mut tool.terminal, meta);
+                crate::tools::unwrap(&mut tool);
                 let mut ended = (!beside.history && settled(&status)).then_some(now);
                 tool.status = status;
                 let found = self.tools.get(&id).copied();
                 let mut started = now;
                 let mut parent = owner;
-                let mut rev = 0;
+                let (mut rev, mut borrowed) = (0, false);
                 if let Some(held) = found.map(|i| &self.items[i]) {
                     if let Kind::Tool(prev) = &held.kind {
                         tool.name = tool.name.take().or_else(|| prev.name.clone());
                         tool.waiting_since = prev.waiting_since;
                         tool.waited_ms = prev.waited_ms;
+                        // This one may leave out what the first said, and it is by its name that it is known.
+                        crate::tools::unwrap(&mut tool);
                     }
                     parent = parent.or_else(|| held.parent_id.clone());
                     started = held.started_at.unwrap_or(now);
                     ended = held.ended_at.or(ended);
-                    rev = held.rev + 1;
+                    (rev, borrowed) = (held.rev + 1, held.borrowed);
                 } else if let Some(end) = ended {
                     started = self.floor(&parent).filter(|f| *f <= end).unwrap_or(now);
                 }
-                let item = Item { id, parent_id: parent, at, started_at: Some(started), ended_at: ended, kind: Kind::Tool(Held::new(tool)), rev };
+                let item = Item { id, parent_id: parent, at, started_at: Some(started), ended_at: ended, kind: Kind::Tool(Held::new(tool)), rev, borrowed };
                 match found {
                     Some(i) => self.items[i] = item,
                     None => self.push(item),
@@ -814,6 +840,7 @@ impl Thread {
                     if let Some(locations) = update["locations"].as_array() {
                         tool.locations = locations.clone();
                     }
+                    crate::tools::unwrap(tool);
                     parent = parent_tool_id(&tool.meta);
                     if !beside.history && settled(&tool.status) {
                         self.items[i].ended_at.get_or_insert(now);
@@ -940,7 +967,8 @@ impl Thread {
             }
             "_daedalus/autonomy_answer" => {
                 let request = update["kind"].as_str().unwrap_or_default().to_string();
-                let id = text(&update["toolCallId"]).unwrap_or_else(|| format!("{request}:{}", self.items.len()));
+                // By a number of its own: a page counts its rows from the start again.
+                let id = text(&update["toolCallId"]).unwrap_or_else(|| self.mint(&request));
                 let mut item = Item::new(
                     format!("autonomy:{id}"),
                     Kind::Autonomy {

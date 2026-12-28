@@ -7,6 +7,7 @@ use super::{
     ink::{Code, Ink},
 };
 use crate::{
+    motion::{Glider, Ground},
     theme::{MONO, colors, mix, px},
     ui::{self, col, row},
 };
@@ -184,6 +185,7 @@ pub struct CodeBox {
     dark: Option<bool>,
     offered: Option<(Found, usize)>,
     scroll: ScrollHandle,
+    glider: Glider,
     asking: Task<()>,
     _heard: Subscription,
 }
@@ -217,7 +219,7 @@ impl CodeBox {
             }
             _ => {}
         });
-        Self { input, last: value.into(), said: std::rc::Rc::new(|_, _, _| {}), complete: None, single, lang: style.lang, dark: None, offered: None, scroll: ScrollHandle::new(), asking: Task::ready(()), _heard: heard }
+        Self { input, last: value.into(), said: std::rc::Rc::new(|_, _, _| {}), complete: None, single, lang: style.lang, dark: None, offered: None, scroll: ScrollHandle::new(), glider: Glider::default(), asking: Task::ready(()), _heard: heard }
     }
 
     fn paint(&mut self, now: &str, cx: &mut Context<Self>) {
@@ -362,7 +364,7 @@ pub fn code(key: impl Into<SharedString>, value: &str, style: Boxed, said: Said,
     let s = state.read(cx);
     let input = s.input.clone();
     let focused = input.focus_handle(cx).is_focused(window);
-    let list = s.offered.as_ref().filter(|_| focused).and_then(|(found, on)| Some(offered(&state, found, *on, input.read(cx).cursor_layout()?.0, &s.scroll, ink, window)));
+    let list = s.offered.as_ref().filter(|_| focused).and_then(|(found, on)| Some(offered(&state, found, *on, input.read(cx).cursor_layout()?.0, (&s.scroll, &s.glider), ink, window)));
     let on = |f: fn(&mut CodeBox, &mut Window, &mut Context<CodeBox>) -> bool| {
         let state = state.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -407,7 +409,7 @@ pub fn code(key: impl Into<SharedString>, value: &str, style: Boxed, said: Said,
         .into_any_element()
 }
 
-fn offered(state: &Entity<CodeBox>, found: &Found, on: usize, caret: Bounds<Pixels>, scroll: &ScrollHandle, ink: &Ink, window: &Window) -> AnyElement {
+fn offered(state: &Entity<CodeBox>, found: &Found, on: usize, caret: Bounds<Pixels>, (scroll, glider): (&ScrollHandle, &Glider), ink: &Ink, window: &Window) -> AnyElement {
     let c = ink.c;
     let above = caret.bottom() + px(262.) > window.viewport_size().height && caret.top() > px(262.);
     let at = if above { point(caret.left(), caret.top() - px(4.)) } else { point(caret.left(), caret.bottom() + px(4.)) };
@@ -427,11 +429,12 @@ fn offered(state: &Entity<CodeBox>, found: &Found, on: usize, caret: Bounds<Pixe
         let about = item.doc.clone();
         col()
             .id(("offer", n))
+            .relative()
             .flex_shrink_0()
             .px(px(8.))
             .py(px(4.))
             .cursor_pointer()
-            .when(n == on, |d| d.bg(ink.accent_soft))
+            .when(n == on, |d| d.child(glider.mark(n)))
             .on_mouse_move(move |_, _, cx| over.update(cx, |s, cx| if let Some((_, on)) = s.offered.as_mut().filter(|o| o.1 != n) {
                 *on = n;
                 cx.notify();
@@ -454,21 +457,16 @@ fn offered(state: &Entity<CodeBox>, found: &Found, on: usize, caret: Bounds<Pixe
     deferred(
         anchored().anchor(if above { Anchor::BottomLeft } else { Anchor::TopLeft }).snap_to_window_with_margin(px(8.)).position(at).child(
             div()
-                .id("offers")
                 .occlude()
+                .relative()
                 .w(px(330.))
-                .max_h(px(256.))
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .flex()
-                .flex_col()
-                .py(px(4.))
                 .rounded(px(9.))
                 .border_1()
                 .border_color(c.border)
                 .bg(c.popover)
                 .shadow(ui::shadow_float(&c))
-                .children(items),
+                .child(glider.ground(Ground::new(ink.accent_soft, 0.)))
+                .child(div().id("offers").max_h(px(254.)).overflow_y_scroll().track_scroll(scroll).flex().flex_col().py(px(4.)).children(items)),
         ),
     )
     .with_priority(3)

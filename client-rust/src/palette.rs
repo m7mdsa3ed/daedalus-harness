@@ -2,9 +2,9 @@
 
 use crate::theme::px;
 use crate::{
-    dock,
+    coming, dock,
     i,
-    prefs::{self, ThemeChoice},
+    prefs::{self, Steps, ThemeChoice},
     route::Route,
     store::store,
     theme::colors,
@@ -23,8 +23,8 @@ enum Act {
     Ask,
     NewThread(String),
     Theme(ThemeChoice),
+    Steps(Steps),
     Run(fn() -> Box<dyn Action>),
-    Refresh,
     Arrange(dock::Preset),
     KeepLayout,
     UseLayout(String),
@@ -79,6 +79,8 @@ pub struct Palette {
     glider: Glider,
     /// What the messages were last searched for. It trails the typing.
     deep: String,
+    /// What was said in the threads is still being looked through.
+    asking: bool,
     later: Option<Task<()>>,
 }
 
@@ -94,7 +96,7 @@ impl Palette {
             _ => {}
         })
         .detach();
-        let mut this = Self { input, selected: 0, found: Vec::new(), scroll: ScrollHandle::new(), glider: Glider::default(), deep: String::new(), later: None };
+        let mut this = Self { input, selected: 0, found: Vec::new(), scroll: ScrollHandle::new(), glider: Glider::default(), deep: String::new(), asking: false, later: None };
         cx.observe(&store(cx), |this, _, cx| this.search(cx)).detach();
         this.search(cx);
         this
@@ -109,15 +111,18 @@ impl Palette {
         let shared = store(cx);
         let s = shared.read(cx);
         let entry = |section, glyph, label: &str, detail: String, act| Entry { section, glyph, label: label.into(), detail, act, project: None };
-        let mut threads: Vec<&crate::wire::Session> = s.sessions.iter().filter(|s| s.is_listed() && s.deleted_at.is_none()).collect();
+        let mut threads: Vec<&crate::wire::Session> = s.sessions.iter().filter(|s| s.is_listed() && s.deleted_at.is_none() && s.closed_at.is_none()).collect();
         threads.sort_by_key(|s| std::cmp::Reverse(s.activity_at()));
         let mut all: Vec<Entry> = threads
             .into_iter()
             .map(|t| entry("Threads", i!("daedalus"), &t.title, format!("{} \u{b7} {}", s.project(&t.project_id).map_or("Other", |p| &p.name), ui::time::age(t.activity_at())), Act::Go(Route::Thread(t.id.clone()))))
             .collect();
         let mut said = Vec::new();
-        if needle.chars().count() >= 3 && needle == self.deep {
-            let answer = crate::pages::fetch(&format!("/api/search?q={}", crate::net::encode(&needle)), cx);
+        self.asking = needle.chars().count() >= 3;
+        if self.asking && needle == self.deep {
+            let path = format!("/api/search?q={}", crate::net::encode(&needle));
+            let answer = crate::pages::fetch(&path, cx);
+            self.asking = answer.is_none() && crate::pages::failed(&path, cx).is_none();
             for hit in answer.iter().flat_map(|v| v["results"].as_array().cloned().unwrap_or_default()).take(8) {
                 let text = |k: &str| hit[k].as_str().unwrap_or_default().to_string();
                 // The matched words come wrapped in marks no font draws, among markdown nobody needs here.
@@ -149,7 +154,9 @@ impl Palette {
             (i!("sun"), "Use the light theme", Act::Theme(ThemeChoice::Light)),
             (i!("moon"), "Use the dark theme", Act::Theme(ThemeChoice::Dark)),
             (i!("monitor"), "Follow the system theme", Act::Theme(ThemeChoice::System)),
-            (i!("refresh-cw"), "Refresh the thread list", Act::Refresh),
+            (i!("gallery-vertical-end"), "Draw steps as one strip", Act::Steps(Steps::Stage)),
+            (i!("rows-2"), "Draw steps as cards", Act::Steps(Steps::Cards)),
+            (i!("git-commit-horizontal"), "Draw steps on a timeline", Act::Steps(Steps::Timeline)),
         ] {
             all.push(entry("Commands", glyph, label, String::new(), act));
         }
@@ -214,8 +221,8 @@ impl Palette {
             Act::KeepLayout => crate::tabs::keep_layout(window, cx),
             Act::UseLayout(name) => dock::soon(window, cx, move |d, window, cx| d.use_layout(&name, window, cx)),
             Act::Theme(theme) => prefs::update(cx, |p| p.theme = theme),
+            Act::Steps(steps) => prefs::update(cx, |p| p.steps = steps),
             Act::Run(make) => window.dispatch_action(make(), cx),
-            Act::Refresh => store(cx).update(cx, |s, cx| s.refresh_sessions(cx)),
         });
     }
 
@@ -233,6 +240,7 @@ impl Render for Palette {
         let c = colors(cx);
         let mut last = "";
         let glider = self.glider.clone();
+        let heading = |words: &'static str, first: bool| div().px(px(12.)).pt(px(if first { 6. } else { 12. })).pb(px(5.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(words);
         let rows: Vec<AnyElement> = self
             .found
             .iter()
@@ -241,9 +249,12 @@ impl Render for Palette {
                 let head = (e.section != last).then_some(e.section);
                 last = e.section;
                 let on = n == self.selected;
+                // The messages stand over the last line, which is there for whatever is typed.
+                let asking = self.asking && e.section == "Ask";
                 col()
                     .flex_shrink_0()
-                    .when_some(head, |d, h| d.child(div().px(px(12.)).pt(px(if n == 0 { 6. } else { 12. })).pb(px(5.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(h)))
+                    .when(asking, |d| d.child(heading("Messages", n == 0)).children(coming::names("message-coming", 3, px(38.), &c)))
+                    .when_some(head, |d, h| d.child(heading(h, n == 0 && !asking)))
                     .child(
                         row()
                             .id(("entry", n))

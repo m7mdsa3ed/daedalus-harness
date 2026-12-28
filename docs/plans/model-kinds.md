@@ -250,8 +250,8 @@ The catalogue can hold a non-chat model and keep its `kind`/`wire` across a save
 - `modelsOfKind` / `chatModels` / `servesChat` (`client/src/lib/settings.ts`), so every thread-facing
   picker — the draft's, a started thread's, an ask-agent's — offers only chat models and a
   decision-only provider is never a thread's profile.
-- Two seeded presets models.dev cannot describe (`profile-presets.ts`, `seedModels`): TypeSafe/Jev
-  and DeepSeek FIM. They exist to *add* those rows, not to run them.
+- Three seeded presets models.dev cannot describe (`profile-presets.ts`, `seedModels`): Google Gemini
+  (decisions), TypeSafe/Jev and DeepSeek FIM. They exist to *add* those rows, not to run them.
 
 Deliberately **not** shipped, and removed from this slice after it was built: the `decisions` table
 and its CRUD, `decide.ts`'s System One adapters, `fim.ts` and `/api/fim`, the Settings › Decisions
@@ -271,7 +271,7 @@ is the truth about them. What exists for the decision lane is:
 - `server/src/decide.ts` — one call, an adapter per wire in `WIRES` (path, credential header, body):
   `systemone` at `/v1/systemone`, `systemone-gateway` at `/v1/decisions`, and `gemini` — Google's
   Decisions API (`gemini-decision-1`, Beta) at `/v1beta/decisions`, keyed by `x-goog-api-key`, with
-  the state sent as `input` (text only; a JSON state is one serialized string). A versioned-root URL
+  the state sent as `input` (a JSON state is one serialized string). A versioned-root URL
   rule that counts `/v1beta` and `/v1alpha` as versions, both response envelopes, a score answer's
   per-level `probabilities` kept out of `choice`, a Gemini `prompt_feedback` block said as the block,
   and the refusals. The decision lane's wires are read off `WIRES` (`DECISION_WIRES`).
@@ -281,8 +281,21 @@ is the truth about them. What exists for the decision lane is:
 - `pnpm test:decide` — a real local HTTP server asserting each wire's path, credential header and
   body, both envelopes, Gemini's typed answers, and the refusals.
 
-Still text only: Gemini's `input` also takes image, audio, video and PDF blocks, and TypeSafe's
-`assets` map takes images, but no attachment reaches a decision call yet.
+**Images reach a first-message decision** (`server/src/classify/images.ts`, feature `decisionImages`)
+when three things hold: the switch in Settings › AI is on (`GET/PUT /api/decision/images`, off by
+default, because a screenshot shows what its message does not say and a free tier may keep it), the
+model's row says `image` in `modalities`, and its wire has a place for one (`readsImages`). Gemini
+takes `image` blocks and `systemone-gateway` OpenRouter's `image_url` parts in `state`; `systemone`
+takes none, since TypeSafe (`assets` and an opt-in header), SubQ and Nace each spell it differently on
+that path. The first three are re-encoded as JPEG, 1280px on the longest side and without their EXIF,
+inside the call's own timeout. A message with few words or none is then asked about, by the questions
+whose model is shown the picture and no other; a shell line or a slash command never is. With any of
+the three missing the body is byte for byte what it was. Audio, video and PDF are not sent.
+
+**Fetch models finds decision models** (`provider-models.ts`). OpenRouter leaves them out of `/models`
+unless asked with `output_modalities=decisions`, and Google's native list (`/v1beta/models`, keyed by
+`x-goog-api-key`) marks them `createDecision`; both come back with `kind`, `wire` and `modalities` set.
+On Google's native root only those are listed, because no runtime here speaks that API to its chat models.
 
 Still open: the permission gate, the builtin `decide` MCP server, the `decisions` table and editor,
 and `/api/fim` beyond the composer.

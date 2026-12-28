@@ -72,6 +72,31 @@ pub const PROPS: &[(&str, &[&str])] = &[
     ("Image", &["src", "alt", "caption", "images"]),
 ];
 
+/// Names no longer taught that stored answers still use, with the signatures they had. `retired`
+/// turns a call of one into the components above, so nothing that draws has to know them.
+const RETIRED: &[(&str, &[&str])] = &[
+    ("Checks", &["items", "title"]),
+    ("Plan", &["title", "steps", "goal"]),
+    ("Steps", &["title", "steps"]),
+    ("Findings", &["items", "title"]),
+    ("Rows", &["items"]),
+    ("Timeline", &["items"]),
+    ("Stepper", &["stages", "current"]),
+    ("Compare", &["options"]),
+    ("KeyValue", &["items"]),
+    ("Glossary", &["items"]),
+    ("Section", &["title", "text"]),
+    ("Verdict", &["headline", "tone", "text", "facts"]),
+    ("EmptyState", &["text"]),
+    ("Panel", &["children", "title", "tone", "footer", "span"]),
+    ("Details", &["summary", "children", "open"]),
+    ("StatRow", &["stats"]),
+    ("Row", &["children", "align", "gap"]),
+    ("Spacer", &["size"]),
+    ("Diff", &["before", "after", "path"]),
+    ("Breakdown", &["items", "title"]),
+];
+
 fn lex(text: &str) -> Vec<Tok> {
     const OPS: &[&str] = &["==", "!=", ">=", "<=", "&&", "||", "=", ">", "<", "+", "-", "*", "/", "%", "!", "?", ":", ",", ".", "(", ")", "[", "]", "{", "}"];
     let chars: Vec<char> = text.chars().collect();
@@ -335,6 +360,111 @@ fn field(value: &Value, name: &str) -> Value {
     }
 }
 
+/// An object of the props that say something.
+fn object<const N: usize>(props: [(&str, Value); N]) -> Value {
+    props.into_iter().filter(|(_, v)| !v.is_null()).collect()
+}
+
+fn node<const N: usize>(name: &str, props: [(&str, Value); N]) -> Value {
+    let mut out = object(props);
+    out["$"] = json!(name);
+    out
+}
+
+/// The parts that say something as one run of words, or nothing when none does.
+fn joined(parts: &[String], between: &str) -> Value {
+    let parts: Vec<&str> = parts.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { Value::Null } else { json!(parts.join(between)) }
+}
+
+/// `Pros: a; b`, or nothing when the list is empty.
+fn labelled(label: &str, list: &Value) -> String {
+    let list: Vec<String> = list.as_array().into_iter().flatten().map(words).collect();
+    if list.is_empty() { String::new() } else { format!("{label}: {}", list.join("; ")) }
+}
+
+/// A call of a retired component, its props already named, as the components that took its place.
+fn retired(name: &str, p: &Value) -> Value {
+    let prop = |key: &str| p[key].clone();
+    let filled = |key: &str| Some(prop(key)).filter(|v| !words(v).is_empty()).unwrap_or_default();
+    // A row still being written may have no words yet.
+    let list = |key: &str, line: &dyn Fn(usize, &Value) -> Value| {
+        let lines: Vec<Value> = p[key].as_array().into_iter().flatten().enumerate().map(|(n, item)| line(n, item)).filter(|l| !words(&l["text"]).is_empty()).collect();
+        node("List", [("items", Value::Array(lines))])
+    };
+    let framed = |subtitle: Value, body: Value| node("Card", [("title", filled("title")), ("subtitle", subtitle), ("children", Value::Array(vec![body]))]);
+    match name {
+        "Checks" => framed(Value::Null, list("items", &|_, i| object([("text", i["name"].clone()), ("state", i["state"].clone()), ("meta", i["detail"].clone())]))),
+        "Plan" => framed(filled("goal"), list("steps", &|_, i| object([("text", i["text"].clone()), ("state", i["status"].clone()), ("meta", i["note"].clone())]))),
+        "Steps" => {
+            let mut steps = list("steps", &|_, i| object([("text", i["title"].clone()), ("meta", i["text"].clone()), ("code", i["code"].clone()), ("language", i["language"].clone())]));
+            steps["numbered"] = json!(true);
+            framed(Value::Null, steps)
+        }
+        "Findings" => framed(
+            Value::Null,
+            list("items", &|_, i| {
+                let tone = match words(&i["severity"]).to_lowercase().as_str() {
+                    "critical" | "high" => json!("error"),
+                    "medium" => json!("warn"),
+                    "low" => json!("info"),
+                    "info" => json!("neutral"),
+                    _ => Value::Null,
+                };
+                let fix = Some(words(&i["fix"])).filter(|f| !f.is_empty()).map_or(String::new(), |f| format!("Fix: {f}"));
+                object([("text", i["title"].clone()), ("state", i["severity"].clone()), ("tone", tone), ("meta", joined(&[words(&i["location"]), words(&i["text"]), fix], " - "))])
+            }),
+        ),
+        "Rows" => list("items", &|_, i| object([("text", i["title"].clone()), ("state", i["status"].clone()), ("tone", i["tone"].clone()), ("meta", joined(&[words(&i["meta"]), words(&i["text"])], " - ")), ("href", i["href"].clone())])),
+        "Timeline" => list("items", &|_, i| object([("text", i["title"].clone()), ("state", i["status"].clone()), ("meta", joined(&[words(&i["time"]), words(&i["text"])], " - "))])),
+        "Stepper" => {
+            // Stages are counted from one.
+            let at = num(&p["current"]).unwrap_or(0.).round();
+            list("stages", &|n, stage| {
+                let n = (n + 1) as f64;
+                object([("text", stage.clone()), ("state", json!(if n < at { "done" } else if n == at { "active" } else { "pending" }))])
+            })
+        }
+        "Compare" => list("options", &|_, i| object([("text", i["name"].clone()), ("state", i["verdict"].clone()), ("meta", joined(&[labelled("Pros", &i["pros"]), labelled("Cons", &i["cons"])], " - "))])),
+        "KeyValue" => list("items", &|_, i| object([("text", i["key"].clone()), ("meta", i["value"].clone())])),
+        "Glossary" => list("items", &|_, i| object([("text", i["term"].clone()), ("meta", i["definition"].clone())])),
+        "Section" => {
+            let mut children = vec![node("Heading", [("text", prop("title")), ("level", json!(2))])];
+            children.extend(Some(filled("text")).filter(|t| !t.is_null()).map(|t| node("Text", [("text", t)])));
+            node("Stack", [("children", Value::Array(children))])
+        }
+        "Verdict" => {
+            let mut said = vec![words(&p["text"])];
+            said.extend(p["facts"].as_array().into_iter().flatten().map(words));
+            node("Callout", [("title", prop("headline")), ("tone", prop("tone")), ("lead", json!(true)), ("text", joined(&said, " \u{b7} "))])
+        }
+        "EmptyState" => node("Callout", [("text", prop("text")), ("tone", json!("neutral"))]),
+        "Panel" => node("Card", [("title", filled("title")), ("children", prop("children")), ("tone", prop("tone")), ("footer", prop("footer")), ("span", prop("span"))]),
+        "Details" => node("Accordion", [("items", Value::Array(vec![object([("title", prop("summary")), ("children", prop("children")), ("open", prop("open"))])]))]),
+        "StatRow" => {
+            let count = p["stats"].as_array().map_or(0, Vec::len);
+            node("Grid", [("children", prop("stats")), ("columns", json!(count.clamp(1, 4))), ("phone", json!(2))])
+        }
+        "Row" => node("Stack", [("children", prop("children")), ("direction", json!("row")), ("align", prop("align")), ("gap", prop("gap"))]),
+        "Diff" => {
+            let signed = |key: &str, sign: &str| words(&p[key]).split('\n').map(|line| format!("{sign}{line}")).collect::<Vec<_>>().join("\n");
+            let mut text = format!("{}\n{}", signed("before", "-"), signed("after", "+"));
+            // Text that holds a hunk's header is read as a patch, which draws nothing before its first one.
+            if text.contains("@@ -") {
+                text.insert_str(0, "@@ -1 +1 @@\n");
+            }
+            node("Code", [("text", json!(text)), ("language", json!("diff")), ("title", prop("path"))])
+        }
+        "Breakdown" => {
+            let column = |key: &str| Value::Array(p["items"].as_array().into_iter().flatten().map(|i| i[key].clone()).collect());
+            let name = if p["title"].is_null() { json!("Value") } else { prop("title") };
+            node("Chart", [("kind", json!("bar")), ("labels", column("label")), ("series", json!([{"name": name, "values": column("value")}])), ("title", prop("title"))])
+        }
+        // A Spacer draws nothing.
+        _ => Value::Null,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     statements: HashMap<String, Expr>,
@@ -463,7 +593,8 @@ impl Eval<'_> {
     }
 
     fn component(&mut self, name: &str, args: &[(Option<String>, Expr)]) -> Value {
-        let Some((_, props)) = PROPS.iter().find(|(n, _)| *n == name) else { return Value::Null };
+        let current = PROPS.iter().find(|(n, _)| *n == name);
+        let Some((_, props)) = current.or_else(|| RETIRED.iter().find(|(n, _)| *n == name)) else { return Value::Null };
         let mut out = Map::new();
         out.insert("$".into(), json!(name));
         let mut at = 0;
@@ -482,7 +613,8 @@ impl Eval<'_> {
             }
             out.insert((*prop).into(), self.eval(expr));
         }
-        Value::Object(out)
+        let out = Value::Object(out);
+        if current.is_some() { out } else { retired(name, &out) }
     }
 
     fn builtin(&mut self, name: &str, args: &[Expr]) -> Value {
@@ -586,11 +718,17 @@ impl Eval<'_> {
 pub enum Part {
     Prose(String),
     View { code: String, open: bool },
+    /// The object or list that a `json` or unnamed fence held.
+    Data(Value),
     /// `suggest-prompts` and its siblings, by what they suggest. `suggest` draws them, under the turn.
     Suggest { kind: String, lines: Vec<String> },
 }
 
 pub fn split(text: &str) -> Vec<Part> {
+    // An answer that is nothing but data, as a worker asked for a shape gives it.
+    if let Ok(value @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str::<Value>(text.trim()) {
+        return vec![Part::Data(value)];
+    }
     let mut out: Vec<Part> = Vec::new();
     let mut prose = String::new();
     let mut lines = text.split_inclusive('\n').peekable();
@@ -611,6 +749,30 @@ pub fn split(text: &str) -> Vec<Part> {
                 other = None;
             }
             prose.push_str(line);
+            continue;
+        }
+        // Data gets a card of its own. One that is unfinished, unreadable or set into a list stays code.
+        if ticks >= 3 && matches!(info, "json" | "") && line.starts_with('`') {
+            let mut block = line.to_string();
+            let mut code = String::new();
+            for line in lines.by_ref() {
+                block.push_str(line);
+                let bare = line.trim();
+                if bare.len() >= ticks && bare.chars().all(|c| c == '`') {
+                    match serde_json::from_str::<Value>(&code) {
+                        Ok(value @ (Value::Object(_) | Value::Array(_))) => {
+                            flush(&mut prose, &mut out);
+                            out.push(Part::Data(value));
+                            block.clear();
+                        }
+                        _ => {}
+                    }
+                    code.clear();
+                    break;
+                }
+                code.push_str(line);
+            }
+            prose.push_str(&block);
             continue;
         }
         let view = matches!(info, "openui-lang" | "openui" | "ui-lang");
@@ -672,6 +834,101 @@ mod tests {
     }
 
     #[test]
+    fn every_retired_name_still_draws() {
+        let calls = [
+            ("Checks", r#"[{name: "a"}]"#),
+            ("Plan", r#""t", [{text: "a", status: "done"}], "goal""#),
+            ("Steps", r#""t", [{title: "a", code: "ls", language: "bash"}]"#),
+            ("Findings", r#"[{title: "a"}]"#),
+            ("Rows", r#"[{title: "a", meta: "m", text: "t"}]"#),
+            ("Timeline", r#"[{title: "a", time: "9:00"}]"#),
+            ("Stepper", r#"["a", "b"], 1"#),
+            ("Compare", r#"[{name: "a", pros: ["x", "y"], cons: ["z"]}]"#),
+            ("KeyValue", r#"[{key: "a", value: "b"}]"#),
+            ("Glossary", r#"[{term: "a", definition: "b"}]"#),
+            ("Section", r#""t", "x""#),
+            ("Verdict", r#""h""#),
+            ("EmptyState", r#""x""#),
+            ("Panel", r#"[Text("x")], "t", "warn", "f", 2"#),
+            ("Details", r#""s", [Text("x")], true"#),
+            ("StatRow", r#"[Stat("a", "1"), Stat("b", "2")]"#),
+            ("Row", r#"[Text("x")], "between", "sm""#),
+            ("Spacer", r#""sm""#),
+            ("Diff", r#""a", "b""#),
+            ("Breakdown", r#"[{label: "a", value: 1}]"#),
+        ];
+        assert_eq!(calls.map(|c| c.0).to_vec(), RETIRED.iter().map(|r| r.0).collect::<Vec<_>>());
+        for (name, args) in calls {
+            assert!(!PROPS.iter().any(|(n, _)| *n == name), "{name} is taught again");
+            let tree = root(&format!("root = {name}({args})"));
+            if name == "Spacer" {
+                assert_eq!(tree, Value::Null);
+            } else {
+                assert!(PROPS.iter().any(|(n, _)| tree["$"] == *n), "{name}: {tree}");
+            }
+            // Nor does one that has only begun, or was given the wrong kind of thing, stop the rest.
+            for args in ["", "null, null, null", "1, 2, 3", "[1, null, \"a\", {", "\"a\", \"b\", \"c\""] {
+                assert_eq!(root(&format!("root = Stack([Text(\"x\"), late])\nlate = {name}({args}"))["children"][0]["text"], "x");
+            }
+        }
+        assert_eq!(root("root = Unheard([\"a\"])"), Value::Null);
+    }
+
+    #[test]
+    fn retired_checks_inside_tabs_are_a_card_of_rows() {
+        let tree = root(r#"root = Tabs([{label: "CI", children: [Checks([{name: "Build", state: "pass", detail: "2m"}, {name: "Lint"}, {}], "Run"), Checks([{name: "Unit"}])]}])"#);
+        let kids = &tree["tabs"][0]["children"];
+        assert_eq!(kids[0], json!({"$": "Card", "title": "Run", "children": [{"$": "List", "items": [{"text": "Build", "state": "pass", "meta": "2m"}, {"text": "Lint"}]}]}));
+        assert_eq!(kids[1], json!({"$": "Card", "children": [{"$": "List", "items": [{"text": "Unit"}]}]}));
+        assert_eq!(root(r#"root = Checks(title="Run", items=[{name: "Build", state: "pass", detail: "2m"}, {name: "Lint"}])"#), kids[0]);
+    }
+
+    #[test]
+    fn retired_findings_are_toned_by_severity() {
+        let tree = root(r#"root = Findings([{title: "a", severity: "Critical", location: "x.rs:1", text: "Leaks", fix: "Close it"}, {title: "b", severity: "high"}, {title: "c", severity: "medium", fix: "Wait"}, {title: "d", severity: "low"}, {title: "e", severity: "info"}, {title: "f", severity: "odd"}, {title: "g"}], "Review")"#);
+        assert_eq!(tree["title"], "Review");
+        assert_eq!(
+            tree["children"][0]["items"],
+            json!([
+                {"text": "a", "state": "Critical", "tone": "error", "meta": "x.rs:1 - Leaks - Fix: Close it"},
+                {"text": "b", "state": "high", "tone": "error"},
+                {"text": "c", "state": "medium", "tone": "warn", "meta": "Fix: Wait"},
+                {"text": "d", "state": "low", "tone": "info"},
+                {"text": "e", "state": "info", "tone": "neutral"},
+                {"text": "f", "state": "odd"},
+                {"text": "g"},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_retired_stepper_counts_from_one() {
+        let states = |text: &str| root(text)["items"].as_array().unwrap().iter().map(|i| words(&i["state"])).collect::<Vec<_>>();
+        assert_eq!(root(r#"root = Stepper(["Plan", "Build", "Ship"], 2)"#), json!({"$": "List", "items": [{"text": "Plan", "state": "done"}, {"text": "Build", "state": "active"}, {"text": "Ship", "state": "pending"}]}));
+        assert_eq!(states(r#"root = Stepper(["a", "b"], 3)"#), ["done", "done"]);
+        assert_eq!(states(r#"root = Stepper(["a", "b"]"#), ["pending", "pending"]);
+    }
+
+    #[test]
+    fn a_retired_verdict_leads_with_its_headline() {
+        assert_eq!(root(r#"root = Verdict("Ship it", "success", "All green", ["12 passed", "0 failed"])"#), json!({"$": "Callout", "title": "Ship it", "tone": "success", "lead": true, "text": "All green \u{b7} 12 passed \u{b7} 0 failed"}));
+        assert_eq!(root(r#"root = Verdict(headline="Ship it")"#), json!({"$": "Callout", "title": "Ship it", "lead": true}));
+    }
+
+    #[test]
+    fn a_retired_diff_is_signed_line_by_line() {
+        assert_eq!(root(r#"root = Diff("a\nb", "c", "x.rs")"#), json!({"$": "Code", "text": "-a\n-b\n+c", "language": "diff", "title": "x.rs"}));
+        assert_eq!(root(r#"root = Diff("@@ -1 +1 @@", "c")"#)["text"], "@@ -1 +1 @@\n-@@ -1 +1 @@\n+c");
+    }
+
+    #[test]
+    fn a_retired_breakdown_is_a_bar_chart() {
+        assert_eq!(root(r#"root = Breakdown([{label: "Input", value: 3}, {label: "Output", value: 1.5}], "Tokens")"#), json!({"$": "Chart", "kind": "bar", "labels": ["Input", "Output"], "series": [{"name": "Tokens", "values": [3, 1.5]}], "title": "Tokens"}));
+        let bare = root(r#"root = Breakdown([{label: "a", value: 1}])"#);
+        assert_eq!((&bare["series"][0]["name"], &bare["title"]), (&json!("Value"), &Value::Null));
+    }
+
+    #[test]
     fn functions_compose_and_variables_rule() {
         let text = "$min = 2\nrows = [{n: 1, k: \"a\"}, {n: 3, k: \"b\"}, {n: 5, k: \"c\"}]\nshown = @Filter(rows, \"n\", \">=\", $min)\nroot = Stack([Text(\"\" + @Count(shown) + \" of \" + @Sum(rows.n)), Stack(@Each(shown, \"r\", Text(r.k))), Slider(\"m\", 0, 5, 1, $min)])";
         let program = Program::parse(text);
@@ -700,6 +957,15 @@ mod tests {
     fn actions_say_what_they_do() {
         let tree = root("root = Button(\"Go\", Action([@Set($x, 1), @ToAssistant(\"Do it\"), @Reset($x, $y)]))");
         assert_eq!(tree["action"], json!([{"$do": "set", "name": "x", "value": 1}, {"$do": "say", "text": "Do it"}, {"$do": "reset", "names": ["x", "y"]}]));
+    }
+
+    #[test]
+    fn a_finished_json_fence_is_data() {
+        assert_eq!(split("Said:\n```json\n{\"a\":1}\n```\nDone."), vec![Part::Prose("Said:".into()), Part::Data(json!({"a": 1})), Part::Prose("Done.".into())]);
+        assert_eq!(split(" {\"a\": []}\n"), vec![Part::Data(json!({"a": []}))]);
+        for code in ["```json\n{\"a\":", "```json\n{a}\n```", "```json\n3\n```", "- x\n  ```json\n  {}\n  ```"] {
+            assert_eq!(split(code), vec![Part::Prose(code.into())]);
+        }
     }
 
     #[test]

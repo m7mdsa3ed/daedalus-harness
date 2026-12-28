@@ -50,7 +50,7 @@ echo "✓ git, node $(node -v), pnpm $(pnpm -v)"
 
 # ── 2. Dependencies and builds ───────────────────────────────────────────────
 step "Installing and building"
-"$ROOT/build.sh" --install all
+"$ROOT/scripts/build.sh" --install all
 
 # ── 3. Bootstrap config: the token, and where to bind ────────────────────────
 # data/config.json is the server's bootstrap file (token, host, port, database

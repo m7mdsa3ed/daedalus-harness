@@ -137,6 +137,9 @@ pub struct TouchEvent {
 }
 
 impl Sealed for TouchEvent {}
+/// Not in upstream: a touch is offered to listeners before gestures are made of it
+/// (`Window::on_mouse_event`). One that prevents the default keeps it.
+impl MouseEvent for TouchEvent {}
 impl InputEvent for TouchEvent {
     fn to_platform_input(self) -> PlatformInput {
         PlatformInput::Touch(self)

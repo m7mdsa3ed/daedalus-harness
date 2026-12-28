@@ -129,7 +129,7 @@ struct Derived {
 impl EventEmitter<Cue> for Builder {}
 
 const COPIED: &str = "wf_copied_step";
-const NODE_TYPES: &str = "/api/signals/node-types";
+pub const NODE_TYPES: &str = "/api/signals/node-types";
 pub const CATALOG: &str = "/api/signals/catalog";
 pub const META: &str = "/api/signals/meta";
 pub const SERVERS: &str = "/api/mcp-servers";
@@ -249,7 +249,8 @@ impl Builder {
         }
         self.arrange_once(cx);
         self.follow_run(cx);
-        if changed {
+        // What is not here yet may just have failed, and the page says so.
+        if changed || !self.ready() {
             cx.notify();
         }
     }

@@ -6,10 +6,12 @@ use super::{
     data::{self, Scope},
     editor::{Edited, Editor},
     fields::*,
-    model::{self, Task},
+    model::{self, Check, Task},
+    walk::{Act, Walk},
 };
 use crate::{
-    float::{From, Item},
+    coming,
+    float::{self, From, Item},
     i,
     pages::{failed, fetch},
     route::Route,
@@ -48,9 +50,49 @@ pub struct Detail {
     /// How far the page is down, and how tall the facts beside it are: they stay where they are as it moves.
     scroll: ScrollHandle,
     facts: Rc<std::cell::Cell<f32>>,
+    /// What the arrows go along: its steps, its parts, the threads on it, its links and what has been said.
+    steps: Walk,
+    under: Walk,
+    ran: Walk,
+    tied: Walk,
+    said: Walk,
+    /// What the name has the keyboard with while it is only read.
+    named: FocusHandle,
 }
 
 const HINT: &str = "Add a description\u{2026}";
+
+pub fn copy_link(task: &Task, scope: &Scope, cx: &mut App) {
+    let path = format!("/board/{}?task={}", scope.board.id, task.id);
+    let base = crate::platform::origin().or_else(|| store(cx).read(cx).server().map(|s| s.url.clone())).unwrap_or_default();
+    cx.write_to_clipboard(ClipboardItem::new_string(format!("{base}{path}")));
+    data::say(Tone::Success, &format!("Copied a link to {}", task.key(&scope.board.key)), cx);
+}
+
+/// What goes with a task that is deleted.
+pub fn loses(task: &Task, scope: &Scope) -> String {
+    let under = scope.children(&task.id);
+    if under > 0 { format!("Its checklist, comments and history go with it, and its {under} {} detached. This cannot be undone.", if under == 1 { "child is" } else { "children are" }) } else { "Its checklist, comments and history go with it. This cannot be undone.".into() }
+}
+
+/// A step by what it is. One the server has not named yet is known by its place.
+fn step_id(n: usize, step: &Check) -> String {
+    if step.id.is_empty() { format!("step-{n}") } else { step.id.clone() }
+}
+
+/// The steps with one of them ticked, or not any more. Both travel: the server lets the status win over the box.
+fn turned(task: &Task, n: usize) -> Vec<Check> {
+    let mut steps = task.checklist.clone();
+    let ticked = steps[n].state() == "completed";
+    (steps[n].done, steps[n].status) = (!ticked, Some(if ticked { "pending" } else { "completed" }.into()));
+    steps
+}
+
+fn without(task: &Task, n: usize) -> Vec<Check> {
+    let mut steps = task.checklist.clone();
+    steps.remove(n);
+    steps
+}
 
 impl Detail {
     pub fn new(board: WeakEntity<Board>, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -62,7 +104,7 @@ impl Detail {
             _ => {}
         })
         .detach();
-        Self { board, id, title: None, editor: None, unsaved: None, saving: None, adder: Default::default(), comment, editing: None, link: "relates".into(), history: false, more: None, customs: HashMap::new(), error: None, wide: Rc::new(std::cell::Cell::new(0.)), scroll: ScrollHandle::new(), facts: Default::default() }
+        Self { board, id, title: None, editor: None, unsaved: None, saving: None, adder: Default::default(), comment, editing: None, link: "relates".into(), history: false, more: None, customs: HashMap::new(), error: None, wide: Rc::new(std::cell::Cell::new(0.)), scroll: ScrollHandle::new(), facts: Default::default(), steps: Walk::new(cx), under: Walk::new(cx), ran: Walk::new(cx), tied: Walk::new(cx), said: Walk::new(cx), named: cx.focus_handle().tab_stop(true) }
     }
 
     pub fn turn_to(&mut self, id: String, _: &mut Window, cx: &mut Context<Self>) {
@@ -141,9 +183,12 @@ impl Detail {
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.task(cx) else { return };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(task.title.clone()));
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.keep_name(cx);
+            }
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                window.focus(&this.named, cx);
             }
         })
         .detach();
@@ -162,17 +207,31 @@ impl Detail {
         data::send("POST", format!("/api/tasks/{}/comments", self.id), Some(json!({"body": body})), "Couldn't post the comment", cx);
     }
 
-    fn copy_link(task: &Task, scope: &Scope, cx: &mut App) {
-        let path = format!("/board/{}?task={}", scope.board.id, task.id);
-        let base = crate::platform::origin().or_else(|| store(cx).read(cx).server().map(|s| s.url.clone())).unwrap_or_default();
-        cx.write_to_clipboard(ClipboardItem::new_string(format!("{base}{path}")));
-        data::say(Tone::Success, &format!("Copied a link to {}", task.key(&scope.board.key)), cx);
+    /// Tick a step or take the tick off, or take the step away.
+    fn step(&mut self, id: &str, drop: bool, cx: &mut Context<Self>) {
+        let Some(task) = self.task(cx) else { return };
+        if let Some(n) = task.checklist.iter().enumerate().position(|(n, s)| step_id(n, s) == id) {
+            self.patch(json!({"checklist": if drop { without(&task, n) } else { turned(&task, n) }}), cx);
+        }
+    }
+
+    /// Write in a comment again.
+    fn edit(&mut self, id: String, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 16).default_value(words));
+        let own = input.clone();
+        window.defer(cx, move |window, cx| own.update(cx, |i, cx| i.focus(window, cx)));
+        self.editing = Some((id, input));
+        cx.notify();
+    }
+
+    fn visit(&mut self, thread: String, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        window.defer(cx, move |window, cx| crate::dock::navigate(Route::Thread(thread), fresh, window, cx));
     }
 
     fn remove(&mut self, task: &Task, scope: &Scope, window: &mut Window, cx: &mut Context<Self>) {
         let named = task.key(&scope.board.key);
-        let under = scope.children(&task.id);
-        let detail = if under > 0 { format!("Its checklist, comments and history go with it, and its {under} {} detached. This cannot be undone.", if under == 1 { "child is" } else { "children are" }) } else { "Its checklist, comments and history go with it. This cannot be undone.".into() };
+        let detail = loses(task, scope);
         let (id, board) = (task.id.clone(), self.board.clone());
         confirm(format!("Delete {named}?"), detail, "Delete", window, cx, move |window, cx| {
             let call = data::ask("DELETE", format!("/api/tasks/{id}"), None, cx);
@@ -225,7 +284,7 @@ impl Detail {
         match def.kind.as_str() {
             "checkbox" => {
                 let on = value == true;
-                row().h(px(32.)).px(px(8.)).child(div().id(name).role(Role::CheckBox).cursor_pointer().child(tick(on, c)).on_click(move |_, _, cx| keep(json!(!on), cx))).into_any_element()
+                row().h(px(32.)).px(px(8.)).child(stop(div().id(name), c).role(Role::CheckBox).aria_label(def.name.clone()).rounded(px(5.)).cursor_pointer().child(tick(on, c)).on_click(move |_, _, cx| keep(json!(!on), cx))).into_any_element()
             }
             "select" => {
                 let now = value.as_str().unwrap_or_default().to_string();
@@ -310,7 +369,7 @@ impl Detail {
             .w_full()
             .child(first)
             .when(!wide, |d| {
-                d.child(row().id("more-properties").h(px(32.)).mt(px(4.)).px(px(8.)).gap(px(6.)).rounded(px(9.)).cursor_pointer().text_size(px(13.)).text_color(c.muted_fg).hover(|s| s.bg(c.lift)).child(icon(if open { i!("chevron-up") } else { i!("chevron-down") }, 15., c.muted_fg)).child(if open { "Fewer properties".to_string() } else { format!("{count} more properties") }).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(stop(row().id("more-properties"), c).h(px(32.)).mt(px(4.)).px(px(8.)).gap(px(6.)).rounded(px(9.)).cursor_pointer().text_size(px(13.)).text_color(c.muted_fg).hover(|s| s.bg(c.lift)).child(icon(if open { i!("chevron-up") } else { i!("chevron-down") }, 15., c.muted_fg)).child(if open { "Fewer properties".to_string() } else { format!("{count} more properties") }).on_click(cx.listener(move |this, _, _, cx| {
                     this.more = Some(!open);
                     cx.notify();
                 })))
@@ -328,7 +387,7 @@ impl Detail {
         col().w_full().gap(px(10.)).child(row().w_full().px(px(4.)).gap(px(8.)).child(div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(name.into())).when_some(number, |d, n| d.child(count(n.to_string(), c))).child(div().flex_1()).children(action)).child(body)
     }
 
-    fn checklist(&self, task: &Task, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn checklist(&self, task: &Task, c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (done, total, active) = task.progress();
         let lines: Vec<AnyElement> = task
             .checklist
@@ -336,26 +395,41 @@ impl Detail {
             .enumerate()
             .map(|(n, step)| {
                 let (ticked, now) = (step.state() == "completed", step.state() == "in_progress");
-                let mut turned = task.checklist.clone();
-                // Both travel: the server lets the status win over the box.
-                (turned[n].done, turned[n].status) = (!ticked, Some(if ticked { "pending" } else { "completed" }.into()));
-                let mut without = task.checklist.clone();
-                without.remove(n);
-                row()
+                let (turned, without) = (turned(task, n), without(task, n));
+                // One whose todo has just been removed is drawn as the server will keep it: on its own.
+                let under = step.parent_id.as_ref().is_some_and(|parent| task.checklist.iter().any(|s| &s.id == parent));
+                self.steps.row(&step_id(n, step), row(), c, window)
                     .group("step")
                     .w_full()
                     .min_h(px(32.))
                     .px(px(4.))
+                    .when(under, |d| d.pl(px(28.)))
                     .gap(px(8.))
                     .rounded(px(9.))
                     .hover(|s| s.bg(c.hover))
                     .child(div().id(("step", n)).role(Role::CheckBox).aria_label(step.text.clone()).cursor_pointer().child(tick(ticked, c)).on_click(cx.listener(move |this, _, _, cx| this.patch(json!({"checklist": turned}), cx))))
                     .when(now, |d| d.child(ui::beat(("now", n), 6., c.primary)))
                     .child(div().flex_1().min_w_0().text_size(px(13.5)).when(ticked, |d| d.text_color(c.muted_fg).line_through()).when(now, |d| d.font_weight(FontWeight::MEDIUM)).child(step.text.clone()))
-                    .child(div().opacity(ui::resting()).group_hover("step", |s| s.opacity(1.)).child(key(("step-off", n), i!("x"), "Remove item").dim(Dim::Xs).on_click(cx.listener(move |this, _, _, cx| this.patch(json!({"checklist": without}), cx)))))
+                    .child(div().opacity(ui::resting()).group_hover("step", |s| s.opacity(1.)).child(key(("step-off", n), i!("x"), "Remove item").dim(Dim::Xs).skip().on_click(cx.listener(move |this, _, _, cx| this.patch(json!({"checklist": without}), cx)))))
                     .into_any_element()
             })
             .collect();
+        let (this, walk) = (cx.entity(), self.steps.clone());
+        let list = self.steps.list(task.checklist.iter().enumerate().map(|(n, s)| step_id(n, s)).collect(), col().w_full().gap(px(2.)), Some(&self.scroll), window, move |act, id, window, cx| {
+            match act {
+                Act::Open | Act::Pick { .. } | Act::Drop => this.update(cx, |d, cx| d.step(id, act == Act::Drop, cx)),
+                Act::Menu => {
+                    let (this, id, at) = (this.clone(), id.to_string(), walk.place(id));
+                    float::menu_by_key(at, Rc::new(move |menu, _, _| {
+                        let (turn, drop) = ((this.clone(), id.clone()), (this.clone(), id.clone()));
+                        menu.width(200.).item(Item::new("Tick or untick").glyph(i!("check")).on_click(move |_, _, cx| turn.0.update(cx, |d, cx| d.step(&turn.1, false, cx)))).item(Item::new("Remove item").glyph(i!("trash")).danger().on_click(move |_, _, cx| drop.0.update(cx, |d, cx| d.step(&drop.1, true, cx))))
+                    }), window, cx)
+                }
+                _ => return false,
+            }
+            true
+        });
+        let any = total > 0 || self.steps.focused(window);
         let said = if active > 0 { format!("{done}/{total} \u{b7} {active} in progress") } else { format!("{done}/{total}") };
         let own = task.checklist.clone();
         let add = card::adder(&self.adder, |d: &mut Self| &mut d.adder, "step", "Add item", "Add a checklist item\u{2026}", c, cx, move |this, text, _, cx| {
@@ -365,10 +439,10 @@ impl Detail {
             steps.iter_mut().filter(|s| s["id"].as_str().is_some_and(|id| id.is_empty() || id.starts_with("pending-"))).for_each(|s| drop(s.as_object_mut().map(|s| s.remove("id"))));
             this.patch(json!({"checklist": steps}), cx)
         });
-        Self::block("Checklist", None, (total > 0).then(|| count(said, c).into_any_element()), c, col().w_full().gap(px(2.)).when(total > 0, |d| d.child(div().px(px(4.)).pb(px(6.)).child(bar(done as f32 / total as f32, 6., c)))).children(lines).child(add)).into_any_element()
+        Self::block("Checklist", None, (total > 0).then(|| count(said, c).into_any_element()), c, col().w_full().gap(px(2.)).when(total > 0, |d| d.child(div().px(px(4.)).pb(px(6.)).child(bar(done as f32 / total as f32, 6., c)))).when(any, |d| d.child(list.children(lines))).child(add)).into_any_element()
     }
 
-    fn parts(&self, task: &Task, scope: &Rc<Scope>, wide: f32, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn parts(&self, task: &Task, scope: &Rc<Scope>, wide: f32, c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut parts: Vec<&Task> = scope.tasks.iter().filter(|t| t.parent_id.as_ref() == Some(&task.id)).collect();
         parts.sort_by_key(|t| t.number);
         let epic = task.kind == "epic";
@@ -377,8 +451,15 @@ impl Detail {
             .map(|t| {
                 let (id, own) = (t.id.clone(), t.id.clone());
                 let status = scope.status(&t.status_id);
-                let move_ = press(SharedString::from(format!("part-status-{id}")), Shape::Bare, "Status", status_menu(scope, Some(t.status_id.clone()), Rc::new(move |s, _, cx| data::patch(&own, json!({"statusId": s}), cx)))).child(status_pill(status, true, c));
-                card::line(t, card::Line { scope, status: Some(status), wide, today: model::today(), picked: false, lead: None, trail: Some(move_.into_any_element()) }, c).on_click(cx.listener(move |this, _, window, cx| this.open(&id, window, cx))).into_any_element()
+                let move_ = press(SharedString::from(format!("part-status-{id}")), Shape::Bare, "Status", status_menu(scope, Some(t.status_id.clone()), Rc::new(move |s, _, cx| data::patch(&own, json!({"statusId": s}), cx)))).skip().child(status_pill(status, true, c));
+                let line = card::line(t, card::Line { scope, status: Some(status), wide, today: model::today(), picked: false, lead: None, trail: Some(move_.into_any_element()) }, c);
+                self.under
+                    .row(&id, line, c, window)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.under.stand(&id);
+                        this.open(&id, window, cx)
+                    }))
+                    .into_any_element()
             })
             .collect();
         let (label, hint) = if epic { ("Add child issue", "Add a child issue\u{2026}") } else { ("Add sub-issue", "Add a sub-issue\u{2026}") };
@@ -387,10 +468,24 @@ impl Detail {
             let call = data::create(&home, json!({"title": title, "parentId": parent, "sprintId": sprint}), cx);
             cx.spawn(async move |_, cx| if let Err(error) = call.await { cx.update(|cx| store(cx).update(cx, |s, cx| s.failed("Couldn't create the task", &error, cx))) }).detach();
         });
-        Self::block(if epic { "Child issues" } else { "Sub-issues" }, Some(parts.len()), None, c, col().w_full().gap(px(8.)).when(!lines.is_empty(), |d| d.child(card::rows(lines, c))).child(add)).into_any_element()
+        let any = !lines.is_empty() || self.under.focused(window);
+        let (this, walk) = (cx.entity(), self.under.clone());
+        let list = self.under.list(parts.iter().map(|t| t.id.clone()).collect(), card::rows(lines, c), Some(&self.scroll), window, move |act, id, window, cx| {
+            match act {
+                Act::Open | Act::OpenNew | Act::Pick { .. } => this.update(cx, |d, cx| d.open(id, window, cx)),
+                Act::Menu => {
+                    if let Some(board) = this.read(cx).board.upgrade() {
+                        Board::open_menu(board, id.into(), walk.place(id), false, window, cx);
+                    }
+                }
+                _ => return false,
+            }
+            true
+        });
+        Self::block(if epic { "Child issues" } else { "Sub-issues" }, Some(parts.len()), None, c, col().w_full().gap(px(8.)).when(any, |d| d.child(list)).child(add)).into_any_element()
     }
 
-    fn threads(&self, task: &Task, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn threads(&self, task: &Task, c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shared = store(cx);
         let s = shared.read(cx);
         let mut own: Vec<_> = s.sessions.iter().filter(|t| t.task_id.as_ref() == Some(&task.id) && t.is_listed() && t.deleted_at.is_none()).map(|t| (t.id.clone(), t.title.clone(), t.created_at, s.agent(&t.agent_id).map(|a| a.icon.clone()).unwrap_or_default())).collect();
@@ -398,13 +493,19 @@ impl Detail {
         let body = if own.is_empty() {
             card::nothing_yet(i!("bot"), "No agent has worked on this yet \u{2014} \u{201c}Work on this\u{201d} starts a thread.", c)
         } else {
-            Self::links_box(c).children(own.iter().map(|(id, title, at, mark)| {
+            let this = cx.entity();
+            let list = self.ran.list(own.iter().map(|t| t.0.clone()).collect(), Self::links_box(c), Some(&self.scroll), window, move |act, id, window, cx| {
+                let opens = matches!(act, Act::Open | Act::OpenNew | Act::Pick { .. });
+                if opens {
+                    this.update(cx, |d, cx| d.visit(id.into(), act == Act::OpenNew, window, cx));
+                }
+                opens
+            });
+            list.children(own.iter().map(|(id, title, at, mark)| {
                 let id = id.clone();
-                row().id(SharedString::from(format!("thread-{id}"))).w_full().min_h(px(34.)).px(px(8.)).gap(px(8.)).rounded(px(9.)).cursor_pointer().text_size(px(13.5)).hover(|s| s.bg(c.lift)).child(ui::agent_mark(mark, 16., c.foreground)).child(div().flex_1().min_w_0().truncate().child(title.clone())).child(quiet(model::moment(*at), c).flex_shrink_0().text_size(px(12.))).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                self.ran.row(&id, row().id(SharedString::from(format!("thread-{id}"))), c, window).w_full().min_h(px(34.)).px(px(8.)).gap(px(8.)).rounded(px(9.)).cursor_pointer().text_size(px(13.5)).hover(|s| s.bg(c.lift)).child(ui::agent_mark(mark, 16., c.foreground)).child(div().flex_1().min_w_0().truncate().child(title.clone())).child(quiet(model::moment(*at), c).flex_shrink_0().text_size(px(12.))).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     let fresh = event.modifiers().secondary(cx);
-                    this.leave(window, cx);
-                    let id = id.clone();
-                    window.defer(cx, move |window, cx| crate::dock::navigate(Route::Thread(id), fresh, window, cx));
+                    this.visit(id.clone(), fresh, window, cx);
                 }))
             }))
         };
@@ -415,7 +516,9 @@ impl Detail {
         col().w_full().p(px(8.)).gap(px(2.)).rounded(px(16.)).bg(c.well)
     }
 
-    fn links(&self, task: &Task, scope: &Rc<Scope>, links: &[Value], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn links(&self, task: &Task, scope: &Rc<Scope>, links: &[Value], c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // Each link with the task at its other end, where that is on this board.
+        let mut ends: Vec<(String, Option<String>)> = Vec::new();
         let lines: Vec<AnyElement> = links
             .iter()
             .filter_map(|l| {
@@ -424,8 +527,9 @@ impl Detail {
                 let other = scope.task(l[if out { "toId" } else { "fromId" }].as_str()?);
                 let (_, outward, inward) = model::LINKS.iter().find(|k| l["kind"] == *k.0)?;
                 let gone = id.clone();
+                ends.push((id.clone(), other.map(|t| t.id.clone())));
                 Some(
-                    row()
+                    self.tied.row(&id, row(), c, window)
                         .group("link")
                         .w_full()
                         .min_h(px(34.))
@@ -442,7 +546,7 @@ impl Detail {
                             }
                             None => d.child(quiet("A task on another board", c).flex_1()),
                         })
-                        .child(div().opacity(ui::resting()).group_hover("link", |s| s.opacity(1.)).child(key(SharedString::from(format!("unlink-{id}")), i!("x"), "Remove link").dim(Dim::Xs).on_click(move |_, _, cx| data::send("DELETE", format!("/api/links/{gone}"), None, "Couldn't remove the link", cx))))
+                        .child(div().opacity(ui::resting()).group_hover("link", |s| s.opacity(1.)).child(key(SharedString::from(format!("unlink-{id}")), i!("x"), "Remove link").dim(Dim::Xs).skip().on_click(move |_, _, cx| data::send("DELETE", format!("/api/links/{gone}"), None, "Couldn't remove the link", cx))))
                         .into_any_element(),
                 )
             })
@@ -463,10 +567,34 @@ impl Detail {
         .child(icon(i!("plus"), 15., c.muted_fg))
         .child(quiet("Link a task", c));
         let number = lines.len();
-        Self::block("Links", Some(number), None, c, Self::links_box(c).children(lines).child(row().px(px(4.)).py(px(4.)).gap(px(8.)).child(div().w(px(136.)).child(kind)).child(to))).into_any_element()
+        let any = number > 0 || self.tied.focused(window);
+        let (this, walk) = (cx.entity(), self.tied.clone());
+        let unlink = |id: &str, cx: &mut App| data::send("DELETE", format!("/api/links/{id}"), None, "Couldn't remove the link", cx);
+        let list = self.tied.list(ends.iter().map(|e| e.0.clone()).collect(), col().w_full().gap(px(2.)), Some(&self.scroll), window, move |act, id, window, cx| {
+            let end = ends.iter().find(|e| e.0 == id).and_then(|e| e.1.clone());
+            match act {
+                Act::Open | Act::OpenNew | Act::Pick { .. } => {
+                    if let Some(end) = end {
+                        this.update(cx, |d, cx| d.open(&end, window, cx));
+                    }
+                }
+                Act::Drop => unlink(id, cx),
+                Act::Menu => {
+                    let (this, id, at) = (this.clone(), id.to_string(), walk.place(id));
+                    float::menu_by_key(at, Rc::new(move |menu, _, _| {
+                        let (this, end, id) = (this.clone(), end.clone(), id.clone());
+                        menu.width(200.).when_some(end, |m, end| m.item(Item::new("Open").glyph(i!("square-check")).on_click(move |_, window, cx| this.update(cx, |d, cx| d.open(&end, window, cx))))).item(Item::new("Remove link").glyph(i!("trash")).danger().on_click(move |_, _, cx| unlink(&id, cx)))
+                    }), window, cx)
+                }
+                _ => return false,
+            }
+            true
+        });
+        Self::block("Links", Some(number), None, c, Self::links_box(c).when(any, |d| d.child(list.children(lines))).child(row().px(px(4.)).py(px(4.)).gap(px(8.)).child(div().w(px(136.)).child(kind)).child(to))).into_any_element()
     }
 
-    fn comments(&self, comments: &[Value], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn comments(&self, comments: &[Value], c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut words_of: Vec<(String, String)> = Vec::new();
         let said: Vec<AnyElement> = comments
             .iter()
             .filter_map(|n| {
@@ -474,8 +602,9 @@ impl Detail {
                 let (who, body) = (n["author"].as_str().unwrap_or("You").to_string(), n["body"].as_str().unwrap_or_default().to_string());
                 let editing = self.editing.as_ref().filter(|(own, _)| *own == id).map(|(_, input)| input.clone());
                 let (edit, gone, words) = (id.clone(), id.clone(), body.clone());
+                words_of.push((id.clone(), body.clone()));
                 Some(
-                    col()
+                    self.said.row(&id, col(), c, window)
                         .group("said")
                         .w_full()
                         .p(px(12.))
@@ -497,14 +626,11 @@ impl Detail {
                                     row()
                                         .opacity(ui::resting())
                                         .group_hover("said", |s| s.opacity(1.))
-                                        .child(key(SharedString::from(format!("edit-{id}")), i!("pencil"), "Edit comment").dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| {
-                                            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 16).default_value(words.clone()));
-                                            let own = input.clone();
-                                            window.defer(cx, move |window, cx| own.update(cx, |i, cx| i.focus(window, cx)));
-                                            this.editing = Some((edit.clone(), input));
-                                            cx.notify();
+                                        .child(key(SharedString::from(format!("edit-{id}")), i!("pencil"), "Edit comment").dim(Dim::Xs).skip().on_click(cx.listener(move |this, _, window, cx| {
+                                            this.said.stand(&edit);
+                                            this.edit(edit.clone(), words.clone(), window, cx)
                                         })))
-                                        .child(key(SharedString::from(format!("gone-{id}")), i!("trash"), "Delete comment").dim(Dim::Xs).on_click(move |_, _, cx| data::send("DELETE", format!("/api/comments/{gone}"), None, "Couldn't delete the comment", cx))),
+                                        .child(key(SharedString::from(format!("gone-{id}")), i!("trash"), "Delete comment").dim(Dim::Xs).skip().on_click(move |_, _, cx| data::send("DELETE", format!("/api/comments/{gone}"), None, "Couldn't delete the comment", cx))),
                                 ),
                         )
                         .child(match editing {
@@ -513,14 +639,16 @@ impl Detail {
                                 col()
                                     .gap(px(8.))
                                     .child(Textarea::new(&input))
-                                    .child(row().justify_end().gap(px(8.)).child(button("edit-cancel", "Cancel").look(Look::Outline).on_click(cx.listener(|this, _, _, cx| {
+                                    .child(row().justify_end().gap(px(8.)).child(button("edit-cancel", "Cancel").look(Look::Outline).on_click(cx.listener(|this, _, window, cx| {
                                         this.editing = None;
+                                        this.said.take_focus(window, cx);
                                         cx.notify();
-                                    }))).child(button("edit-save", "Save").look(Look::Primary).on_click(cx.listener(move |this, _, _, cx| {
+                                    }))).child(button("edit-save", "Save").look(Look::Primary).on_click(cx.listener(move |this, _, window, cx| {
                                         let body = own.read(cx).value().trim().to_string();
                                         if !body.is_empty() {
                                             data::send("PATCH", format!("/api/comments/{id}"), Some(json!({"body": body})), "Couldn't save the comment", cx);
                                             this.editing = None;
+                                            this.said.take_focus(window, cx);
                                             cx.notify();
                                         }
                                     }))))
@@ -533,10 +661,29 @@ impl Detail {
             })
             .collect();
         let empty = self.comment.read(cx).value().trim().is_empty();
+        let any = !said.is_empty() || self.said.focused(window);
+        let (this, walk) = (cx.entity(), self.said.clone());
+        let unsay = |id: &str, cx: &mut App| data::send("DELETE", format!("/api/comments/{id}"), None, "Couldn't delete the comment", cx);
+        let list = self.said.list(words_of.iter().map(|w| w.0.clone()).collect(), col().w_full().gap(px(12.)), Some(&self.scroll), window, move |act, id, window, cx| {
+            let words = words_of.iter().find(|w| w.0 == id).map(|w| w.1.clone()).unwrap_or_default();
+            match act {
+                Act::Open | Act::Pick { .. } => this.update(cx, |d, cx| d.edit(id.into(), words, window, cx)),
+                Act::Drop => unsay(id, cx),
+                Act::Menu => {
+                    let (this, id, at) = (this.clone(), id.to_string(), walk.place(id));
+                    float::menu_by_key(at, Rc::new(move |menu, _, _| {
+                        let (this, edit, gone, text) = (this.clone(), id.clone(), id.clone(), words.clone());
+                        menu.width(200.).item(Item::new("Edit comment").glyph(i!("pencil")).on_click(move |_, window, cx| this.update(cx, |d, cx| d.edit(edit.clone(), text.clone(), window, cx)))).item(float::copies("Copy", words.clone())).separator().item(Item::new("Delete comment").glyph(i!("trash")).danger().on_click(move |_, _, cx| unsay(&gone, cx)))
+                    }), window, cx)
+                }
+                _ => return false,
+            }
+            true
+        });
         col()
             .w_full()
             .gap(px(12.))
-            .children(said)
+            .when(any, |d| d.child(list.children(said)))
             .child(Textarea::new(&self.comment))
             .child(row().justify_end().gap(px(8.)).when(!ui::narrow(), |d| d.child(row().gap(px(5.)).text_size(px(12.)).text_color(c.muted_fg).child(ui::kbd(ui::chord("secondary-enter"), c)).child("to post"))).child(button("post", "Comment").look(Look::Primary).disabled(empty).on_click(cx.listener(|this, _, window, cx| this.post(window, cx)))))
             .into_any_element()
@@ -544,7 +691,7 @@ impl Detail {
 
     fn activity(&self, rows: &[Value], loading: bool, scope: &Scope, c: &Colors) -> AnyElement {
         if rows.is_empty() {
-            return if loading { row().justify_center().py(px(12.)).child(ui::spinner(16., c.muted_fg)).into_any_element() } else { card::nothing("No history recorded.", None, None, c).into_any_element() };
+            return if loading { coming::lines("history-coming", 4, 380., c).into_any_element() } else { card::nothing("No history recorded.", None, None, c).into_any_element() };
         }
         col()
             .w_full()
@@ -561,7 +708,7 @@ impl Detail {
 
     fn head(&self, task: &Task, scope: &Rc<Scope>, wide: f32, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let named = task.key(&scope.board.key);
-        let crumb = |id: &'static str| row().id(id).min_w_0().h(px(24.)).px(px(5.)).gap(px(4.)).rounded(px(7.)).cursor_pointer().text_size(px(12.)).hover(|s| s.bg(c.lift));
+        let crumb = |id: &'static str| stop(row().id(id), c).min_w_0().h(px(24.)).px(px(5.)).gap(px(4.)).rounded(px(7.)).cursor_pointer().text_size(px(12.)).hover(|s| s.bg(c.lift));
         let (copy, copy_scope) = (task.clone(), scope.clone());
         let (own, own_scope, archived) = (task.clone(), scope.clone(), task.archived);
         let this = cx.entity();
@@ -577,7 +724,7 @@ impl Detail {
                         let id = parent.id.clone();
                         d.child(crumb("crumb").text_color(c.muted_fg).child(key_badge(parent, &scope.board.key, c)).when(wide >= card::SMALL, |d| d.child(div().max_w(px(192.)).truncate().child(parent.title.clone()))).on_click(cx.listener(move |this, _, window, cx| this.open(&id, window, cx)))).child(icon(i!("chevron-right"), 12., c.muted_fg))
                     })
-                    .child(crumb("copy-key").flex_shrink_0().font_family(MONO).tooltip(ui::tip_of("Copy link")).child(named).child(icon(i!("copy"), 12., c.muted_fg)).on_click(move |_, _, cx| Self::copy_link(&copy, &copy_scope, cx))),
+                    .child(crumb("copy-key").flex_shrink_0().font_family(MONO).tooltip(ui::tip_of("Copy link")).child(named).child(icon(i!("copy"), 12., c.muted_fg)).on_click(move |_, _, cx| copy_link(&copy, &copy_scope, cx))),
             )
             .child(press("d-type", Shape::Bare, "Type", type_menu(task.kind.clone(), self.set("type", cx))).child(type_icon(&task.kind, c)).child(crate::tools::capital(&task.kind)))
             .child(div().flex_1())
@@ -585,7 +732,7 @@ impl Detail {
             .child(key("d-options", i!("ellipsis"), "Task options").menu_from(From::TopRight, move |menu, _, _| {
                 let (task, scope, this) = (own.clone(), own_scope.clone(), this.clone());
                 let (task_, scope_) = (own.clone(), own_scope.clone());
-                menu.width(200.).item(Item::new("Copy link").glyph(i!("link-2")).on_click(move |_, _, cx| Self::copy_link(&task_, &scope_, cx))).separator().item(Item::new("Delete\u{2026}").glyph(i!("trash")).danger().on_click(move |_, window, cx| this.update(cx, |d, cx| d.remove(&task, &scope, window, cx))))
+                menu.width(200.).item(Item::new("Copy link").glyph(i!("link-2")).on_click(move |_, _, cx| copy_link(&task_, &scope_, cx))).separator().item(Item::new("Delete\u{2026}").glyph(i!("trash")).danger().on_click(move |_, window, cx| this.update(cx, |d, cx| d.remove(&task, &scope, window, cx))))
             }))
             .into_any_element()
     }
@@ -639,12 +786,13 @@ impl Render for Detail {
             }
         }, |_, _, _, _| {});
         let title = match &self.title {
-            Some(input) => div().mx(px(-8.)).px(px(8.)).py(px(3.)).rounded(px(10.)).bg(c.well).capture_action(cx.listener(|this, _: &input::Escape, _, cx| {
+            Some(input) => div().mx(px(-8.)).px(px(8.)).py(px(3.)).rounded(px(10.)).bg(c.well).capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
                 cx.stop_propagation();
                 this.title = None;
+                window.focus(&this.named, cx);
                 cx.notify();
             })).child(Input::new(input).appearance(false).text_size(px(20.)).font_weight(FontWeight::MEDIUM)).into_any_element(),
-            None => div().id("rename").mx(px(-8.)).px(px(8.)).py(px(4.)).rounded(px(10.)).cursor_text().text_size(px(20.)).line_height(px(27.)).font_weight(FontWeight::MEDIUM).when(task.done(), |d| d.text_color(c.muted_fg).line_through()).hover(|s| s.bg(c.lift)).child(task.title.clone()).on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))).into_any_element(),
+            None => stop(div().id("rename").track_focus(&self.named), &c).role(Role::Button).aria_label(format!("Rename {}", task.title)).mx(px(-8.)).px(px(8.)).py(px(4.)).rounded(px(10.)).cursor_text().text_size(px(20.)).line_height(px(27.)).font_weight(FontWeight::MEDIUM).when(task.done(), |d| d.text_color(c.muted_fg).line_through()).hover(|s| s.bg(c.lift)).child(task.title.clone()).on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))).into_any_element(),
         };
         let top = col()
             .w_full()
@@ -656,7 +804,7 @@ impl Render for Detail {
         let properties = self.properties(&task, &scope, beside, &c, window, cx);
         let editor = self.editor.as_ref().map(|(_, e)| e.clone());
         let tab = |id: &'static str, name: &'static str, n: usize, on: bool, history: bool, cx: &mut Context<Self>| {
-            row().id(id).relative().h(px(34.)).px(px(8.)).gap(px(6.)).cursor_pointer().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(if on { c.foreground } else { c.muted_fg }).hover(|s| s.text_color(c.foreground)).child(name).when(n > 0, |d| d.child(count(n.to_string(), &c))).when(on, |d| d.child(div().absolute().left(px(4.)).right(px(4.)).bottom_0().h(px(2.)).rounded_full().bg(c.foreground))).on_click(cx.listener(move |this, _, _, cx| {
+            stop(row().id(id), &c).role(Role::Tab).aria_label(name).aria_selected(on).rounded(px(8.)).relative().h(px(34.)).px(px(8.)).gap(px(6.)).cursor_pointer().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(if on { c.foreground } else { c.muted_fg }).hover(|s| s.text_color(c.foreground)).child(name).when(n > 0, |d| d.child(count(n.to_string(), &c))).when(on, |d| d.child(div().absolute().left(px(4.)).right(px(4.)).bottom_0().h(px(2.)).rounded_full().bg(c.foreground))).on_click(cx.listener(move |this, _, _, cx| {
                 this.history = history;
                 cx.notify();
             }))
@@ -669,16 +817,16 @@ impl Render for Detail {
             .pb(px(24.))
             .gap(px(28.))
             .child(Self::block("Description", None, None, &c, div().w_full().children(editor)))
-            .child(self.checklist(&task, &c, cx))
-            .child(self.parts(&task, &scope, inner, &c, cx))
-            .child(self.threads(&task, &c, cx))
-            .child(self.links(&task, &scope, &links, &c, cx))
+            .child(self.checklist(&task, &c, window, cx))
+            .child(self.parts(&task, &scope, inner, &c, window, cx))
+            .child(self.threads(&task, &c, window, cx))
+            .child(self.links(&task, &scope, &links, &c, window, cx))
             .child(
                 col()
                     .w_full()
                     .gap(px(12.))
                     .child(row().w_full().gap(px(8.)).border_b_1().border_color(c.border).child(tab("tab-comments", "Comments", comments.len(), !self.history, false, cx)).child(tab("tab-activity", "Activity", activity.len(), self.history, true, cx)))
-                    .child(if self.history { self.activity(&activity, full.is_none(), &scope, &c) } else { self.comments(&comments, &c, cx) }),
+                    .child(if self.history { self.activity(&activity, full.is_none(), &scope, &c) } else { self.comments(&comments, &c, window, cx) }),
             )
             .when_some(self.error.clone(), |d, error| d.child(ui::notice(i!("circle-alert"), c.destructive, "That wasn't saved", error, &c)));
         let facts = self.facts.clone();
@@ -709,3 +857,18 @@ impl Render for Detail {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_step_is_ticked_with_both_its_box_and_its_status() {
+        let step = |id: &str, status: &str| Check { id: id.into(), status: Some(status.into()), ..Default::default() };
+        let task = Task { checklist: vec![step("a", "in_progress"), step("", "completed")], ..Default::default() };
+        let (on, off) = (turned(&task, 0), turned(&task, 1));
+        assert_eq!((on[0].done, on[0].state(), off[1].done, off[1].state()), (true, "completed", false, "pending"));
+        assert_eq!(without(&task, 0), [step("", "completed")]);
+        assert_eq!((step_id(0, &task.checklist[0]), step_id(1, &task.checklist[1])), ("a".into(), "step-1".into()));
+    }
+}

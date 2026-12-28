@@ -34,6 +34,15 @@ impl Pane {
     }
 }
 
+/// Where a pane can be put beside another, and what a menu calls that. The same as dropping it there.
+pub const ZONES: [(Zone, &str, crate::ui::Glyph); 5] = [
+    (Zone::Into, "As a tab beside it", crate::i!("layers")),
+    (Zone::Left, "To its left", crate::i!("panel-left")),
+    (Zone::Right, "To its right", crate::i!("panel-right")),
+    (Zone::Above, "Above it", crate::i!("panel-top")),
+    (Zone::Below, "Below it", crate::i!("panel-bottom")),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zone {
     Into,

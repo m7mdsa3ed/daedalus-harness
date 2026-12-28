@@ -13,6 +13,7 @@ use super::{
     values::expression,
 };
 use crate::{
+    chips::press,
     float::{self, From, Item, Menu},
     i,
     theme::{MONO, colors, px},
@@ -218,8 +219,7 @@ fn column(key: &str, n: usize, i: &Value, builder: &Entity<Builder>, read_now: &
     let from = place.clone();
     let open = (builder.clone(), read_now.clone(), env.clone(), write.clone());
     let (tone, says) = if of.is_empty() { (c.warning, "no value yet".to_string()) } else { (c.muted_fg, of) };
-    div()
-        .id(SharedString::from(format!("{key}-col{n}")))
+    press::stop(div().id(SharedString::from(format!("{key}-col{n}"))), &c)
         .role(Role::Button)
         .relative()
         .min_w_0()

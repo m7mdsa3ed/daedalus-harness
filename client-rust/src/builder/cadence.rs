@@ -12,6 +12,7 @@ use super::{
     values::{Ctx, Put},
 };
 use crate::{
+    chips::press,
     i,
     theme::{MONO, mix, px},
     ui::{self, Dim, col, row},
@@ -171,7 +172,7 @@ pub fn cadence(key: &str, v: Option<&Value>, put: Put, ctx: &Ctx, window: &mut W
 const DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 fn checked(id: impl Into<ElementId>, words: &'static str, on: bool, ink: &Ink, click: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    row().id(id).role(Role::CheckBox).gap(px(8.)).text_size(px(13.)).cursor_pointer().child(tick(on, ink)).child(words).on_click(move |_, window, cx| click(!on, window, cx))
+    press::stop(row().id(id), &ink.c).role(Role::CheckBox).aria_toggled(if on { Toggled::True } else { Toggled::False }).rounded(px(5.)).gap(px(8.)).text_size(px(13.)).cursor_pointer().child(tick(on, ink)).child(words).on_click(move |_, window, cx| click(!on, window, cx))
 }
 
 pub fn policy(key: &str, v: Option<&Value>, put: Put, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -229,9 +230,9 @@ pub fn policy(key: &str, v: Option<&Value>, put: Put, ctx: &Ctx, window: &mut Wi
                 let n = n as u64 + 1;
                 let on = days.as_ref().is_none_or(|d| d.contains(&n));
                 let (days, put) = (days.clone(), within("days"));
-                div()
-                    .id(id(name))
+                press::stop(div().id(id(name)), &c)
                     .role(Role::CheckBox)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .px(px(8.))
                     .py(px(2.))
                     .rounded(px(6.))

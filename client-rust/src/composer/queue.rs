@@ -3,10 +3,16 @@
 
 use super::*;
 use crate::{
+    chips::press,
+    cursor::{self, Step},
+    float::{self, Menu},
     motion::{self, Face},
     tools,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[derive(Default)]
 pub(super) struct Queue {
@@ -31,6 +37,40 @@ pub(super) struct Queue {
     scroll: ScrollHandle,
     /// The card the head stands for while the list is hidden: the last one that went in.
     tucked: Option<String>,
+    /// The list as one stop of the Tab key, the card the arrows have come to and which of them that was, and the
+    /// cards in the order they are drawn in.
+    focus: Option<FocusHandle>,
+    at: Option<String>,
+    nth: usize,
+    drawn: Vec<String>,
+    /// Where that card is, for its menu.
+    seat: ui::Seat,
+}
+
+/// What can be done about a message that waits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Deed {
+    Steer,
+    Send,
+    Edit,
+    Remove,
+    Pick,
+    Up,
+    Down,
+    Fold,
+}
+
+/// The keys of a card that are not every list's (`cursor::step`). A letter is none of them.
+fn deed(key: &Keystroke) -> Option<Deed> {
+    let m = &key.modifiers;
+    match (key.key.as_str(), m.modified(), m.shift && m.number_of_modifiers() == 1) {
+        ("up", _, true) => Some(Deed::Up),
+        ("down", _, true) => Some(Deed::Down),
+        ("space", false, _) => Some(Deed::Pick),
+        ("f2", false, _) => Some(Deed::Edit),
+        ("delete" | "backspace", false, _) => Some(Deed::Remove),
+        _ => None,
+    }
 }
 
 /// A message on its way, under one name from the moment it waits until it is said. A steer that goes
@@ -211,6 +251,147 @@ impl Composer {
         .detach();
     }
 
+    /// Whether every message is shown in full, where its own chevron says nothing else.
+    fn list_open(&self, cx: &App) -> bool {
+        let collapsed = prefs::get(cx).queue_collapsed;
+        self.queue.all.filter(|(under, _)| *under == collapsed).map_or(!collapsed, |(_, open)| open)
+    }
+
+    fn message_open(&self, name: &str, list: bool) -> bool {
+        self.queue.mine.get(name).filter(|(under, _)| *under == list).map_or(list, |(_, open)| *open)
+    }
+
+    /// The messages that can be sorted, in the order they are drawn in, and the one the server knows of.
+    fn sorted(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let from: Vec<String> = self.live.read(cx).data.queue.iter().filter(|q| !q.steer && q.steer_at.is_none()).map(|q| q.id.clone()).collect();
+        let ids = self.queue.order.as_ref().filter(|(f, _)| *f == from).map_or_else(|| from.clone(), |(_, ids)| ids.clone());
+        (from, ids)
+    }
+
+    fn can(&self, card: &Card, what: Deed, cx: &App) -> bool {
+        let live = self.live.read(cx);
+        let item = &card.item;
+        let edits = !matches!(live.phase, crate::live::Phase::Failed { .. }) && !item.steer && !self.queue.busy.contains_key(&item.id);
+        let sends = edits && !live.data.archived;
+        let waits = !item.steer && item.steer_at.is_none();
+        match what {
+            Deed::Steer => live.data.turn_active && sends,
+            Deed::Send => sends && item.steer_at.is_none(),
+            Deed::Edit | Deed::Remove => edits,
+            Deed::Fold => true,
+            Deed::Pick => sends && waits && self.sorted(cx).1.len() > 1,
+            Deed::Up | Deed::Down => {
+                let ids = self.sorted(cx).1;
+                edits && waits && ids.iter().position(|id| *id == item.id).is_some_and(|n| if what == Deed::Up { n > 0 } else { n + 1 < ids.len() })
+            }
+        }
+    }
+
+    /// Do it, whoever asks: a key of the card, its menu or the keyboard.
+    fn does(&mut self, name: &str, what: Deed, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.queue.cards.iter().find(|c| c.key == name).cloned().filter(|c| self.can(c, what, cx)) else { return };
+        let id = card.item.id.clone();
+        match what {
+            Deed::Steer => self.ask(&id, "steer", "queue_steer", json!({"itemId": id}), "Couldn't steer with the queued message", |_, _, _| {}, window, cx),
+            Deed::Send => self.ask(&id, "send", "queue_send_now", json!({"itemIds": [id]}), "Couldn't send the queued message", |_, _, _| {}, window, cx),
+            Deed::Remove => self.ask(&id, "remove", "queue_remove", json!({"itemId": id}), "Couldn't remove the queued message", |_, _, _| {}, window, cx),
+            Deed::Edit => {
+                // Out of the queue first: a message in both places is one that gets said twice.
+                let (from, text) = (card.key, card.item.text);
+                self.ask(&id, "edit", "queue_remove", json!({"itemId": id}), "Couldn't edit the queued message", move |this, window, cx| {
+                    motion::takeoff(("queued", &from), &text, Some(motion::place(("words", &this.id))));
+                    this.queue.cards.retain(|c| c.key != from);
+                    this.set_text(&text, window, cx);
+                }, window, cx)
+            }
+            Deed::Pick => {
+                if !self.queue.picked.remove(&id) {
+                    self.queue.picked.insert(id);
+                }
+            }
+            Deed::Fold => {
+                let list = self.list_open(cx);
+                let open = self.message_open(name, list);
+                self.queue.mine.insert(name.into(), (list, !open));
+            }
+            Deed::Up | Deed::Down => {
+                let (from, ids) = self.sorted(cx);
+                let onto = ids.iter().position(|i| *i == id).and_then(|n| if what == Deed::Up { n.checked_sub(1) } else { Some(n + 1) }).and_then(|n| ids.get(n)).cloned();
+                if let Some(next) = onto.and_then(|onto| moved(&ids, &id, &onto)) {
+                    self.queue.order = Some((from, next));
+                    self.settle_order(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The keys of the list, once the Tab key has come to it.
+    fn queue_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.queue.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
+            return;
+        }
+        let at = self.queue.at.as_ref().and_then(|at| self.queue.drawn.iter().position(|key| key == at));
+        let on = at.map(|n| self.queue.drawn[n].clone());
+        let open = on.as_ref().is_some_and(|on| self.message_open(on, self.list_open(cx)));
+        if let Some((what, on)) = deed(&e.keystroke).zip(on.as_ref()) {
+            self.does(on, what, window, cx);
+            return cx.stop_propagation();
+        }
+        match (cursor::step(&e.keystroke, at, self.queue.drawn.len(), cx), on) {
+            (Some(Step::To(n)), _) => {
+                (self.queue.at, self.queue.nth) = (self.queue.drawn.get(n).cloned(), n);
+                self.queue.scroll.scroll_to_item(n);
+                cx.notify();
+            }
+            (Some(Step::Open), Some(on)) => self.does(&on, Deed::Fold, window, cx),
+            (Some(Step::In), Some(on)) if !open => self.does(&on, Deed::Fold, window, cx),
+            (Some(Step::Out), Some(on)) if open => self.does(&on, Deed::Fold, window, cx),
+            (Some(Step::OpenNew), Some(on)) => self.does(&on, Deed::Send, window, cx),
+            (Some(Step::Menu), Some(on)) => {
+                let (this, seat) = (cx.entity(), self.queue.seat.get());
+                // It asks what can be done, of the composer that is still at work on this.
+                window.defer(cx, move |window, cx| float::menu_by_key(seat, Rc::new(move |menu, _, cx| Self::queue_menu(&this, &on, menu, cx)), window, cx));
+            }
+            (Some(Step::Leave), _) => self.input.update(cx, |input, cx| input.focus(window, cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// All that can be done about a message, each with the key that does it.
+    fn queue_menu(this: &Entity<Self>, name: &str, menu: Menu, cx: &App) -> Menu {
+        let held = this.read(cx);
+        let Some(card) = held.queue.cards.iter().find(|c| c.key == name) else { return menu };
+        let open = held.message_open(name, held.list_open(cx));
+        let picked = held.queue.picked.contains(&card.item.id);
+        let line = |label: &'static str, glyph: Glyph, keys: &str, what: Deed| {
+            let (this, name) = (this.clone(), name.to_string());
+            Item::new(label).glyph(glyph).when(!keys.is_empty(), |i| i.keys(keys)).disabled(!held.can(card, what, cx)).on_click(move |_, window, cx| this.update(cx, |this, cx| this.does(&name, what, window, cx)))
+        };
+        let menu = menu
+            .width(232.)
+            .item(line("Send now", i!("send-horizontal"), "secondary-enter", Deed::Send))
+            .item(line("Steer the running turn", i!("corner-down-right"), "", Deed::Steer))
+            .item(line("Edit", i!("pencil"), "f2", Deed::Edit))
+            .separator()
+            .item(line("Move up", i!("arrow-up"), "shift-up", Deed::Up))
+            .item(line("Move down", i!("arrow-down"), "shift-down", Deed::Down))
+            .item(line(if picked { "Take out of the selection" } else { "Select to send" }, i!("square-check"), "space", Deed::Pick))
+            .item(line(if open { "Show on one line" } else { "Show in full" }, if open { i!("chevrons-down-up") } else { i!("chevrons-up-down") }, "enter", Deed::Fold));
+        let can_edit = held.can(card, Deed::Edit, cx);
+        let menu = card.item.attachments.iter().fold(menu.separator(), |menu, file| {
+            let (this, item, file_id) = (this.clone(), card.item.clone(), file.id.clone());
+            menu.item(Item::new(format!("Remove {}", file.name)).known_as(file.id.clone()).glyph(i!("paperclip")).disabled(!can_edit).on_click(move |_, window, cx| this.update(cx, |this, cx| this.drop_file(&item, &file_id, window, cx))))
+        });
+        menu.item(line("Remove from the queue", i!("trash"), "delete", Deed::Remove).danger())
+    }
+
+    fn drop_file(&mut self, item: &QueuedMessage, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let rest: Vec<&str> = item.attachments.iter().map(|f| f.id.as_str()).filter(|id| *id != file).collect();
+        self.ask(&item.id, "remove", "queue_update", json!({"itemId": item.id, "text": item.text, "attachmentIds": rest}), "Couldn't remove the file", |_, _, _| {}, window, cx)
+    }
+
     /// Rows that have gone since the last frame give their words to the message they became.
     fn hand_on(&mut self, now: &[QueuedMessage], hidden: bool, cx: &App) -> Vec<Card> {
         let was = std::mem::take(&mut self.queue.cards);
@@ -244,7 +425,12 @@ impl Composer {
         let was: HashSet<String> = self.queue.cards.iter().map(|card| card.key.clone()).collect();
         let all = self.hand_on(&now, hidden, cx);
         if all.is_empty() {
-            (self.queue.order, self.queue.tucked) = (None, None);
+            (self.queue.order, self.queue.tucked, self.queue.at) = (None, None, None);
+            self.queue.drawn.clear();
+            // The last one went from under the keyboard, which is back where the next one is written.
+            if self.queue.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
+                cx.defer_in(window, |this, window, cx| this.input.update(cx, |input, cx| input.focus(window, cx)));
+            }
             return None;
         }
         let newest = all.iter().max_by_key(|card| card.item.created_at).cloned();
@@ -271,7 +457,7 @@ impl Composer {
             }));
         }
         let collapsed = prefs::get(cx).queue_collapsed;
-        let open_all = self.queue.all.filter(|(under, _)| *under == collapsed).map_or(!collapsed, |(_, open)| open);
+        let open_all = self.list_open(cx);
         let count = steers.len() + queued.len();
         let settings = steers.iter().filter(|q| q.item.setting).count();
         let picked: Vec<String> = queued.iter().filter(|q| self.queue.picked.contains(&q.item.id)).map(|q| q.item.id.clone()).collect();
@@ -281,8 +467,7 @@ impl Composer {
         let glyph_all = if open_all { i!("chevrons-down-up") } else { i!("chevrons-up-down") };
         let front = steers.first().or(queued.first()).cloned();
         let preview = front.filter(|_| hidden).zip(newest).map(|(front, newest)| self.tucked_away(&front, &newest, &c));
-        let head = row()
-            .id("q-head")
+        let head = press::stop(row().id("q-head"), &c)
             .role(Role::Button)
             .aria_label(format!("Up next: {}", tally(count - settings, settings)))
             .aria_expanded(!hidden)
@@ -314,6 +499,14 @@ impl Composer {
         let next = queued.first().map(|q| q.key.clone());
         let rules = Rules { can_send, can_edit: !closed, running, many, alone: count == 1, open_all };
         let shown = motion::follow("q-shown", if hidden { 0. } else { 1. }, motion::Feel(if hidden { 0.28 } else { 0.36 }, 1.), window, cx).clamp(0., 1.);
+        self.queue.drawn = steers.iter().chain(&queued).map(|card| card.key.clone()).collect();
+        // The one the keys were on may have gone, and then it is the one in its place.
+        if let Some(n) = self.queue.at.as_ref().and_then(|at| self.queue.drawn.iter().position(|key| key == at)) {
+            self.queue.nth = n;
+        } else {
+            self.queue.at = self.queue.drawn.get(self.queue.nth.min(self.queue.drawn.len() - 1)).cloned();
+        }
+        let focus = self.queue.focus.get_or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
         let list = (!hidden || shown > 0.002).then(|| {
             // What has just gone in is what the reader is looking for.
             if let Some(n) = steers.iter().chain(&queued).position(|card| !was.contains(&card.key)) {
@@ -321,7 +514,7 @@ impl Composer {
             }
             let rows: Vec<motion::Shared> = steers.iter().chain(&queued).enumerate().map(|(n, card)| motion::shared(("queued", &card.key), n, self.waiting_message(card, Some(&card.key) == next.as_ref(), &rules, &c, window, cx))).collect();
             let most = px(LIST).min(window.viewport_size().height * 0.34);
-            let list = col().id("q-list").debug_selector(|| "queue-list".into()).gap(px(2.)).max_h(most).overflow_y_scroll().track_scroll(&self.queue.scroll).px(px(6.)).pb(px(6.)).children(rows);
+            let list = col().id("q-list").role(Role::List).aria_label("Messages that wait").debug_selector(|| "queue-list".into()).when(!hidden, |d| d.track_focus(&focus)).on_any_mouse_down(|_, window, _| window.prevent_default()).on_key_down(cx.listener(Self::queue_key)).gap(px(2.)).max_h(most).overflow_y_scroll().track_scroll(&self.queue.scroll).px(px(6.)).pb(px(6.)).children(rows);
             ui::opened(("q-list", &self.id), shown, list.into_any_element())
         });
         Some(col().debug_selector(|| "queue".into()).rounded(px(16.)).bg(c.popover).border_1().border_color(c.rim).overflow_hidden().shadow(shadow_card(&c)).child(head).children(list).into_any_element())
@@ -358,7 +551,9 @@ impl Composer {
         let left = item.steer_at.filter(|_| !item.steer).map(|at| (at - now_ms()).max(0));
         let timed = left.map(|left| (left + 999) / 1_000);
         let steering = item.steer || timed.is_some();
-        let open = self.queue.mine.get(name).filter(|(list, _)| *list == rules.open_all).map_or(rules.open_all, |(_, open)| *open);
+        let open = self.message_open(name, rules.open_all);
+        let at = self.queue.at.as_ref() == Some(name);
+        let keyed = at && window.last_input_was_keyboard() && self.queue.focus.as_ref().is_some_and(|f| f.is_focused(window));
         let busy = self.queue.busy.get(&id).copied();
         let (can_send, can_edit) = (rules.can_send && !item.steer && busy.is_none(), rules.can_edit && !item.steer && busy.is_none());
         let sorts = rules.can_edit && rules.many && !steering;
@@ -446,38 +641,26 @@ impl Composer {
                 d.child(row().gap(px(8.)).child(div().flex_1().min_w_0().truncate().when(gpui_kit::reads_rtl(&words), |d| d.text_right()).text_size(px(13.5)).line_height(px(20.)).text_color(c.foreground.opacity(0.85)).child(words.clone())).children(label))
             }
         });
-        let act = |part: &'static str, glyph: Glyph, tip: &'static str, on: bool| key(named(part), glyph, tip).dim(Dim::Xs).tint(c.muted_fg).busy(busy == Some(part)).disabled(!on);
+        let act = |part: &'static str, glyph: Glyph, tip: &'static str, on: bool| key(named(part), glyph, tip).skip().dim(Dim::Xs).tint(c.muted_fg).busy(busy == Some(part)).disabled(!on);
         // A narrow box has no room for them beside the words, so there they come with the whole message.
         let (stand, room) = (open || rules.alone || timed.is_some(), self.room.get() >= 520.);
         // What could be done about it goes as it leaves.
         let keys = (sent < 0.9 && (stand || room)).then(|| {
-            let (steer, now, edit, drop, text, place) = (id.clone(), id.clone(), id.clone(), id.clone(), item.text.clone(), name.clone());
+            let does = |what: Deed| {
+                let name = name.clone();
+                cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.does(&name, what, window, cx))
+            };
             let keys = row()
                 .flex_shrink_0()
                 .when(rules.running, |d| {
-                    d.child(act("steer", i!("corner-down-right"), if timed.is_some() { "Steer now" } else { "Steer: send this into the running turn without stopping it" }, can_send).on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask(&steer.clone(), "steer", "queue_steer", json!({"itemId": steer}), "Couldn't steer with the queued message", |_, _, _| {}, window, cx)
-                    })))
+                    d.child(act("steer", i!("corner-down-right"), if timed.is_some() { "Steer now" } else { "Steer: send this into the running turn without stopping it" }, can_send).on_click(does(Deed::Steer)))
                 })
                 .when(timed.is_none(), |d| {
-                    d.child(act("send", i!("send-horizontal"), if rules.running { "Stop the running turn and send this now" } else { "Send this now" }, can_send).tint(c.primary).on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask(&now.clone(), "send", "queue_send_now", json!({"itemIds": [now]}), "Couldn't send the queued message", |_, _, _| {}, window, cx)
-                    })))
+                    d.child(act("send", i!("send-horizontal"), if rules.running { "Stop the running turn and send this now" } else { "Send this now" }, can_send).tint(c.primary).on_click(does(Deed::Send)))
                 })
-                .child(act("edit", i!("pencil"), "Edit: take it back to the box. This removes it from the queue", can_edit).on_click(cx.listener(move |this, _, window, cx| {
-                    // Out of the queue first: a message in both places is one that gets said twice.
-                    let (id, text) = (edit.clone(), text.clone());
-                    let from = place.clone();
-                    this.ask(&id, "edit", "queue_remove", json!({"itemId": edit}), "Couldn't edit the queued message", move |this, window, cx| {
-                        motion::takeoff(("queued", &from), &text, Some(motion::place(("words", &this.id))));
-                        this.queue.cards.retain(|c| c.key != from);
-                        this.set_text(&text, window, cx);
-                    }, window, cx)
-                })))
-                .child(act("remove", i!("x"), "Remove from the queue", can_edit).on_click(cx.listener(move |this, _, window, cx| {
-                    this.ask(&drop.clone(), "remove", "queue_remove", json!({"itemId": drop}), "Couldn't remove the queued message", |_, _, _| {}, window, cx)
-                })));
-            let keys = if stand || busy.is_some() { keys } else { keys.opacity(ui::resting()).group_hover(named("group"), |s| s.opacity(1.)) };
+                .child(act("edit", i!("pencil"), "Edit: take it back to the box. This removes it from the queue", can_edit).on_click(does(Deed::Edit)))
+                .child(act("remove", i!("x"), "Remove from the queue", can_edit).on_click(does(Deed::Remove)));
+            let keys = if stand || busy.is_some() || keyed { keys } else { keys.opacity(ui::resting()).group_hover(named("group"), |s| s.opacity(1.)) };
             div().flex_shrink_0().opacity(1. - sent).child(keys)
         });
         let body = open.then(|| match &notice {
@@ -506,6 +689,11 @@ impl Composer {
             .overflow_hidden()
             .bg(ground)
             .hover(move |s| s.bg(over))
+            .when(at, |d| {
+                let seat = self.queue.seat.clone();
+                d.child(canvas(move |bounds, _, _| seat.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+            })
+            .when(keyed, |d| d.shadow(ui::ring_in(c)))
             .when(busy.is_some() && busy != Some("steer"), |d| d.opacity(0.5))
             .children(motion::sweep(named("sweep"), &stage, c.primary.opacity(0.28), window, cx))
             .child(
@@ -531,8 +719,7 @@ impl Composer {
                         return;
                     }
                     let id = event.drag(cx).id.clone();
-                    let from: Vec<String> = this.live.read(cx).data.queue.iter().filter(|q| !q.steer && q.steer_at.is_none()).map(|q| q.id.clone()).collect();
-                    let ids = this.queue.order.as_ref().filter(|(f, _)| *f == from).map_or_else(|| from.clone(), |(_, ids)| ids.clone());
+                    let (from, ids) = this.sorted(cx);
                     this.queue.carrying = true;
                     if let Some(next) = moved(&ids, &id, &onto) {
                         this.queue.order = Some((from, next));
@@ -575,11 +762,8 @@ impl Composer {
 
     fn waiting_files(&self, item: &QueuedMessage, removable: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let drop = |file: &AttachmentRef| {
-            let (id, text) = (item.id.clone(), item.text.clone());
-            let rest: Vec<String> = item.attachments.iter().filter(|f| f.id != file.id).map(|f| f.id.clone()).collect();
-            key(SharedString::from(format!("q-file-{}", file.id)), i!("x"), format!("Remove {}", file.name)).dim(Dim::Xs).size(px(20.)).on_click(cx.listener(move |this, _, window, cx| {
-                this.ask(&id, "remove", "queue_update", json!({"itemId": id, "text": text, "attachmentIds": rest}), "Couldn't remove the file", |_, _, _| {}, window, cx)
-            }))
+            let (item, id) = (item.clone(), file.id.clone());
+            key(SharedString::from(format!("q-file-{}", file.id)), i!("x"), format!("Remove {}", file.name)).skip().dim(Dim::Xs).size(px(20.)).on_click(cx.listener(move |this, _, window, cx| this.drop_file(&item, &id, window, cx)))
         };
         let (images, files): (Vec<_>, Vec<_>) = item.attachments.iter().partition(|f| f.mime_type.starts_with("image/"));
         let images: Vec<AnyElement> = images
@@ -664,6 +848,13 @@ mod tests {
         assert_eq!(carry(cards, &[], 1_100, |id| id == "a", |_| false, |_| false).1.len(), 0);
     }
 
+    #[test]
+    fn no_letter_does_anything_to_a_message() {
+        let press = |key: &'static str| deed(&Keystroke::parse(key).unwrap());
+        assert_eq!([press("shift-up"), press("shift-down"), press("space"), press("f2"), press("delete")], [Some(Deed::Up), Some(Deed::Down), Some(Deed::Pick), Some(Deed::Edit), Some(Deed::Remove)]);
+        assert!(["up", "down", "enter", "a", "x", "alt-up", "ctrl-shift-up", "shift-delete", "ctrl-space"].map(press).iter().all(Option::is_none));
+    }
+
     /// Nineteen messages take the room of five, and hidden they take the room of one line.
     #[gpui_kit::test]
     fn the_list_stays_small_and_can_be_put_away(cx: &mut gpui_kit::TestAppContext) {
@@ -685,7 +876,8 @@ mod tests {
         let settle = |cx: &mut gpui_kit::VisualTestContext| {
             for _ in 0..40 {
                 std::thread::sleep(std::time::Duration::from_millis(16));
-                view.update(cx, |_, cx| cx.notify());
+                // No frames come by themselves here, so what moves in the box is asked for.
+                view.update(cx, |view, cx| view.composer.update(cx, |_, cx| cx.notify()));
                 cx.run_until_parked();
             }
         };
@@ -697,6 +889,45 @@ mod tests {
         settle(cx);
         assert!(tall(cx) < px(48.), "{:?}", tall(cx));
         assert!(cx.update(|_, cx| prefs::get(cx).queue_hidden));
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_go_along_the_messages_and_leave_them_for_the_box(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, _| s.sessions.push(crate::wire::Session { id: "keys".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("keys".into(), window, cx));
+        let composer = view.read_with(cx, |view, _| view.composer.clone());
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                live.data.turn_active = true;
+                live.data.queue = (0..3).map(|n| QueuedMessage { id: format!("m{n}"), text: format!("Message {n}"), created_at: n, ..Default::default() }).collect();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        composer.update_in(cx, |this, window, cx| this.queue.focus.clone().expect("the list is drawn").focus(window, cx));
+        cx.run_until_parked();
+        let at = |cx: &mut gpui_kit::VisualTestContext| composer.read_with(cx, |this, _| this.queue.at.clone());
+        assert_eq!(at(cx).as_deref(), Some("m0"));
+        cx.simulate_keystrokes("down space down space");
+        assert_eq!(at(cx).as_deref(), Some("m2"));
+        composer.read_with(cx, |this, _| assert_eq!(this.queue.picked, HashSet::from(["m1", "m2"].map(String::from))));
+        // The one it was on went, and it is on the one that is there now.
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                live.data.queue.pop();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(at(cx).as_deref(), Some("m1"));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|window, cx| composer.read(cx).input.focus_handle(cx).is_focused(window)));
     }
 
     #[test]

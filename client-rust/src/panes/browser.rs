@@ -1,7 +1,7 @@
 //! A step in the project's browser: what was done and where the page ended up, the page as it was read,
 //! and the picture that was taken. A port of client/src/components/tool-views/browser.tsx.
 
-use super::{code_pane, failure, media, name, part, web::{link, smart, waiting}};
+use super::{code_pane, failure, media, name, part, web::{link, smart, waiting}, worded};
 use crate::{
     i,
     theme::{Colors, MONO, colors, px},
@@ -15,7 +15,7 @@ const PEEK: usize = 12;
 
 fn address(id: SharedString, url: &str, c: &Colors) -> AnyElement {
     let words = tools::display_url(url);
-    if url.starts_with("http") { link(id, &words, url).font_family(MONO).text_color(c.primary).into_any_element() } else { div().min_w_0().truncate().font_family(MONO).text_color(c.muted_fg).child(words).into_any_element() }
+    if url.starts_with("http") { link(id, &words, url).font_family(MONO).text_size(px(12.)).text_color(c.primary).into_any_element() } else { div().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(words).into_any_element() }
 }
 
 /// What the answer said, unless it only said that it worked.
@@ -26,8 +26,8 @@ fn news(call: &Browser) -> Option<String> {
 }
 
 fn line(id: &str, call: &Browser, named: Option<&str>, c: &Colors) -> AnyElement {
-    let base = row().flex_wrap().w_full().min_w_0().gap_x(px(6.)).gap_y(px(4.)).text_size(px(14.)).line_height(px(20.)).child(icon(i!("globe"), 14., c.muted_fg));
-    let mono = |text: String, tone: Hsla| div().min_w_0().truncate().font_family(MONO).text_color(tone).child(text);
+    let base = worded(row()).flex_wrap().w_full().min_w_0().gap_x(px(6.)).gap_y(px(4.)).child(icon(i!("globe"), 14., c.muted_fg));
+    let mono = |text: String, tone: Hsla| div().min_w_0().font_family(MONO).text_size(px(12.)).text_color(tone).child(text);
     let Some(tab) = call.tab.as_ref().filter(|_| !call.acts()) else {
         let target = named.map(str::to_string).or_else(|| call.target().map(|id| format!("[{id}]")));
         let went = call.tab.as_ref().map(|t| t.url.clone());
@@ -48,7 +48,7 @@ fn line(id: &str, call: &Browser, named: Option<&str>, c: &Colors) -> AnyElement
 pub fn draw(id: &str, tool: &ToolRef, named: Option<&str>, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(call) = tools::browser(tool) else { return Empty.into_any_element() };
     let c = colors(cx);
-    let picture = tools::media(tool).into_iter().find(|b| b["type"] == "image").and_then(|b| media::picture(id, b, 384., window, cx));
+    let picture = tools::media(tool).into_iter().find(|b| b["type"] == "image").and_then(|b| media::picture(id, "Screenshot", b, 384., window, cx));
     let blank = call.text.trim().is_empty() && picture.is_none();
     let only_words = call.snapshot.is_empty() && picture.is_none() && call.tab.is_none();
     let snapshot = (!call.snapshot.is_empty()).then(|| {

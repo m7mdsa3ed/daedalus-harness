@@ -4,7 +4,8 @@
 
 use crate::{
     chips::{self, Scope},
-    i,
+    float::{Item, Menu},
+    i, keys,
     motion::{self, MORPH},
     route::Route,
     store::store,
@@ -23,6 +24,8 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 const WIDE: f32 = 440.;
 const TALL: f32 = 540.;
 const EDGE: f32 = 8.;
+/// How far a key moves its window, or an edge of it.
+const PUSH: f32 = 32.;
 
 /// Words that were selected in the conversation, and where they stand in the window.
 pub struct Quoted {
@@ -150,6 +153,43 @@ fn quote(text: &str) -> String {
     format!("{}\n\n", text.trim().lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {l}") }).collect::<Vec<_>>().join("\n"))
 }
 
+/// The letters and figures of a text. A passage has none of the marks its source is written with.
+fn bare(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// What can be asked about a message as a whole, and the asides that were started on a passage of it: in its
+/// menu, for whoever has no pointer to select or press the words with.
+pub fn lines(menu: Menu, view: &WeakEntity<ThreadView>, text: &str, marks: &[Mark]) -> Menu {
+    let whole = if marks.is_empty() { String::new() } else { bare(text) };
+    let here = marks.iter().filter(|(_, words)| whole.contains(&bare(words)));
+    let menu = here.fold(menu, |menu, (id, words)| {
+        let (view, id) = (view.clone(), id.clone());
+        let short: String = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(32).collect();
+        menu.item(Item::new(format!("Aside on \u{201c}{short}\u{201d}")).glyph(i!("message-square-text")).on_click(move |e, window, cx| {
+            let (view, id, tab) = (view.clone(), id.clone(), e.modifiers().secondary(cx));
+            // The menu gives the caret back as it goes, and the aside takes it after that.
+            window.defer(cx, move |window, cx| {
+                let _ = view.update(cx, |t, cx| t.open_aside(id, None, t.middle(), tab, window, cx));
+            });
+        }))
+    });
+    let (asks, starts) = (view.clone(), view.clone());
+    let (quoted, about) = (text.trim().to_string(), text.trim().to_string());
+    menu.item(Item::new("Ask about this").glyph(i!("text-quote")).on_click(move |_, window, cx| {
+        let (view, text) = (asks.clone(), quoted.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |t, cx| t.quote_in(&text, window, cx));
+        });
+    }))
+    .item(Item::new("Start an aside").glyph(i!("message-square-text")).on_click(move |e, window, cx| {
+        let (view, text, tab) = (starts.clone(), about.clone(), e.modifiers().secondary(cx));
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |t, cx| t.start_aside(&text, t.middle(), tab, window, cx));
+        });
+    }))
+}
+
 /// Where the window goes: under the passage where there is room, and never over the edge.
 fn place(x: Pixels, y: Pixels, window: &Window) -> Bounds<Pixels> {
     let view = window.viewport_size();
@@ -225,11 +265,7 @@ impl ThreadView {
                         })
                         .child(button("quote-it", "Ask about this").look(Look::Ghost).dim(Dim::Sm).glyph(i!("text-quote")).on_click(cx.listener(|this, _, window, cx| {
                             let Some(q) = this.quoted.take() else { return };
-                            this.composer.update(cx, |composer, cx| {
-                                let before = composer.text(cx);
-                                let gap = if before.trim().is_empty() { "" } else { "\n\n" };
-                                composer.set_text(&format!("{}{gap}{}", before.trim_end(), quote(&q.text)), window, cx);
-                            });
+                            this.quote_in(&q.text, window, cx);
                             TextSelection::clear(window, cx);
                             cx.notify();
                         })))
@@ -237,17 +273,36 @@ impl ThreadView {
                             let Some(q) = this.quoted.take() else { return };
                             let tab = e.modifiers().secondary(cx);
                             let by = this.scrolled() - q.scrolled;
-                            let parent = this.id.clone();
-                            let made = store(cx).update(cx, |s, cx| s.new_aside(&parent, &q.text, cx));
                             TextSelection::clear(window, cx);
-                            if let Some(id) = made {
-                                this.open_aside(id, Some(quote(&q.text)), point(q.x, q.bottom - by), tab, window, cx);
-                            }
+                            this.start_aside(&q.text, point(q.x, q.bottom - by), tab, window, cx);
                             cx.notify();
                         }))),
                 ))
                 .into_any_element(),
         )
+    }
+
+    /// Under what is being written, as a quote.
+    fn quote_in(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            let before = composer.text(cx);
+            let gap = if before.trim().is_empty() { "" } else { "\n\n" };
+            composer.set_text(&format!("{}{gap}{}", before.trim_end(), quote(text)), window, cx);
+        });
+    }
+
+    /// Ask about these words in a thread of its own.
+    fn start_aside(&mut self, text: &str, at: Point<Pixels>, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.id.clone();
+        if let Some(id) = store(cx).update(cx, |s, cx| s.new_aside(&parent, text, cx)) {
+            self.open_aside(id, Some(quote(text)), at, tab, window, cx);
+        }
+    }
+
+    /// Where an aside comes up that no words on the page lead to.
+    fn middle(&self) -> Point<Pixels> {
+        let room = self.place.get();
+        point(room.center().x, room.top() + px(72.))
     }
 
     pub fn open_aside(&mut self, id: String, text: Option<String>, at: Point<Pixels>, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,6 +341,17 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// What the pointer does with its bar and its corner, by a key.
+    fn push(&mut self, by: Point<Pixels>, sizes: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(a) = &mut self.aside else { return };
+        let from = if sizes { a.at.bottom_right() } else { a.at.origin };
+        a.hold = Some(if sizes { Hold::Size(Point::default()) } else { Hold::Move(Point::default()) });
+        self.hold(from + by, window, cx);
+        if let Some(a) = &mut self.aside {
+            a.hold = None;
+        }
+    }
+
     pub fn aside_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = colors(cx);
         let a = self.aside.as_ref()?;
@@ -315,8 +381,11 @@ impl ThreadView {
         })
         .absolute()
         .size_0();
-        let away = cx.listener(|t, _: &ClickEvent, _, cx| {
+        let away = cx.listener(|t, e: &ClickEvent, window, cx| {
             t.aside = None;
+            if matches!(e, ClickEvent::Keyboard(_)) {
+                t.composer.update(cx, |c, cx| c.focus(window, cx));
+            }
             cx.notify();
         });
         let tab = id.clone();
@@ -351,6 +420,15 @@ impl ThreadView {
                             cx.notify();
                         }
                     }))
+                    // As in a floating window: the keys that send a tab move it, and those of a divider size it.
+                    .on_action(cx.listener(|t, _: &keys::SendLeft, window, cx| t.push(point(-px(PUSH), Pixels::ZERO), false, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::SendRight, window, cx| t.push(point(px(PUSH), Pixels::ZERO), false, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::SendUp, window, cx| t.push(point(Pixels::ZERO, -px(PUSH)), false, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::SendDown, window, cx| t.push(point(Pixels::ZERO, px(PUSH)), false, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::PushLeft, window, cx| t.push(point(-px(PUSH), Pixels::ZERO), true, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::PushRight, window, cx| t.push(point(px(PUSH), Pixels::ZERO), true, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::PushUp, window, cx| t.push(point(Pixels::ZERO, -px(PUSH)), true, window, cx)))
+                    .on_action(cx.listener(|t, _: &keys::PushDown, window, cx| t.push(point(Pixels::ZERO, px(PUSH)), true, window, cx)))
                     .child(listen)
                     .child(
                         row()
@@ -406,6 +484,12 @@ mod tests {
         assert_eq!(find("caf\u{e9} noir", "\u{e9} n"), Some(3..7));
         assert_eq!(find("short", "much longer than it"), None);
         assert_eq!(find("anything", "  "), None);
+    }
+
+    #[test]
+    fn a_passage_is_known_in_its_source() {
+        assert!(bare("Use `cargo **test**` here.\n\n- Then stop").contains(&bare("cargo test here. Then")));
+        assert!(!bare("One two").contains(&bare("two one")));
     }
 
     #[test]

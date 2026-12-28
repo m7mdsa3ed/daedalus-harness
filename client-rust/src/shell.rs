@@ -10,10 +10,12 @@ use crate::{
     palette::{Palette, PaletteEvent},
     platform,
     prefs,
+    project_rail::{self, ProjectRail},
     route::Route,
     sidebar::Sidebar,
-    store::{StoreEvent, Tone, store},
+    store::{Asked, News, StoreEvent, Tone, store},
     theme::{self, colors},
+    toast::{Act, Answer, Notice},
     ui, voice,
 };
 use gpui_kit::{
@@ -21,23 +23,66 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use std::rc::Rc;
 
 pub use crate::keys::*;
 
 /// Say something, here and through the system when the window is behind others.
-pub fn notify(title: &str, detail: &str, route: Option<Route>, window: &mut Window, cx: &mut App) {
-    let go = move |window: &mut Window, cx: &mut App| {
-        if let Some(route) = route.clone() {
+pub fn notify(news: News, title: &str, detail: &str, route: Option<Route>, ask: Option<Asked>, window: &mut Window, cx: &mut App) {
+    let go = route.clone();
+    // Kit carries the click back from the system's own notification; the one in the window is ours.
+    let system = Notification::info(detail.to_string()).title(title.to_string()).system().on_click(move |_, window, cx| {
+        if let Some(route) = go.clone() {
             crate::dock::navigate(route, false, window, cx);
         }
+    });
+    window.push_notification(system, cx);
+    tell(news, title, detail, route, ask, cx);
+}
+
+/// The same in the window alone, with what can be done about it, and the sound and the beat of its kind.
+pub fn tell(news: News, title: &str, detail: &str, route: Option<Route>, ask: Option<Asked>, cx: &mut App) {
+    let Some(toasts) = cx.try_global::<Board>().map(|b| b.0.clone()) else { return };
+    let tone = match news {
+        News::Done => Tone::Success,
+        News::Failed => Tone::Error,
+        News::Needs => Tone::Warning,
     };
-    let act = go.clone();
-    // Kit carries the click back from the system's own notification; the one in the window is ours.
-    window.push_notification(Notification::info(detail.to_string()).title(title.to_string()).system().on_click(move |_, window, cx| go(window, cx)), cx);
-    if let Some(toasts) = cx.try_global::<Board>().map(|b| b.0.clone()) {
-        let (title, detail) = (title.to_string(), detail.to_string());
-        toasts.update(cx, |t, cx| t.say(Tone::Info, title, detail, Some(std::rc::Rc::new(act)), cx));
+    let glyph = ask.as_ref().map(|a| if a.permission { i!("shield-question-mark") } else { i!("message-circle-question-mark") });
+    let session = if let Some(Route::Thread(id)) = &route { id.clone() } else { String::new() };
+    let act: Option<Act> = route.map(|route| -> Act { Rc::new(move |window, cx| crate::dock::navigate(route.clone(), false, window, cx)) });
+    let answers = match ask.as_ref().and_then(|a| Some((&a.request, a.answers.as_ref()?))) {
+        Some((request, (yes, no))) => [("Allow", ui::Look::Primary, yes), ("Deny", ui::Look::Danger, no)]
+            .into_iter()
+            .map(|(label, look, option)| {
+                let (path, option) = (format!("/api/sessions/{session}/pending/{request}"), option.clone());
+                let act: Act = Rc::new(move |_, cx| store(cx).update(cx, |s, cx| s.write("POST", &path, Some(serde_json::json!({"optionId": option})), &["/api/pending"], "Couldn't answer that", cx)));
+                Answer { label: label.into(), look, act }
+            })
+            .collect(),
+        None => act.iter().map(|act| Answer { label: "Open".into(), look: ui::Look::Outline, act: act.clone() }).collect(),
+    };
+    let tag = ask.map(|a| tag_of(&session, &a.request));
+    // An agent stands still for this one. It goes in the end all the same, and waits in the inbox.
+    let stays = if news == News::Needs { 12_000 } else { 0 };
+    let notice = Notice { tone, glyph, title: title.to_string().into(), detail: detail.to_string().into(), act, answers, tag, stays };
+    toasts.update(cx, |t, cx| t.post(notice, cx));
+    let (sound, buzz) = (prefs::get(cx).notify_sound, prefs::get(cx).notify_buzz);
+    let (tones, beats): (&[f32], &[u32]) = match news {
+        News::Done => (&[660., 880.], &[40]),
+        News::Failed => (&[330., 220.], &[80, 40, 80]),
+        News::Needs => (&[988., 988.], &[50, 40, 50]),
+    };
+    if sound {
+        voice::cue(tones);
     }
+    if buzz {
+        voice::buzz(beats);
+    }
+}
+
+fn tag_of(session: &str, request: &str) -> SharedString {
+    format!("{session}/{request}").into()
 }
 
 struct Board(Entity<crate::toast::Toasts>);
@@ -54,6 +99,7 @@ impl Render for SidebarDrag {
 pub struct Shell {
     dock: Option<Entity<Dock>>,
     sidebar: Entity<Sidebar>,
+    rail: Entity<ProjectRail>,
     connect: Entity<Connect>,
     float: Entity<crate::float::Floating>,
     toasts: Entity<crate::toast::Toasts>,
@@ -76,6 +122,28 @@ pub struct Shell {
 }
 
 const NARROW: Pixels = gpui_kit::px(720.);
+/// How far a key moves the edge of the sidebar.
+const NUDGE: f32 = 24.;
+
+/// The parts of the window, in the order F6 goes round them. The last three are those of the pane in front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Region {
+    Rail,
+    Sidebar,
+    Strip,
+    Page,
+    Composer,
+}
+
+const REGIONS: [Region; 5] = [Region::Rail, Region::Sidebar, Region::Strip, Region::Page, Region::Composer];
+
+/// The next part that is on the screen. Where the keyboard is may have been folded away since, and then it goes on
+/// from there. From nowhere it comes in at an end.
+fn beside(shown: &[Region], at: Option<Region>, by: isize) -> Option<Region> {
+    let all = REGIONS.len() as isize;
+    let from = at.and_then(|at| REGIONS.iter().position(|r| *r == at)).map_or(if by > 0 { -1 } else { all }, |at| at as isize);
+    (1..=all).map(|n| REGIONS[(from + by.signum() * n).rem_euclid(all) as usize]).find(|r| shown.contains(r))
+}
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -85,10 +153,23 @@ impl Shell {
                 let (tone, title, detail) = (*tone, title.clone(), detail.clone());
                 this.toasts.update(cx, |t, cx| t.say(tone, title, detail, None, cx));
             }
-            StoreEvent::Announce { session, title, detail } => {
+            StoreEvent::Settled { session, request } => {
+                let tag = tag_of(session, request);
+                this.toasts.update(cx, |t, cx| t.withdraw(&tag, cx));
+            }
+            StoreEvent::Announce { session, news, title, detail, ask } => {
                 let reading = window.is_window_active() && shared_is_reading(session, cx);
                 if prefs::get(cx).notify && !reading {
-                    notify(title, detail, Some(Route::Thread(session.clone())), window, cx);
+                    notify(*news, title, detail, Some(Route::Thread(session.clone())), ask.clone(), window, cx);
+                }
+            }
+            StoreEvent::Movable { live, session, call, label } => {
+                const TITLE: &str = "This command can go on in the background";
+                let (live, call) = (live.clone(), call.clone());
+                if window.is_window_active() && shared_is_reading(session, cx) {
+                    crate::toast::offer(Tone::Info, TITLE, label.clone(), "Move", move |_, cx| live.update(cx, |live, cx| live.to_background(&call, cx)), cx);
+                } else if prefs::get(cx).notify && prefs::get(cx).notify_needs {
+                    notify(News::Needs, TITLE, label, Some(Route::Thread(session.clone())), None, window, cx);
                 }
             }
             StoreEvent::Connected => {
@@ -109,7 +190,7 @@ impl Shell {
             let mut newer = crate::web::updates();
             cx.spawn(async move |_, cx| {
                 while newer.next().await.is_some() {
-                    cx.update(|cx| crate::toast::hold(crate::store::Tone::Info, "A new version is ready", "", "Reload", |_, _| crate::web::reload(), cx));
+                    cx.update(|cx| crate::update::offer("A new version is ready".into(), "", "Reload", |_| crate::web::reload(), cx));
                 }
             })
             .detach();
@@ -138,6 +219,23 @@ impl Shell {
                 }
             })
             .detach();
+            let mut presses = crate::web::backs();
+            cx.spawn_in(window, async move |this, cx| {
+                while presses.next().await.is_some() {
+                    let gone = this.update_in(cx, |this, window, cx| {
+                        let went = this.back(window, cx);
+                        // A browser's own Back has put an older address in the bar.
+                        if let Some(route) = this.dock.as_ref().and_then(|d| d.read(cx).route()) {
+                            platform::set_path(&route.path());
+                        }
+                        if went { crate::web::back_stay() } else { crate::web::back_leave() }
+                    });
+                    if gone.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
             let mut moves = crate::web::keyboard_moves();
             cx.spawn_in(window, async move |_, cx| {
                 while let Some(closed) = moves.next().await {
@@ -153,9 +251,11 @@ impl Shell {
             .detach();
         }
         cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)).detach();
+        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let mut this = Self {
             dock: None,
-            sidebar: cx.new(|cx| Sidebar::new(window, cx)),
+            rail: cx.new(|cx| ProjectRail::new(sidebar.clone(), cx)),
+            sidebar,
             connect: cx.new(|cx| Connect::new(window, cx)),
             float: crate::float::init(cx),
             frames: cx.new(|_| Default::default()),
@@ -270,12 +370,57 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.viewport_size().width < NARROW {
-            self.drawer = !self.drawer;
-            return cx.notify();
+    /// The phone's Back, or the browser's: whatever lies on top goes first, then the page goes back.
+    /// False when there is nothing left to go back from.
+    #[cfg(target_family = "wasm")]
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if crate::float::open() {
+            crate::float::escape(window, cx);
+            return true;
         }
-        prefs::update(cx, |p| p.sidebar_open = !p.sidebar_open);
+        if crate::sheet::open_now(cx) {
+            crate::sheet::leave(window, cx);
+            return true;
+        }
+        let shared = store(cx);
+        // Neither the page to connect on nor the one that says why it cannot has the dock behind it.
+        if shared.read(cx).server().is_none() || connect::blocked(&shared.read(cx).connection.clone(), cx).is_some() {
+            return false;
+        }
+        if let Some(assistant) = self.assistant.clone().filter(|_| self.asking) {
+            assistant.update(cx, |a, cx| a.back(window, cx));
+            return true;
+        }
+        if ui::narrow() && std::mem::take(&mut self.drawer) {
+            cx.notify();
+            return true;
+        }
+        self.dock.clone().is_some_and(|dock| dock.update(cx, |dock, cx| dock.back(window, cx)))
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let narrow = window.viewport_size().width < NARROW;
+        // A drawer has the rail in it too.
+        let had = self.sidebar.read(cx).has_focus(window, cx) || narrow && self.rail.read(cx).has_focus(window, cx);
+        let open = if narrow {
+            self.drawer = !self.drawer;
+            cx.notify();
+            self.drawer
+        } else {
+            prefs::update(cx, |p| p.sidebar_open = !p.sidebar_open);
+            prefs::get(cx).sidebar_open
+        };
+        if had && !open {
+            self.into_page(window, cx);
+        }
+    }
+
+    /// The keyboard was in something that is no longer on the screen, so the page in front has it.
+    fn into_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_dock(window, cx, |d, window, cx| {
+            let pane = d.focused;
+            d.enter(pane, window, cx);
+        });
     }
 
     fn toggle_palette(&mut self, from: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -289,6 +434,58 @@ impl Shell {
         cx.subscribe_in(&palette, window, |_, _, _: &PaletteEvent, window, cx| crate::float::close(window, cx)).detach();
         crate::float::view("palette", from, 640., palette.clone().into(), window, cx);
         palette.update(cx, |p, cx| p.focus(window, cx));
+    }
+
+    /// The keyboard goes to the part of the window beside the one that has it.
+    fn step_region(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dock) = self.dock.clone() else { return };
+        // What lies over the page keeps the keyboard until it is put away.
+        if crate::float::busy() || window.context_stack().iter().any(|c| c.contains("Sheet")) {
+            return;
+        }
+        let narrow = ui::narrow();
+        let p = prefs::get(cx);
+        let open = if narrow { self.drawer } else { p.sidebar_open && !self.zen };
+        let rails = p.project_rail && if narrow { self.drawer } else { !self.zen && dock.read(cx).full.is_none() };
+        let at = if self.rail.read(cx).has_focus(window, cx) {
+            Some(Region::Rail)
+        } else if self.sidebar.read(cx).has_focus(window, cx) {
+            Some(Region::Sidebar)
+        } else {
+            let found = dock.read(cx).region(window, cx);
+            // The Tab key may have gone on into another pane than the one in front.
+            if let Some((pane, _)) = found.filter(|(pane, _)| *pane != dock.read(cx).focused) {
+                dock.update(cx, |d, cx| d.front_pane(pane, window, cx));
+            }
+            found.map(|(_, region)| region)
+        };
+        let shown: Vec<Region> = REGIONS
+            .into_iter()
+            .filter(|region| match region {
+                Region::Rail => rails,
+                Region::Sidebar => open,
+                own => dock.read(cx).offers(*own, window, cx),
+            })
+            .collect();
+        match beside(&shown, at, by) {
+            Some(Region::Rail) => self.rail.update(cx, |rail, cx| rail.take_focus(window, cx)),
+            Some(Region::Sidebar) => self.sidebar.update(cx, |sidebar, cx| sidebar.take_focus(window, cx)),
+            Some(region) => {
+                // The drawer lies over the page that is gone to.
+                self.drawer = false;
+                dock.update(cx, |d, cx| d.go_to(region, window, cx));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// The keys for a divider, while the sidebar is what they are pressed in. Anywhere else they are the dock's.
+    fn widen(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::narrow() || !self.sidebar.read(cx).has_focus(window, cx) {
+            return cx.propagate();
+        }
+        prefs::update(cx, |p| p.sidebar_width = (p.sidebar_width + by * NUDGE).clamp(208., 480.));
     }
 
     fn on_dock(&self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
@@ -317,26 +514,38 @@ impl Shell {
             NextPane => |d, window, cx| d.step_pane(1, window, cx),
             PreviousPane => |d, window, cx| d.step_pane(-1, window, cx),
             OpenTerminal => |d, window, cx| d.open_terminal(window, cx),
+            FocusComposer => |d, window, cx| d.go_to(Region::Composer, window, cx),
         );
         thread!(el,
-            FocusComposer => |t, window, cx| t.composer.update(cx, |c, cx| c.focus(window, cx)),
             AttachFile => |t, _, cx| t.composer.update(cx, |c, cx| c.pick_files(cx)),
             JumpToEnd => |t, _, cx| t.to_end(cx),
             CopyReply => |t, _, cx| t.copy_reply(cx),
             PinThread => |t, _, cx| t.toggle_pin(cx),
             ForkThread => |t, window, cx| t.fork(window, cx),
             FindInThread => |t, window, cx| t.find(window, cx),
+            PreviousTurn => |t, window, cx| t.turn_by(-1, window, cx),
+            NextTurn => |t, window, cx| t.turn_by(1, window, cx),
+            PageUpThread => |t, window, cx| t.page_by(-1., window, cx),
+            PageDownThread => |t, window, cx| t.page_by(1., window, cx),
+            StepsFocus => |t, window, cx| t.focus_steps(window, cx),
         )
+        .on_action(cx.listener(|this, _: &NextRegion, window, cx| this.step_region(1, window, cx)))
+        .on_action(cx.listener(|this, _: &PreviousRegion, window, cx| this.step_region(-1, window, cx)))
+        .on_action(cx.listener(|this, _: &PushLeft, window, cx| this.widen(-1., window, cx)))
+        .on_action(cx.listener(|this, _: &PushRight, window, cx| this.widen(1., window, cx)))
         .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
             // A chord is still down when it is heard; a click or a row of the palette is not.
             this.ask(if window.modifiers().modified() { Via::Hold } else { Via::Key }, window, cx);
         }))
         .on_action(cx.listener(|_, _: &ToggleDetails, _, cx| prefs::update(cx, |p| p.turn_details(!p.shows_details()))))
-        .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.on_dock(window, cx, |d, window, cx| d.navigate(Route::Settings("keyboard".into()), window, cx))))
         .on_action(cx.listener(|_, _: &TextBigger, _, cx| prefs::update(cx, |p| p.text_size = (p.text_size + 5).min(140))))
         .on_action(cx.listener(|_, _: &TextSmaller, _, cx| prefs::update(cx, |p| p.text_size = (p.text_size - 5).max(80))))
-        .on_action(cx.listener(|this, _: &ToggleZen, _, cx| {
+        .on_action(cx.listener(|this, _: &ToggleZen, window, cx| {
+            let had = this.sidebar.read(cx).has_focus(window, cx) || this.rail.read(cx).has_focus(window, cx);
             this.zen = !this.zen;
+            if had && this.zen && !ui::narrow() {
+                this.into_page(window, cx);
+            }
             cx.notify();
         }))
     }
@@ -380,13 +589,16 @@ impl Render for Shell {
         crate::web::drawn(window);
         theme::turn(window, cx);
         let c = colors(cx);
-        let base = div().id("shell").key_context("Daedalus").track_focus(&self.focus).relative().size_full().bg(c.background).text_color(c.foreground).font(theme::face()).text_size(theme::fit(13.5, 14.)).line_height(px(20.)).child(crate::wheel::listen()).child(self.frames.clone());
+        let base = div().id("shell").key_context("Daedalus").track_focus(&self.focus).relative().size_full().bg(c.background).text_color(c.foreground).font(theme::face()).text_size(theme::fit(13.5, 14.)).line_height(px(20.)).child(crate::wheel::listen()).child(self.frames.clone())
+            // Before there is a server too: there is something to press, and the keys can be read up on.
+            .on_action(|_: &ToggleHints, window: &mut Window, cx: &mut App| crate::hints::toggle(window, cx))
+            .on_action(|_: &ShowShortcuts, window: &mut Window, cx: &mut App| crate::cheatsheet::toggle(window, cx));
         let connection = store(cx).read(cx).connection.clone();
         if store(cx).read(cx).server().is_none() {
-            return base.child(self.connect.clone()).children(caption::band(window)).child(self.float.clone()).child(self.toasts.clone()).children(caption::keys(false, window, &c));
+            return base.child(self.connect.clone()).children(caption::band(window)).child(self.float.clone()).child(self.toasts.clone()).children(crate::hints::layer(window, cx)).children(caption::keys(false, window, &c));
         }
         if let Some(screen) = connect::blocked(&connection, cx) {
-            return base.child(screen).children(caption::band(window)).child(self.float.clone()).child(self.toasts.clone()).children(caption::keys(false, window, &c));
+            return base.child(screen).children(caption::band(window)).child(self.float.clone()).child(self.toasts.clone()).children(crate::hints::layer(window, cx)).children(caption::keys(false, window, &c));
         }
         let Some(dock) = self.dock.clone() else { return base };
         // Kit's own controls measure in rems, so they follow the reader's text size through here.
@@ -399,9 +611,15 @@ impl Render for Shell {
         let p = prefs::get(cx).clone();
         let open = if narrow { self.drawer } else { p.sidebar_open && !self.zen };
         let shown = crate::motion::follow("sidebar", if open { 1. } else { 0. }, if settled { crate::motion::Feel(0.36, 0.92) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
+        // It stays when the sidebar is folded, and goes when nothing but a page is wanted.
+        let rails = p.project_rail && !self.zen && dock.read(cx).full.is_none();
+        let railed = crate::motion::follow("project-rail", if rails { 1. } else { 0. }, if settled { crate::motion::Feel(0.36, 1.) } else { crate::motion::AT_ONCE }, window, cx).clamp(0., 1.);
+        let beside = crate::motion::follow("project-rail-wide", project_rail::wide(cx), if settled { crate::motion::Feel(0.36, 1.) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
         // Dragged to a place on the screen, so it is that many pixels whatever the text size.
         let px = gpui_kit::px;
-        let width = if narrow { 296. } else { p.sidebar_width };
+        // A drawer with the rail in it is wider, but leaves some of the page to press.
+        let drawer = if p.project_rail { (296. + beside).min(f32::from(window.viewport_size().width) - 56.).max(296.) } else { 296. };
+        let width = if narrow { drawer } else { p.sidebar_width };
         let inset = p.floating && !narrow && !self.zen;
         let testing = crate::perf::running().then(|| self.lab.clone());
         // A phone's keyboard lies over the page, and so do its notch and its bar: what is in the
@@ -414,10 +632,12 @@ impl Render for Shell {
         // Where only its last place is known, the way there is ours.
         let guess = settled && !platform::follows_keyboard();
         let under = crate::motion::follow("keyboard", under, if guess { crate::motion::Feel(0.24, 1.) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
-        let asked = crate::motion::follow("assistant", if self.asking { 1. } else { 0. }, if self.asking { crate::motion::OPEN } else { crate::motion::SHUT }, window, cx).clamp(0., 1.);
+        let asked = crate::motion::follow("assistant", if self.asking { 1. } else { 0. }, if self.asking { crate::motion::OPEN } else { crate::assistant::LEAVES }, window, cx).clamp(0., 1.);
         // Drawn from what it drew before unless something in it changed, so a movement elsewhere in
         // the window costs only itself.
         let list = |own: &Entity<Sidebar>| own.clone().cached(StyleRefinement::default().size_full());
+        let marks = || self.rail.clone().cached(StyleRefinement::default().size_full());
+        let rail = (!narrow && railed > 0.01).then(|| div().relative().h_full().flex_shrink_0().overflow_hidden().w(px(beside * railed)).opacity(railed).child(div().absolute().top_0().bottom_0().right_0().w(px(beside)).child(marks())));
         let ghost = |wide: f32| div().absolute().top_0().left_0().h_full().w(gpui_kit::px(wide)).overflow_hidden().opacity(0.004);
         let unseen = match self.warming {
             Some(0) if narrow && shown <= 0.01 => Some(ghost(width).child(list(&self.sidebar))),
@@ -448,6 +668,7 @@ impl Render for Shell {
                 prefs::update(cx, |p| p.sidebar_open = true);
                 this.sidebar.update(cx, |s, cx| s.search(window, cx));
             }))
+            .on_action(cx.listener(|_, _: &RefreshAll, _, cx| crate::refresh::all(cx)))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
                 let dark = colors(cx).dark;
                 prefs::update(cx, |p| p.theme = if dark { prefs::ThemeChoice::Light } else { prefs::ThemeChoice::Dark });
@@ -469,14 +690,14 @@ impl Render for Shell {
                     .min_h_0()
                     .w_full()
                     .on_drag_move(cx.listener(|_, event: &DragMoveEvent<SidebarDrag>, _, cx| {
-                        let width = f32::from(event.event.position.x).clamp(208., 480.);
+                        let width = (f32::from(event.event.position.x) - project_rail::width(cx)).clamp(208., 480.);
                         prefs::update(cx, |p| p.sidebar_width = width);
                     }))
                     .when(!narrow, |d| {
-                        d.child(sidebar).when(open, |d| d.child(div().id("sidebar-grip").group("grip").relative().w(px(8.)).ml(px(-8.)).h_full().cursor_col_resize().child(div().absolute().top(relative(0.5)).mt(px(-24.)).left(px(3.)).w(px(4.)).h(px(48.)).rounded_full().bg(c.tint).opacity(0.).group_hover("grip", |s| s.opacity(0.7))).on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| SidebarDrag))))
+                        d.children(rail).child(sidebar).when(open, |d| d.child(div().id("sidebar-grip").group("grip").relative().w(px(8.)).ml(px(-8.)).h_full().cursor_col_resize().child(div().absolute().top(relative(0.5)).mt(px(-24.)).left(px(3.)).w(px(4.)).h(px(48.)).rounded_full().bg(c.tint).opacity(0.).group_hover("grip", |s| s.opacity(0.7))).on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| SidebarDrag))))
                     })
                     .bg(c.chrome)
-                    .child(div().flex_1().min_w_0().h_full().when(inset, |d| d.pl(px(8. * (1. - shown.min(1.))))).child(page)),
+                    .child(div().flex_1().min_w_0().h_full().when(inset, |d| d.pl(px(8. * (1. - shown.min(1.)) * (1. - railed)))).child(page)),
             )
             .when(narrow && shown > 0.01, |d| {
                 d.child(
@@ -485,24 +706,27 @@ impl Render for Shell {
                             this.drawer = false;
                             cx.notify();
                         })),
-                    ).child(div().absolute().left(px((shown - 1.) * width)).top_0().bottom_0().w(px(width)).pt(px(above)).occlude().bg(c.chrome).shadow(ui::shadow_float(&c)).child(list(&self.sidebar))),
+                    ).child(div().absolute().left(px((shown - 1.) * width)).top_0().bottom_0().w(px(width)).pt(px(above)).occlude().bg(c.chrome).shadow(ui::shadow_float(&c)).flex().when(p.project_rail, |d| d.child(div().h_full().flex_shrink_0().w(px(beside)).child(marks()))).child(div().flex_1().min_w_0().h_full().child(list(&self.sidebar)))),
                 )
             })
             .when(narrow && p.assistant_button && voice::can() && asked < 0.01, |d| {
                 d.child(
-                    ui::Button::new("talk")
-                        .tip("Talk to the assistant")
-                        .look(ui::Look::Primary)
-                        .content(ui::icon(i!("mic"), 24., c.primary_fg))
-                        .disabled(voice::holder().is_some())
-                        .absolute()
-                        .right(theme::px(16.))
-                        .bottom(px(under) + theme::px(88.))
-                        .size(theme::px(56.))
-                        .px_0()
-                        .rounded_full()
-                        .shadow(ui::shadow_float(&c))
-                        .on_click(cx.listener(|this, _, window, cx| this.ask(Via::Key, window, cx))),
+                    crate::assistant::door(
+                        "talk",
+                        ui::Button::new("talk")
+                            .tip("Talk to the assistant")
+                            .look(ui::Look::Primary)
+                            .content(ui::icon(i!("mic"), 24., c.primary_fg))
+                            .disabled(voice::holder().is_some())
+                            .size(theme::px(56.))
+                            .px_0()
+                            .rounded_full()
+                            .shadow(ui::shadow_float(&c))
+                            .on_click(cx.listener(|this, _, window, cx| this.ask(Via::Key, window, cx))),
+                    )
+                    .absolute()
+                    .right(theme::px(16.))
+                    .bottom(px(under) + theme::px(88.)),
                 )
             })
             .children(self.assistant.clone().filter(|_| asked > 0.01).map(|a| {
@@ -512,7 +736,28 @@ impl Render for Shell {
             .children(unseen)
             .child(self.float.clone())
             .child(self.toasts.clone())
+            .children(crate::hints::layer(window, cx))
             // Over all of it: a window can always be put away.
             .children(caption::keys(inset, window, &c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn f6_goes_round_what_is_on_the_screen() {
+        use Region::*;
+        let all = REGIONS.as_slice();
+        assert_eq!((beside(all, Some(Rail), 1), beside(all, Some(Composer), 1), beside(all, Some(Rail), -1)), (Some(Sidebar), Some(Rail), Some(Composer)));
+        // A page that is no conversation, with the sidebar folded and no rail.
+        let few = [Strip, Page];
+        assert_eq!((beside(&few, Some(Page), 1), beside(&few, Some(Strip), -1)), (Some(Strip), Some(Page)));
+        // It was in the sidebar when that was folded away.
+        assert_eq!((beside(&few, Some(Sidebar), 1), beside(&few, Some(Sidebar), -1)), (Some(Strip), Some(Page)));
+        assert_eq!((beside(all, None, 1), beside(all, None, -1)), (Some(Rail), Some(Composer)));
+        assert_eq!((beside(&[Page], Some(Page), 1), beside(&[], Some(Page), 1)), (Some(Page), None));
     }
 }

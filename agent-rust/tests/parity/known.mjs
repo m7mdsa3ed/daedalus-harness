@@ -3,6 +3,9 @@
  * so nothing else in the same place goes unread.
  */
 export function known(seen, scenario) {
+  // The prompt and the tools' descriptions are each runtime's own words. Which
+  // tools a turn has, and what each takes, still has to match.
+  for (const { body } of Object.values(seen.requests ?? {}).flat()) reword(body);
   // How fast an answer came and what a turn waited on are the clock's, and so is
   // whether either was long enough to be said.
   for (const { result } of seen.said ?? []) delete result?._meta?.daedalus?.generation;
@@ -25,8 +28,9 @@ export function known(seen, scenario) {
     // conversation that is open read it.
     for (const { body } of seen.requests?.main ?? [])
       body.messages = body.messages.filter((m) => !(m.role === "user" && String(m.content).startsWith("<task-notification>")));
-  // A tool result worded otherwise is counted otherwise.
-  if (scenario.counts === false) for (const log of [seen, ...(seen.log ?? [])]) uncount(log.updates);
+  // Each part of a request is counted as a share of all of it, so other words
+  // anywhere change every count. `trace.rs` tests its own.
+  for (const log of [seen, ...(seen.log ?? [])]) uncount(log.updates);
   return text(seen, (s) =>
     s
       // The JSON parser's own words for what is wrong.
@@ -45,6 +49,13 @@ function text(value, change) {
   if (Array.isArray(value)) return value.map((v) => text(v, change));
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, text(v, change)]));
   return value;
+}
+
+function reword(body) {
+  for (const tool of body?.tools ?? []) delete (tool.function ?? tool).description;
+  const core = (t) => t.replace(/You are Daedalus Agent, a coding agent[\s\S]*?(?=## Tools available to you)/, "<core>\n\n");
+  if (body?.system) body.system = text(body.system, core);
+  for (const m of body?.messages ?? []) if (m.role === "system") m.content = text(m.content, core);
 }
 
 function uncount(lanes) {

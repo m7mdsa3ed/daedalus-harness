@@ -22,12 +22,12 @@
  * follow-up is not a new question, and a started thread's picks are staged,
  * never taken, so nothing here touches the queue, the steer or a staged change.
  */
-import { decide, type DecisionQuestion } from "../decide.js";
+import { decide, readsImages, type DecisionImage, type DecisionQuestion } from "../decide.js";
 import { HttpError } from "../http-error.js";
 import { personas as personaLibrary } from "../library.js";
 import type { Profile } from "../profiles.js";
-import { decisionTarget, readDecisionCombine, readDecisionThresholds, sideTarget, type DecisionQuestionName } from "../side-models.js";
-import { questionGate, unworthyReason, type GateSkip } from "./gate.js";
+import { decisionTarget, readDecisionCombine, readDecisionImages, readDecisionThresholds, sideTarget, type DecisionQuestionName } from "../side-models.js";
+import { commandReason, questionGate, unworthyReason, type GateSkip } from "./gate.js";
 import { judgeChoice, type ChoiceLabel, type DecisionThresholds, type JudgeWords } from "./judge.js";
 import { MODEL_WORDS, modelCandidates, modelQuestion, routableModels } from "./model.js";
 import { PERSONA_WORDS, personaLabels, personaQuestion, type PersonaChoice } from "./persona.js";
@@ -74,6 +74,9 @@ export interface DraftFacts {
   text: string;
   /** An image is attached. */
   image: boolean;
+  /** The attached images, made small. Read only when a decision model will be
+      shown them. */
+  pictures?: () => Promise<DecisionImage[]>;
   /** The other projects this message might belong to, when the caller wants a
       project *suggestion* (`classify/project.ts`) — only the ahead read does,
       because the send never moves a project. Absent = the question is not
@@ -100,6 +103,8 @@ export interface PipelineDeps {
   lane: (question: DecisionQuestionName) => Promise<Target | null>;
   /** Whether questions on the same pair share one call. */
   combine: () => Promise<boolean>;
+  /** Whether a decision model that reads images is shown the attached ones. */
+  images: () => Promise<boolean>;
   personas: () => Promise<PersonaChoice[]>;
   thresholds: (name: DecisionQuestionName) => Promise<DecisionThresholds>;
 }
@@ -129,13 +134,15 @@ const DEFAULT_DEPS: PipelineDeps = {
   call: decide,
   lane: questionLane,
   combine: readDecisionCombine,
+  images: readDecisionImages,
   personas: () => personaLibrary.list(),
   thresholds: readDecisionThresholds,
 };
 
-/** What the decision is about: the project and the message, capped. */
+/** What the decision is about: the project and the message, capped. A message
+    with no words is only ever asked about beside its pictures. */
 export function classifyState(projectName: string, text: string): string {
-  return `Project: ${projectName}\n\n${text.trim().slice(0, MAX_TEXT)}`;
+  return `Project: ${projectName}\n\n${text.trim().slice(0, MAX_TEXT) || "(No words: the message is what is attached.)"}`;
 }
 
 const notClassified = (skip: GateSkip): QuestionOutcome => (skip.silent ? quiet : { picked: null, said: `not classified — ${skip.reason}` });
@@ -150,7 +157,8 @@ export async function classifyFirstMessage(
   deps: PipelineDeps = DEFAULT_DEPS,
 ): Promise<Classification> {
   const out: Classification = { persona: quiet, model: quiet, project: quiet };
-  if (!facts.text.trim()) return out;
+  const wordless = !facts.text.trim();
+  if (wordless && !facts.image) return out;
 
   /* Which questions apply at all, before anything is read: their switches,
      their hand-pick guard, and — for the model — whether the profile has opted
@@ -200,12 +208,17 @@ export async function classifyFirstMessage(
   /* The message's own gate is shared: a shell line is not worth asking about
      for a persona or for a model. */
   const unworthy = unworthyReason(facts.text);
-  if (unworthy) {
-    for (const name of open) out[name] = { picked: null, said: `not classified — ${unworthy}` };
-    return out;
-  }
+  /* What a question comes to when the words alone say too little: nothing at
+     all for no words, and the reason for a few. */
+  const tooLittle: QuestionOutcome | null = wordless ? quiet : unworthy ? { picked: null, said: `not classified — ${unworthy}` } : null;
 
   try {
+    const showing = facts.image && !!facts.pictures && !commandReason(facts.text) && (await deps.images());
+    if (tooLittle && !showing) {
+      for (const name of open) out[name] = tooLittle;
+      return out;
+    }
+
     const lanes = new Map<DecisionQuestionName, Target>();
     await Promise.all(
       open.map(async (name) => {
@@ -214,6 +227,26 @@ export async function classifyFirstMessage(
         else out[name] = { picked: null, said: "not classified — no decision model is available (Settings › AI)" };
       }),
     );
+
+    /* The pictures are for the models that read them; a text-only one is asked
+       what it always was. Making them small comes out of the call's own time,
+       so a send never waits longer for having something attached. */
+    let timeoutMs = opts.timeoutMs ?? AHEAD_TIMEOUT_MS;
+    const sighted = (lane: Target) => readsImages(lane.profile.models.find((m) => m.id === lane.model));
+    let pictures: DecisionImage[] = [];
+    if (showing && [...lanes.values()].some(sighted)) {
+      const started = Date.now();
+      pictures = await facts.pictures!();
+      timeoutMs = Math.max(1, timeoutMs - (Date.now() - started));
+    }
+    if (tooLittle) {
+      for (const name of open) {
+        const lane = lanes.get(name);
+        if (lane && pictures.length > 0 && sighted(lane)) continue;
+        lanes.delete(name);
+        out[name] = tooLittle;
+      }
+    }
 
     const asked: Asked[] = [];
     if (lanes.has("persona")) {
@@ -284,7 +317,8 @@ export async function classifyFirstMessage(
     }
     await Promise.all(
       [...groups.values()].map(async (group) => {
-        const result = await askAll(group.lane, facts, group.asked, opts, deps.call);
+        const images = sighted(group.lane) ? pictures : [];
+        const result = await askAll(group.lane, facts, group.asked, { timeoutMs, signal: opts.signal, images }, deps.call);
         for (const one of group.asked) {
           if ("failed" in result) {
             out[one.name] = { picked: null, said: `kept — ${result.failed}` };
@@ -316,7 +350,7 @@ async function askAll(
   lane: Target,
   facts: DraftFacts,
   asked: Asked[],
-  opts: { timeoutMs?: number; signal?: AbortSignal },
+  opts: { timeoutMs: number; signal?: AbortSignal; images: readonly DecisionImage[] },
   call: typeof decide,
 ): Promise<{ answers: Record<string, { choice?: Record<string, number> }>; model: string } | { failed: string }> {
   try {
@@ -324,7 +358,8 @@ async function askAll(
       model: lane.model,
       state: classifyState(facts.projectName, facts.text),
       questions: Object.fromEntries(asked.map((one) => [one.name, one.question])),
-      timeoutMs: opts.timeoutMs ?? AHEAD_TIMEOUT_MS,
+      ...(opts.images.length > 0 ? { images: opts.images } : {}),
+      timeoutMs: opts.timeoutMs,
       signal: opts.signal,
     });
   } catch (err) {

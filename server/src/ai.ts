@@ -54,7 +54,7 @@ export type HelperTool = {
   execute: (input: never, opts: { abortSignal?: AbortSignal; callClient?: (request: unknown) => Promise<unknown> }) => Promise<unknown> | unknown;
   /** This call waits for a person before it runs: the sentence they are asked
       to approve, or null when this input needs no one. */
-  needsApproval?: (input: never) => string | null;
+  needsApproval?: (input: never) => string | null | Promise<string | null>;
 };
 
 /** A call a person must approve. The turn waits on the answer; a denial is the
@@ -146,6 +146,30 @@ function describe(error: unknown, label: string): string {
   return error instanceof Error ? error.message : `the ${label} failed`;
 }
 
+/** Run one tool call: ask first where it must be asked, and give it the app
+    where there is one. The one gate a typed turn and a spoken one both use. */
+export async function runHelperTool(
+  name: string,
+  t: HelperTool,
+  input: unknown,
+  opts: { toolCallId: string; abortSignal?: AbortSignal; approve: HelperTurnInput["approve"]; callClient: HelperTurnInput["callClient"] },
+): Promise<unknown> {
+  const { toolCallId, approve, callClient } = opts;
+  const title = (await t.needsApproval?.(input as never)) ?? null;
+  if (title !== null) {
+    const approved = approve ? await approve({ toolCallId, toolName: name, input, title }) : false;
+    if (!approved) return DECLINED;
+  }
+  const client = callClient
+    ? async (request: unknown) => {
+        const answer = await callClient({ toolCallId, toolName: name, request });
+        if (!answer.ok) throw new Error(answer.error);
+        return answer.result;
+      }
+    : undefined;
+  return t.execute(input as never, { abortSignal: opts.abortSignal, ...(client ? { callClient: client } : {}) });
+}
+
 function toolSet(
   tools: Record<string, HelperTool> | undefined,
   approve: HelperTurnInput["approve"],
@@ -157,21 +181,8 @@ function toolSet(
     out[name] = tool({
       description: t.description,
       inputSchema: jsonSchema(t.inputSchema as JSONSchema7),
-      execute: async (input: unknown, opts: { abortSignal?: AbortSignal; toolCallId: string }) => {
-        const title = t.needsApproval?.(input as never) ?? null;
-        if (title !== null) {
-          const approved = approve ? await approve({ toolCallId: opts.toolCallId, toolName: name, input, title }) : false;
-          if (!approved) return DECLINED;
-        }
-        const client = callClient
-          ? async (request: unknown) => {
-              const answer = await callClient({ toolCallId: opts.toolCallId, toolName: name, request });
-              if (!answer.ok) throw new Error(answer.error);
-              return answer.result;
-            }
-          : undefined;
-        return t.execute(input as never, { abortSignal: opts.abortSignal, ...(client ? { callClient: client } : {}) });
-      },
+      execute: (input: unknown, opts: { abortSignal?: AbortSignal; toolCallId: string }) =>
+        runHelperTool(name, t, input, { toolCallId: opts.toolCallId, abortSignal: opts.abortSignal, approve, callClient }),
     });
   }
   return out;

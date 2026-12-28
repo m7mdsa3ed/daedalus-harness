@@ -33,6 +33,79 @@ fn wrapped(said: &str) -> Option<(Option<String>, Option<String>, String)> {
     Some((attr("sessionID").or_else(|| attr("id")), attr("state"), inner.unwrap_or(body).trim().to_string()))
 }
 
+/// What a call of the harness's own agent tools is for, which its row says in place of the tool's name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Errand {
+    pub title: String,
+    pub detail: Option<String>,
+    /// "Workflow", "Subagent" or "Ask", for one that sends somebody out.
+    pub kind: Option<&'static str>,
+    /// How many steps each phase of a workflow has, as far as it says so before it runs.
+    pub shape: Vec<usize>,
+}
+
+/// The words a script gives for a key of its own, in the order they stand in.
+fn literals(source: &str, found: &Regex) -> Vec<String> {
+    found.captures_iter(source).filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3))).map(|m| m.as_str().to_string()).collect()
+}
+
+fn given(key: &str) -> Regex {
+    Regex::new(&format!(r#"\b{key}\s*:\s*(?:'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`)"#)).expect("a pattern")
+}
+
+/// Whether a call of the harness's own sends somebody out.
+pub fn sends_out(tool: &Tool) -> bool {
+    is_ours(tool)
+}
+
+pub fn errand(tool: &Tool) -> Option<Errand> {
+    let (server, name) = parse_mcp(&identity(tool)?)?;
+    if server != "agents" {
+        return None;
+    }
+    let input = &tool.raw_input;
+    let plain = |title: &str| Some(Errand { title: title.into(), ..Default::default() });
+    match name.as_str() {
+        "agent" | "ask_agent" => {}
+        "agent_status" => return plain("Check on a run"),
+        "agent_message" => return Some(Errand { title: "Follow up with an agent".into(), detail: any(input, &["prompt", "message"]).map(|t| super::first_line(&t)), ..Default::default() }),
+        "agent_control" => return plain(match input["action"].as_str() { Some("cancel") => "Stop a run", Some("pause") => "Pause a run", Some("resume") => "Resume a run", Some("signal") => "Signal a run", _ => "Control a run" }),
+        "agent_list" => return plain("List the agents to ask"),
+        "list_workflows" => return plain("List saved workflows"),
+        "save_workflow" => return plain("Save a workflow"),
+        "delete_workflow" => return plain("Delete a saved workflow"),
+        _ => return None,
+    }
+    let said = |names: Vec<String>, steps: usize| {
+        let steps = (steps > 0).then(|| crate::ui::plural(steps, "step"));
+        let names = (!names.is_empty()).then(|| names.join(" \u{2192} "));
+        Some([names, steps].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")).filter(|s| !s.is_empty())
+    };
+    let own = text(&input["description"]);
+    let flow = |title: Option<String>, detail: Option<String>, shape: Vec<usize>| Some(Errand { title: title.unwrap_or_else(|| "Workflow".into()), detail, kind: Some("Workflow"), shape });
+    if let Some(phases) = input["phases"].as_array() {
+        let shape: Vec<usize> = phases.iter().map(|p| p["steps"].as_array().map_or(0, Vec::len)).collect();
+        return flow(own, said(phases.iter().filter_map(|p| text(&p["name"])).map(|n| super::capital(&super::words(&n))).collect(), shape.iter().sum()), shape);
+    }
+    if let Some(steps) = input["steps"].as_array() {
+        return flow(own, said(Vec::new(), steps.len()), vec![steps.len()]);
+    }
+    if let Some(script) = input["script"].as_str() {
+        // Only what it says of itself at its head: the rest is known once it runs.
+        let head = script.find("phase(").or_else(|| script.find("await ")).map_or(script, |at| &script[..at]);
+        static NAME: LazyLock<Regex> = LazyLock::new(|| given("name"));
+        static TITLE: LazyLock<Regex> = LazyLock::new(|| given("title"));
+        let phases = literals(head, &TITLE);
+        return flow(literals(head, &NAME).into_iter().next().map(|n| super::one_line(&n)), said(phases.clone(), 0), vec![1; phases.len()]);
+    }
+    if let Some(saved) = text(&input["name"]) {
+        return flow(Some(saved), Some("Saved workflow".into()), Vec::new());
+    }
+    let prompt = text(&input["prompt"]).map(|p| super::first_line(&p));
+    let asked = any(input, &["agent", "profile"]);
+    Some(Errand { title: own.clone().or_else(|| prompt.clone()).unwrap_or_else(|| "Subagent".into()), detail: asked.clone().or_else(|| prompt.filter(|_| own.is_some())), kind: Some(if asked.is_some() { "Ask" } else { "Subagent" }), shape: Vec::new() })
+}
+
 /// Whether it is the harness's own tool, and not one of a runtime with the same name.
 fn is_ours(tool: &Tool) -> bool {
     identity(tool).and_then(|n| parse_mcp(&n)).is_some_and(|(server, name)| server == "agents" && matches!(name.as_str(), "agent" | "ask_agent"))
@@ -93,7 +166,8 @@ pub struct Message {
 }
 
 pub fn message(tool: &Tool) -> Option<Message> {
-    if !matches!(bare(tool).as_str(), "sendmessage" | "send_message") {
+    // Gmail and Google Chat have a tool of that name too, and theirs goes to a person.
+    if !matches!(bare(tool).as_str(), "sendmessage" | "send_message") || super::google::google(tool).is_some() {
         return None;
     }
     let input = &tool.raw_input;
@@ -132,6 +206,22 @@ mod tests {
         assert_eq!((ours.ask, ours.session.as_deref(), ours.report.as_str()), (true, Some("t"), "Done."));
         assert!(launch(&call("mcp__agents__agent", json!({"steps": []}), Value::Null)).is_none());
         assert!(launch(&call("mcp__crm__agent", json!({}), Value::Null)).is_none());
+        assert!(message(&call("send_message", json!({"to": "a"}), Value::Null)).is_some());
+        assert!(message(&call("mcp__gmail__send_message", json!({"to": ["a@b.c"]}), Value::Null)).is_none());
+    }
+
+    #[test]
+    fn a_launch_says_what_it_sent_out() {
+        let of = |input: Value| errand(&call("mcp__agents__agent", input, Value::Null)).unwrap();
+        let script = of(json!({"script": "export const meta = { name: 'release', description: 'x', phases: [{ title: 'Plan' }, { title: 'Finish' }] }\nphase('Plan')\nawait agent('x', { title: 'Not a phase' })"}));
+        assert_eq!((script.title.as_str(), script.detail.as_deref(), script.kind, script.shape), ("release", Some("Plan \u{2192} Finish"), Some("Workflow"), vec![1, 1]));
+        let phased = of(json!({"description": "Check it", "phases": [{"name": "gather", "steps": [{}, {}]}, {"name": "join", "steps": [{}]}]}));
+        assert_eq!((phased.title.as_str(), phased.detail.as_deref(), phased.shape), ("Check it", Some("Gather \u{2192} Join \u{b7} 3 steps"), vec![2, 1]));
+        let one = of(json!({"description": "Audit", "prompt": "Read the routes\nall of them"}));
+        assert_eq!((one.title.as_str(), one.kind), ("Audit", Some("Subagent")));
+        assert_eq!(of(json!({"prompt": "Look", "agent": "Codex"})).kind, Some("Ask"));
+        assert_eq!(errand(&call("mcp__agents__agent_control", json!({"action": "cancel"}), Value::Null)).unwrap().title, "Stop a run");
+        assert_eq!(errand(&call("mcp__plan__plan_get", json!({}), Value::Null)), None);
     }
 
     #[test]

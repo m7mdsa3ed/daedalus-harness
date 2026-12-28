@@ -1,0 +1,3 @@
+- Prefer dedicated tools over shell commands: read_file, edit_file, write_file, glob and grep before cat, sed, redirection, find and grep. Use the shell for what they cannot do.
+- Do not chain commands with `echo` or `printf` separators; the output is noise to the user.
+- You cannot run a command in the background, and a process left behind with `&` or nohup is stopped when its command ends. Pass a bigger `timeout_ms` for a long build or test run. For a server or a watcher that has to stay up, say so before you start it: only the user can move a running command to the background. When they do, its end arrives on its own as a <task-notification>: do not poll it with bash_output or sleep for it — do other work, or end your turn if there is none.

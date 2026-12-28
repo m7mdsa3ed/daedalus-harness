@@ -18,6 +18,7 @@ import { mcpServers as mcpLibrary } from "../src/library.js";
 import { mcpServersFor } from "../src/sessions.js";
 import {
   accessTokenFor,
+  askForRefreshToken,
   authStateOf,
   canonicalResource,
   completeAuthorization,
@@ -38,7 +39,7 @@ import {
   rewriteEndpointSse,
 } from "../src/mcp-shim.js";
 import { startAuthorization } from "@modelcontextprotocol/sdk/client/auth.js";
-import { redirectBase } from "../src/routes/library.js";
+import { libraryRoutes, redirectBase } from "../src/routes/library.js";
 
 let passed = 0;
 const failures: string[] = [];
@@ -464,6 +465,99 @@ await test("a stored OAuth client secret never leaves the server, and a blank up
   const storedRow = relisted.find((s) => s.id === created.id);
   assert.equal(storedRow?.hasOauthClient, false, "the stored row agrees: no secret under the new id");
   await mcpLibrary.remove(created.id);
+});
+
+await test("a server's group survives a save that does not name it, and an empty one clears it", async () => {
+  const input = { type: "http" as const, name: "grouped", url: "https://grouped.example/mcp", headers: [], auth: "none" as const };
+  const created = await mcpLibrary.create({ ...input, group: "Google" });
+  const group = (def: unknown) => (def as { group?: string }).group;
+  assert.equal(group(created), "Google");
+  assert.equal(group(await mcpLibrary.update(created.id, input)), "Google");
+  assert.equal(group(await mcpLibrary.update(created.id, { ...input, group: "" })), undefined);
+  await mcpLibrary.remove(created.id);
+});
+
+await test("only Google is asked for a refresh token in its own words", () => {
+  const google = new URL("https://accounts.google.com/o/oauth2/v2/auth?scope=x");
+  askForRefreshToken(google, "https://accounts.google.com");
+  assert.equal(google.searchParams.get("access_type"), "offline");
+  assert.equal(google.searchParams.get("prompt"), "consent");
+  const other = new URL("https://as.example/authorize?scope=x");
+  askForRefreshToken(other, "https://as.example");
+  assert.equal(other.search, "?scope=x");
+});
+
+/* Google's Workspace servers: the handshake is open, only a tool call is
+   refused, there is no registration endpoint, and the token endpoint wants the
+   secret of a client made by hand. */
+await test("a server with an open handshake connects with a stored client, secret included", async () => {
+  const secrets: (string | null)[] = [];
+  const google = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const base = `http://127.0.0.1:${(google.address() as { port: number }).port}`;
+      const json = (status: number, value: unknown) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(value));
+      };
+      if (req.url === "/.well-known/oauth-protected-resource/mcp/v1") {
+        return json(200, { resource: `${base}/mcp/v1`, authorization_servers: [`${base}/`], scopes_supported: ["calendar"] });
+      }
+      if (req.url === "/.well-known/oauth-authorization-server") {
+        return json(200, {
+          issuer: base, authorization_endpoint: `${base}/auth`, token_endpoint: `${base}/token`,
+          response_types_supported: ["code"], code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["client_secret_post"],
+        });
+      }
+      if (req.url === "/token") {
+        const secret = new URLSearchParams(body).get("client_secret");
+        secrets.push(secret);
+        return secret === "right"
+          ? json(200, { access_token: "g-access", token_type: "Bearer", expires_in: 3600, refresh_token: "g-refresh" })
+          : json(401, { error: "invalid_client", error_description: "bad secret" });
+      }
+      if (req.url === "/mcp/v1") return json(200, { jsonrpc: "2.0", id: 1, result: {} });
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise<void>((r) => google.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(google.address() as { port: number }).port}/mcp/v1`;
+
+  assert.deepEqual(await probeMcpAuth(url), { kind: "none" }, "Check does not take published metadata for a demand");
+  assert.equal((await probeMcpAuth(url, {}, { signIn: true })).kind, "oauth");
+
+  const open = await probeMcpAuth(url, {}, { signIn: true });
+  if (open.kind !== "oauth") throw new Error("probe did not report oauth");
+  await assert.rejects(registerMcpClient(open.metadata, "http://localhost:4001/oauth/mcp/callback", null), /redirect URI http:\/\/localhost:4001\/oauth\/mcp\/callback, then add its client ID and secret/);
+
+  const routes = new Hono();
+  libraryRoutes(routes, { sessions: {} as never });
+  const input = { type: "http" as const, name: "calendar", url, headers: [], auth: "oauth" as const, oauthClientId: "made-by-hand" };
+  const created = await mcpLibrary.create({ ...input, oauthClientSecret: "wrong" });
+  const connect = async () => {
+    const res = await routes.request(`/api/mcp-servers/${created.id}/authorize`, { method: "POST" });
+    const answer = await res.json() as { authorizeUrl: string };
+    assert.equal(res.status, 200, JSON.stringify(answer));
+    const q = new URL(answer.authorizeUrl).searchParams;
+    assert.equal(q.get("client_id"), "made-by-hand");
+    assert.equal(q.get("scope"), "calendar");
+    return routes.request(`/oauth/mcp/callback?code=c&state=${q.get("state")}`);
+  };
+
+  assert.equal((await connect()).status, 502);
+  assert.equal(await isConnected(created.id), false);
+
+  /* The secret is corrected on the row, and Connect takes the new one. */
+  await mcpLibrary.update(created.id, { ...input, oauthClientSecret: "right" });
+  assert.equal((await connect()).status, 200);
+  assert.deepEqual(secrets, ["wrong", "right"]);
+  assert.equal((await mcpOauth.get(created.id))!.refreshToken, "g-refresh");
+  assert.equal(await isConnected(created.id), true);
+
+  await mcpLibrary.remove(created.id);
+  google.close();
 });
 
 await test("disconnecting revokes what it can and always forgets locally", async () => {

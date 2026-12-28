@@ -19,6 +19,8 @@ pub struct Todo {
     pub text: String,
     pub status: String,
     pub high: bool,
+    /// A sub-step, drawn under the todo before it.
+    pub sub: bool,
 }
 
 impl Todo {
@@ -48,6 +50,16 @@ impl Checklist {
     pub fn done(&self) -> usize {
         self.todos.iter().filter(|t| t.done()).count()
     }
+    /// The steps in the finished fold, or the ones in the open list. A todo and its sub-steps go together:
+    /// into the fold once every one of them is done.
+    fn under_fold(&self, done: bool) -> Vec<(usize, &Todo)> {
+        let all: Vec<_> = self.todos.iter().enumerate().collect();
+        all.chunk_by(|_, next| next.1.sub).filter(|family| family.iter().all(|(_, t)| t.done()) == done).flatten().copied().collect()
+    }
+    /// How many the fold holds.
+    pub fn folded(&self) -> usize {
+        self.under_fold(true).len()
+    }
     pub fn part(&self) -> f32 {
         self.done() as f32 / self.todos.len().max(1) as f32
     }
@@ -58,7 +70,7 @@ impl Checklist {
         if self.finished() { c.success } else { c.primary }
     }
     fn done_label(&self) -> String {
-        match self.done() {
+        match self.folded() {
             1 if self.finished() => "1 step done".into(),
             n if self.finished() => format!("All {n} steps done"),
             n => format!("{n} done"),
@@ -66,19 +78,37 @@ impl Checklist {
     }
     /// The step it is on, or the next one.
     pub fn current(&self) -> Option<&Todo> {
-        self.todos.iter().find(|t| t.now()).or_else(|| self.todos.iter().find(|t| !t.done()))
+        let first = |want: fn(&Todo) -> bool| self.todos.iter().find(|t| want(t));
+        first(|t| t.now() && t.sub).or_else(|| first(Todo::now)).or_else(|| first(|t| !t.done()))
     }
     pub fn title(&self) -> String {
         self.card.as_ref().map_or_else(|| "Checklist".into(), |c| format!("Plan \u{b7} {}", c.key))
     }
 }
 
+/// The plan server answers sub-steps under their todo (`steps`). A list is drawn flat, those marked.
+fn flat(list: &[Value]) -> Vec<Value> {
+    list.iter()
+        .flat_map(|v| {
+            let mut top = v.clone();
+            let steps = top.as_object_mut().and_then(|o| o.remove("steps"));
+            let under = steps.as_ref().and_then(Value::as_array).into_iter().flatten().filter(|s| s.is_object()).map(|s| {
+                let mut s = s.clone();
+                s["sub"] = true.into();
+                s
+            });
+            std::iter::once(top).chain(under).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Every list spells its lines its own way: `content`, `text` or `step`.
 fn read(list: &[Value]) -> Vec<Todo> {
-    list.iter()
+    flat(list)
+        .iter()
         .filter_map(|v| {
             let text = v["content"].as_str().or(v["text"].as_str()).or(v["step"].as_str()).filter(|t| !t.is_empty())?;
-            Some(Todo { text: text.into(), status: v["status"].as_str().unwrap_or("pending").into(), high: v["priority"] == "high" })
+            Some(Todo { text: text.into(), status: v["status"].as_str().unwrap_or("pending").into(), high: v["priority"] == "high", sub: v["sub"] == true })
         })
         .collect()
 }
@@ -118,8 +148,13 @@ fn board(plan: &Value) -> Option<Checklist> {
 }
 
 pub fn of(s: &Session, thread: &Thread, cx: &App) -> Option<Checklist> {
+    on_board(s, cx).or_else(|| Some(Checklist { todos: said(&thread.items)?, card: None, notes: None }))
+}
+
+/// The list on its card alone, which costs no look through the conversation.
+pub fn on_board(s: &Session, cx: &App) -> Option<Checklist> {
     let kept = (!s.draft).then(|| fetch(&format!("/api/sessions/{}/plan", s.id), cx)).flatten();
-    kept.and_then(|p| board(&p)).or_else(|| Some(Checklist { todos: said(&thread.items)?, card: None, notes: None }))
+    kept.and_then(|p| board(&p))
 }
 
 /// The way to the card: the plan names it, and the card names the board it is on.
@@ -153,6 +188,7 @@ fn line(n: usize, todo: &Todo, rtl: bool, whole: bool, c: &Colors) -> AnyElement
         .items_start()
         .w_full()
         .px(px(6.))
+        .when(todo.sub, |d| if rtl { d.pr(px(32.)) } else { d.pl(px(32.)) })
         .py(px(4.))
         .gap(px(10.))
         .rounded(px(8.))
@@ -176,7 +212,7 @@ fn line(n: usize, todo: &Todo, rtl: bool, whole: bool, c: &Colors) -> AnyElement
 /// The steps that are done, or the ones that are left.
 pub fn lines(list: &Checklist, done: bool, whole: bool, c: &Colors) -> Div {
     let rtl = reads_rtl(&list.todos);
-    col().w_full().children(list.todos.iter().enumerate().filter(|(_, t)| t.done() == done).map(|(n, t)| line(n, t, rtl, whole, c)))
+    col().w_full().children(list.under_fold(done).into_iter().map(|(n, t)| line(n, t, rtl, whole, c)))
 }
 
 /// A list as a call or a plan gave it, in its own order.
@@ -207,14 +243,19 @@ fn key_of(entry: &Value) -> Option<&str> {
     ["id", "content", "text", "step"].iter().find_map(|k| entry[*k].as_str())
 }
 
-/// Only the steps that are new or have moved on. An agent writes the whole list to tick one box.
+/// Only the steps that are new or have moved on, a sub-step still under its todo. An agent writes the
+/// whole list to tick one box.
 fn moved(entries: &[Value], before: &[Value]) -> Vec<Value> {
-    entries.iter().filter(|e| !before.iter().any(|b| key_of(b) == key_of(e) && b["status"] == e["status"])).cloned().collect()
+    let fresh = |e: &Value| !before.iter().any(|b| key_of(b) == key_of(e) && b["status"] == e["status"]);
+    let sub = |e: &Value| e["sub"] == true;
+    let kept = |(n, e): &(usize, &Value)| fresh(e) || !sub(e) && entries[n + 1..].iter().take_while(|s| sub(s)).any(&fresh);
+    entries.iter().enumerate().filter(kept).map(|(_, e)| e.clone()).collect()
 }
 
 /// A list as it was written: what changed since the one before it, and all of it on request.
 pub fn written(id: &str, entries: &[Value], before: &[Value], window: &mut Window, cx: &mut App) -> AnyElement {
     let c = colors(cx);
+    let (entries, before) = (&flat(entries), &flat(before));
     if before.is_empty() {
         return given(entries, &c).into_any_element();
     }
@@ -276,6 +317,7 @@ fn flap(id: &'static str, mark: impl IntoElement, label: impl Into<SharedString>
         .child(row().justify_center().flex_shrink_0().size(px(16.)).child(mark))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .child(icon(i!("chevron-right"), 13., c.muted_fg).with_transformation(Transformation::rotate(percentage(turned * 0.25))))
+        .map(|d| crate::steps::reach(d, c))
 }
 
 /// The line the finished steps are folded behind.
@@ -310,7 +352,7 @@ pub fn panel(list: &Checklist, window: &mut Window, cx: &mut App) -> AnyElement 
             })
         }
     };
-    let over = (list.done() > 0).then(|| {
+    let over = (list.folded() > 0).then(|| {
         let state = window.use_keyed_state("todo-done-open", cx, |_, _| false);
         let open = *state.read(cx);
         let key = done_flap("todo-done", list, open, &c, window, cx).on_click(flips(&state));
@@ -389,12 +431,27 @@ mod tests {
         let now = [json!({"content": "a", "status": "completed"}), json!({"content": "b", "status": "pending"}), json!({"content": "c", "status": "pending"})];
         assert_eq!(moved(&now, &was), [now[0].clone(), now[2].clone()]);
         assert!(moved(&was, &was).is_empty());
+        // A sub-step that moved brings its todo, which did not.
+        let plan = |state: &str| flat(&[json!({"id": "1", "status": "pending", "steps": [{"id": "2", "status": state}, {"id": "3", "status": "pending"}]})]);
+        assert_eq!(moved(&plan("completed"), &plan("pending")), plan("completed")[..2]);
+    }
+
+    #[test]
+    fn sub_steps_follow_their_todo_and_fold_with_it() {
+        let todos = read(&[
+            json!({"text": "a", "status": "in_progress", "steps": [{"text": "a1", "status": "completed"}, {"text": "a2", "status": "in_progress"}]}),
+            json!({"text": "b", "status": "completed", "steps": [{"text": "b1", "status": "completed"}]}),
+        ]);
+        let list = Checklist { todos, card: None, notes: None };
+        let texts = |done| list.under_fold(done).iter().map(|(_, t)| t.text.as_str()).collect::<Vec<_>>();
+        assert_eq!((texts(false), texts(true)), (vec!["a", "a1", "a2"], vec!["b", "b1"]));
+        assert_eq!((list.done(), list.folded(), list.current().unwrap().text.as_str()), (3, 2, "a2"));
     }
 
     #[test]
     fn the_finished_steps_say_whether_they_are_all_of_them() {
         let says = |states: &[&str]| {
-            let todos = states.iter().map(|s| Todo { text: "a".into(), status: s.to_string(), high: false }).collect();
+            let todos = states.iter().map(|s| Todo { text: "a".into(), status: s.to_string(), high: false, sub: false }).collect();
             Checklist { todos, card: None, notes: None }.done_label()
         };
         assert_eq!(says(&["completed", "in_progress", "pending"]), "1 done");

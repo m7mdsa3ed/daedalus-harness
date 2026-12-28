@@ -1,9 +1,13 @@
 //! The page furniture these pages share: a header, tabs, figures, sections, a table and its pager.
 //! Widths are the pane's and not the window's, so half a window beside a terminal reads as a phone.
 
+use super::rows::{self, Row};
 use crate::{
-    float::{From, Item, Menu},
+    cursor::{self, Step},
+    dock,
+    float::{self, Contextual as _, From, Item, Menu},
     i,
+    route::Route,
     theme::{Colors, px},
     ui::{self, Dim, Glyph, Look, button, col, icon, key, row},
 };
@@ -136,13 +140,35 @@ pub struct Tab {
     pub dot: bool,
 }
 
-/// The one switch inside a page: a run of underlined words. It scrolls sideways where there is no room.
+/// Where a key leads in such a run, round from one end to the other.
+fn turned(key: &Keystroke, on: usize, len: usize, cx: &App) -> Option<usize> {
+    match cursor::step(key, Some(on), len, cx)? {
+        Step::Out => Some((on + len - 1) % len),
+        Step::In => Some((on + 1) % len),
+        Step::To(to) if matches!(key.key.as_str(), "home" | "end") => Some(to),
+        _ => None,
+    }
+}
+
+/// The one switch inside a page: a run of underlined words. It scrolls sideways where there is no room. The Tab key
+/// stops at it once.
 pub fn tab_bar(id: &'static str, items: Vec<Tab>, on: usize, c: &Colors, choose: impl Fn(usize, &mut Window, &mut App) + 'static) -> AnyElement {
     let choose = Rc::new(choose);
     let c = *c;
+    let (by_key, len) = (choose.clone(), items.len());
     row()
         .id(id)
         .role(Role::TabList)
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| s.rounded(px(8.)).shadow(ui::ring_in(&c)))
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
+        .on_key_down(move |e, window, cx| {
+            if let Some(to) = turned(&e.keystroke, on, len, cx) {
+                cx.stop_propagation();
+                by_key(to, window, cx)
+            }
+        })
         .w_full()
         .mb(px(32.))
         .gap(px(4.))
@@ -292,8 +318,7 @@ pub fn select(id: impl Into<ElementId>, label: impl Into<SharedString>, chosen: 
 /// Words that open what is under them.
 pub fn opener(id: impl Into<ElementId>, open: bool, says: impl Into<SharedString>, c: &Colors, turn: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = c.foreground;
-    row()
-        .id(id)
+    rows::stop(row().id(id), c)
         .role(Role::Button)
         .aria_expanded(open)
         .max_w_full()
@@ -355,7 +380,8 @@ pub struct Action {
 pub struct Line {
     pub id: String,
     pub cells: Vec<AnyElement>,
-    pub open: Option<Act>,
+    /// Where pressing it leads.
+    pub open: Option<Route>,
     pub actions: Vec<Action>,
 }
 
@@ -389,14 +415,17 @@ pub struct Table<'a> {
     pub clear: Option<Act>,
 }
 
-fn more(id: String, actions: Vec<Action>) -> ui::Button {
-    key(SharedString::from(id), i!("ellipsis"), "More actions").menu_from(From::TopRight, move |menu, _, _| {
-        actions.iter().fold(menu.width(200.), |menu: Menu, a| {
-            let run = a.run.clone();
-            let menu = if a.danger { menu.separator() } else { menu };
-            menu.item(Item::new(a.label).glyph(a.glyph).when(a.danger, Item::danger).on_click(move |e, window, cx| run(e, window, cx)))
-        })
+fn listed(menu: Menu, actions: &[Action]) -> Menu {
+    actions.iter().fold(menu, |menu, a| {
+        let run = a.run.clone();
+        let menu = if a.danger { menu.separator() } else { menu };
+        menu.item(Item::new(a.label).glyph(a.glyph).when(a.danger, Item::danger).on_click(move |e, window, cx| run(e, window, cx)))
     })
+}
+
+/// The Tab key goes by it: the menu of its row says the same.
+fn more(id: String, actions: Vec<Action>) -> ui::Button {
+    key(SharedString::from(id), i!("ellipsis"), "More actions").skip().menu_from(From::TopRight, move |menu, _, _| listed(menu.width(200.), &actions))
 }
 
 /// Two within reach and the rest in a menu, with what cannot be undone always last.
@@ -434,20 +463,38 @@ pub fn table(t: Table, width: &Width, c: &Colors, window: &mut Window, cx: &mut 
     // As wide as the busiest row needs and no wider.
     let most = lines.iter().map(|l| if l.actions.len() > 2 { 3 } else { l.actions.len() }).max().unwrap_or(0);
     let keys = 16. + 30. * most as f32;
-    let rows = lines.into_iter().enumerate().map(|(n, line)| {
+    let lines = lines.into_iter().enumerate().map(|(n, line)| {
         let Line { id, cells, open, actions } = line;
+        // One that leads nowhere and has nothing done to it only shows something, or holds controls of its own.
+        let (does, to, own) = (open.is_some() || !actions.is_empty(), open.clone(), id.clone());
+        let stop = move |el: Stateful<Div>| match to {
+            Some(to) => rows::row(own, el).to(to),
+            None if does => rows::row(own, el),
+            None => rows::still(el),
+        };
         let base = row()
             .id(SharedString::from(format!("{}-{id}", t.id)))
             .group("line")
             .w_full()
             .when(n < last, |d| d.border_b_1().border_color(c.border))
-            .when_some(open.clone(), |d, open| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |e, window, cx| open(e, window, cx)));
+            .when_some(open.clone(), |d, open| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(move |e, window, cx| dock::go(open.clone(), e, window, cx)))
+            .when(does, |d| {
+                let (open, actions) = (open.clone(), actions.clone());
+                d.context(move |menu, _, _| {
+                    let menu = match open.clone() {
+                        Some(open) => float::opens(menu, open),
+                        None => menu,
+                    };
+                    // One that cannot be undone has a line over it anyway.
+                    listed(if open.is_some() && actions.first().is_some_and(|a| !a.danger) { menu.separator() } else { menu }, &actions)
+                })
+            });
         if narrow {
             let mut cells: Vec<Option<AnyElement>> = cells.into_iter().map(Some).collect();
             let state = cols.iter().position(|column| column.end).and_then(|n| cells[n].take());
             let mut words = cells.into_iter().flatten();
             let title = words.next();
-            return base
+            return stop(base
                 .min_h(px(64.))
                 .pl(px(16.))
                 .pr(px(8.))
@@ -456,11 +503,10 @@ pub fn table(t: Table, width: &Width, c: &Colors, window: &mut Window, cx: &mut 
                 .child(col().flex_1().min_w_0().children(title).children(words.take(2).map(|w| div().min_w_0().text_size(px(12.)).text_color(c.muted_fg).child(w))))
                 .children(state.map(|s| div().flex_shrink_0().text_size(px(12.)).child(s)))
                 .when(open.is_some(), |d| d.child(icon(i!("chevron-right"), 16., c.muted_fg)))
-                .when(!actions.is_empty(), |d| d.child(more(format!("more-{id}"), actions)))
-                .into_any_element();
+                .when(!actions.is_empty(), |d| d.child(more(format!("more-{id}"), actions))));
         }
         let (near, rest) = split(actions);
-        base.min_h(px(56.))
+        stop(base.min_h(px(56.))
             .py(px(12.))
             .px(px(4.))
             .children(cols.iter().zip(cells).filter(|(column, _)| !(column.spare && tight)).map(|(column, cell)| slot(column).text_size(px(14.)).child(cell)))
@@ -476,14 +522,13 @@ pub fn table(t: Table, width: &Width, c: &Colors, window: &mut Window, cx: &mut 
                         .group_hover("line", |s| s.opacity(1.))
                         .children(near.into_iter().map(|a| {
                             let run = a.run.clone();
-                            key(SharedString::from(format!("{}-{id}", a.label)), a.glyph, a.label).when(a.danger, |b| b.tint(c.destructive)).on_click(move |e, window, cx| run(e, window, cx))
+                            key(SharedString::from(format!("{}-{id}", a.label)), a.glyph, a.label).skip().when(a.danger, |b| b.tint(c.destructive)).on_click(move |e, window, cx| run(e, window, cx))
                         }))
                         .when(!rest.is_empty(), |d| d.child(more(format!("more-{id}"), rest))),
                 )
-            })
-            .into_any_element()
-    }).collect::<Vec<_>>();
-    let nobody = rows.is_empty();
+            }))
+    }).collect::<Vec<Row>>();
+    let nobody = lines.is_empty();
     let heads = (!narrow && !nobody).then(|| {
         row()
             .w_full()
@@ -500,9 +545,9 @@ pub fn table(t: Table, width: &Width, c: &Colors, window: &mut Window, cx: &mut 
     let body = if nobody {
         col().w_full().items_center().gap(px(12.)).py(px(40.)).px(px(16.)).child(div().text_size(px(14.)).text_color(c.muted_fg).child(t.empty)).children(t.clear.map(|f| button("clear-filters", "Clear filters").look(Look::Outline).on_click(move |e, window, cx| f(e, window, cx)))).into_any_element()
     } else if narrow {
-        col().w_full().children(rows).into_any_element()
+        rows::list(t.id, lines, |lines| col().w_full().children(lines)).into_any_element()
     } else {
-        div().id(SharedString::from(format!("{}-across", t.id))).w_full().overflow_x_scroll().child(col().w_full().min_w(px(least)).children(heads).children(rows)).into_any_element()
+        div().id(SharedString::from(format!("{}-across", t.id))).w_full().overflow_x_scroll().child(col().w_full().min_w(px(least)).children(heads).child(rows::list(t.id, lines, |lines| col().w_full().children(lines)))).into_any_element()
     };
     let pages = held.pages(total);
     let turn = move |to: Paging| {
@@ -546,6 +591,17 @@ mod tests {
         assert_eq!((p.slice(60), p.pages(60)), (50..60, 3));
         assert_eq!((p.slice(0), p.pages(0)), (0..0, 1));
         assert_eq!(Paging { page: 0, size: 25 }.slice(30), 0..25);
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_go_round_a_run_of_tabs(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let press = |key: &'static str, on| turned(&Keystroke::parse(key).unwrap(), on, 3, cx);
+            assert_eq!(["right", "left", "home", "end"].map(|key| press(key, 2)), [Some(0), Some(1), Some(0), Some(2)]);
+            assert_eq!(press("left", 0), Some(2));
+            // Up and down are the page's, and Enter does nothing here.
+            assert_eq!(["down", "up", "enter", "alt-right"].map(|key| press(key, 1)), [None; 4]);
+        });
     }
 
     #[test]

@@ -1,0 +1,132 @@
+{
+ "live": true,
+ "page": {
+  "status": "running",
+  "steps": [
+   {
+    "name": "b",
+    "sessionId": null,
+    "status": "completed"
+   },
+   {
+    "name": "b",
+    "sessionId": null,
+    "status": "retrying"
+   },
+   {
+    "name": "c-step",
+    "sessionId": "other",
+    "status": "failed"
+   }
+  ]
+ },
+ "events": [
+  {
+   "at": 1000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s2",
+    "title": "c-step",
+    "description": "Do c-step",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "c-step",
+       "index": 2
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1100,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "title": "A step of its own",
+    "description": "Do A step of its own",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "A step of its own",
+       "index": 0
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1200,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s1",
+    "title": "b",
+    "description": "Do b",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "b"
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s2",
+    "state": {
+     "state": "idle",
+     "stopReason": "error"
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "state": {
+     "state": "idle",
+     "stopReason": "cancelled"
+    }
+   }
+  },
+  {
+   "at": 2500,
+   "sessionId": "s1",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "```json\n{\"findings\": [{\"a\": 1}, {\"b\": 2}], \"status\": \"open\"}\n```"
+    }
+   }
+  }
+ ]
+}

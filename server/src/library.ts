@@ -116,6 +116,10 @@ export function isBuiltinMcp(kind: string): kind is BuiltinMcp {
   return Object.hasOwn(BUILTIN_MCP, kind);
 }
 
+/** The heading an added server is listed under. Absent on an update keeps the
+    stored one, so a client that does not know groups cannot undo them; "" clears it. */
+const McpGroup = z.string().trim().max(60).optional();
+
 export const McpServerInputSchema = z.union([
   z.object({
     type: z.literal("builtin"),
@@ -126,6 +130,7 @@ export const McpServerInputSchema = z.union([
     type: z.literal("http"),
     name: z.string().min(1),
     logoUrl: z.string().url().max(150_000).optional(),
+    group: McpGroup,
     url: z.string().url(),
     headers: z.array(z.object({ name: z.string(), value: z.string() })).default([]),
     /* How the row authenticates. A stored answer, not a typed one: the client
@@ -146,6 +151,7 @@ export const McpServerInputSchema = z.union([
     type: z.literal("stdio").default("stdio"),
     name: z.string().min(1),
     logoUrl: z.string().url().max(150_000).optional(),
+    group: McpGroup,
     command: z.string().min(1),
     args: z.array(z.string()).default([]),
     env: z.array(z.object({ name: z.string(), value: z.string() })).default([]),
@@ -244,6 +250,7 @@ function toDef(row: McpRow): McpServerDef {
         type: "http",
         name: row.name,
         logoUrl: row.logoUrl ?? undefined,
+        group: row.group ?? undefined,
         url: row.url ?? "",
         headers: row.headers ?? [],
         auth: row.auth,
@@ -259,11 +266,15 @@ function toDef(row: McpRow): McpServerDef {
         type: "stdio",
         name: row.name,
         logoUrl: row.logoUrl ?? undefined,
+        group: row.group ?? undefined,
         command: row.command ?? "",
         args: row.args ?? [],
         env: row.env ?? [],
       };
 }
+
+/** Undefined where the input does not name one, which an update leaves alone. */
+const groupOf = (input: { group?: string }): string | null | undefined => (input.group === undefined ? undefined : input.group || null);
 
 function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$inferInsert {
   const blank = { logoUrl: null, url: null, headers: null, command: null, args: null, env: null, builtin: null, auth: "none" as const, oauthClientId: null, oauthClientSecret: null };
@@ -277,6 +288,7 @@ function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$infer
         type: "http",
         name: input.name,
         logoUrl: input.logoUrl ?? null,
+        group: groupOf(input),
         url: input.url,
         headers: input.headers,
         auth: input.auth,
@@ -289,6 +301,7 @@ function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$infer
         type: "stdio",
         name: input.name,
         logoUrl: input.logoUrl ?? null,
+        group: groupOf(input),
         command: input.command,
         args: input.args,
         env: input.env,
@@ -297,6 +310,13 @@ function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$infer
 
 export const mcpServers = {
   list: async (): Promise<McpServerDef[]> => await (await db.select().from(mcpServersTable)).map(toDef),
+  /** The pre-registered OAuth client a row carries, secret included. For the
+      Connect flow alone: a def never holds the secret (`toDef`). */
+  async oauthClient(id: string): Promise<{ clientId: string; clientSecret: string | null } | null> {
+    const [row] = await db.select({ clientId: mcpServersTable.oauthClientId, clientSecret: mcpServersTable.oauthClientSecret })
+      .from(mcpServersTable).where(eq(mcpServersTable.id, id)).limit(1);
+    return row?.clientId ? { clientId: row.clientId, clientSecret: row.clientSecret } : null;
+  },
   async create(input: McpServerInput): Promise<McpServerDef> {
     // A built-in goes through `ensureBuiltin`: it has one id, not a fresh one.
     if (input.type === "builtin") return mcpServers.ensureBuiltin(input.builtin);

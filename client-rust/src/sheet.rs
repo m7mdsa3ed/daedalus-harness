@@ -7,7 +7,7 @@ use crate::{
     theme::{Colors, colors, px},
     ui::{self, col, key, row},
 };
-use gpui_kit::{component::input, prelude::FluentBuilder as _, *};
+use gpui_kit::{base::FocusTrapElement as _, component::input, prelude::FluentBuilder as _, *};
 use std::{cell::Cell, rc::Rc};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -69,15 +69,26 @@ pub fn open(width: f32, view: AnyView, leave: impl Fn(&mut Window, &mut App) + '
 }
 
 pub fn close(id: u64, window: &mut Window, cx: &mut App) {
-    let back = with(cx, |s, cx| {
+    let left = with(cx, |s, cx| {
         let sheet = s.open.iter_mut().find(|s| s.id == id && !s.closing)?;
         (sheet.closing, sheet.veil.to, sheet.dim.to, sheet.ink.to) = (true, 0., 0., 0.);
+        let left = (sheet.back.clone(), sheet.focus.clone());
         cx.notify();
-        sheet.back.clone()
+        Some(left)
     });
-    if let Some(Some(back)) = back {
-        window.focus(&back, cx);
+    let Some(Some((back, own))) = left else { return };
+    match back.filter(|back| back.is_rendered(window)) {
+        Some(back) => window.focus(&back, cx),
+        // What it was opened from is gone. Free, the Tab key starts over; left here, it would reach nobody.
+        None if own.contains_focused(window, cx) => window.blur(cx),
+        None => {}
     }
+}
+
+/// Whether there is one that is not on its way out.
+#[cfg(target_family = "wasm")]
+pub fn open_now(cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|host| host.0.read(cx).open.iter().any(|s| !s.closing))
 }
 
 /// Ask the one on top to go, as Escape does.
@@ -89,7 +100,7 @@ pub fn leave(window: &mut Window, cx: &mut App) {
 
 /// How tall one may be before its middle scrolls.
 pub fn cap(tall: bool, window: &Window) -> Pixels {
-    let high = f32::from(crate::platform::room(window).height);
+    let high = f32::from(crate::platform::room(window).height) - crate::platform::covered(window).0;
     gpui_kit::px((high * if tall { 0.92 } else { 0.85 }).min(high - 32.))
 }
 
@@ -126,6 +137,7 @@ impl Render for Sheets {
         let raw = gpui_kit::px;
         let view = crate::platform::room(window);
         let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        let bar = crate::platform::covered(window).0;
         let edge = if ui::narrow() { 8. } else { 16. };
         self.open.retain(|s| !(s.closing && s.veil.at < 0.02 && s.dim.at < 0.02));
         let mut layers: Vec<AnyElement> = Vec::new();
@@ -134,7 +146,7 @@ impl Render for Sheets {
             let seconds = sheet.clock.tick();
             if let Some(height) = sheet.height.get() {
                 // A phone's stands at the foot of the screen, under the thumb.
-                let top = if ui::narrow() { (vh - height - edge).max(edge) } else { ((vh - height) / 2.).max(edge) };
+                let top = (if ui::narrow() { vh - height - edge } else { (bar + vh - height) / 2. }).max(bar + edge);
                 let left = (vw - width) / 2.;
                 let from = if ui::narrow() { [left, vh, width, height] } else { motion::frame_of(sheet.from) };
                 if !std::mem::replace(&mut sheet.placed, true) {
@@ -179,7 +191,6 @@ impl Render for Sheets {
                             .id(("sheet", sheet.id))
                             .role(Role::Dialog)
                             .key_context("Sheet")
-                            .track_focus(&sheet.focus)
                             .on_key_down(|event: &KeyDownEvent, window, cx| {
                                 if event.keystroke.key == "escape" {
                                     cx.stop_propagation();
@@ -204,7 +215,9 @@ impl Render for Sheets {
                             .shadow(ui::shadow_float(&c))
                             .opacity(veil)
                             .overflow_hidden()
-                            .child(div().absolute().top_0().left(raw((w - width) / 2.)).w(raw(width - 2.)).opacity(ink).child(measure.absolute().inset_0()).child(sheet.view.clone())),
+                            .child(div().absolute().top_0().left(raw((w - width) / 2.)).w(raw(width - 2.)).opacity(ink).child(measure.absolute().inset_0()).child(sheet.view.clone()))
+                            // The Tab key goes round in it for as long as it is open.
+                            .focus_trap(("sheet", sheet.id), &sheet.focus),
                     )
                     .into_any_element(),
             );

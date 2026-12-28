@@ -1,144 +1,249 @@
-import { useState, type ReactNode } from "react"
-import { Check, Copy, Moon, Sun } from "lucide-react"
+import { useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { Tabs as Choice } from "@base-ui/react/tabs"
+import { Check, Copy, Moon, Play, Sun } from "lucide-react"
 
+import { Display, DISPLAY } from "@/components/computer"
 import { Logo } from "@/components/logo"
-import { Maze } from "@/components/maze"
-import { PhoneShot, WindowShot } from "@/components/shot"
-import { Tile } from "@/components/tile"
+import { Ring } from "@/components/ring"
+import { Clip, Room, Shot, video } from "@/components/shot"
 import { Button } from "@/components/ui/button"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AGENTS, FEATURES } from "@/lib/features"
 import { useReveal } from "@/lib/motion"
-import { DOWNLOADS, REPOSITORY_URL, type Download } from "@/lib/site"
+import { REPOSITORY_URL } from "@/lib/site"
 import { useTheme } from "@/lib/theme"
 import { cn } from "@/lib/utils"
 
 const LINKS = [
   { href: "#features", label: "Features" },
+  { href: "#film", label: "Film" },
   { href: "#agents", label: "Agents" },
   { href: "#install", label: "Install" },
 ]
 
+/** The page's one pair of margins. */
+const PAGE = "mx-auto w-full max-w-[1760px] px-5 md:px-10"
+const nth = (n: number) => ({ "--n": n }) as CSSProperties
+
 function Header() {
   const { dark, toggle } = useTheme()
   return (
-    <header className="sticky top-0 z-10 bg-background">
-      <div className="flex h-16 items-center justify-between gap-4 px-5 md:px-4">
-        <a href="#top" className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+    <header className="sticky top-0 z-20 bg-background">
+      <div className={cn(PAGE, "flex h-16 items-center justify-between gap-4")}>
+        <a href="#top" className="flex items-center gap-2.5 text-lg font-bold tracking-tight [font-stretch:112%]">
           <Logo className="size-7" /> Daedalus
         </a>
         <nav aria-label="Main" className="flex items-center gap-1">
           {LINKS.map((link) => (
-            <Button key={link.href} variant="ghost" nativeButton={false} render={<a href={link.href} />} className="hidden sm:inline-flex">
+            <Button key={link.href} variant="ghost" nativeButton={false} render={<a href={link.href} />} className="hidden md:inline-flex">
               {link.label}
             </Button>
           ))}
           <Button variant="ghost" size="icon" onClick={toggle} aria-label={dark ? "Use the light theme" : "Use the dark theme"}>
             {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
           </Button>
-          <Button nativeButton={false} render={<a href="#download" />}>
-            Download
-          </Button>
+          <Button nativeButton={false} render={<a href="#install" />}>Get started</Button>
         </nav>
       </div>
     </header>
   )
 }
 
+/** A screen of one colour, with the ring behind what stands on it. */
+function Chapter({ id, field, ring, children }: { id?: string; field: string; ring: string; children: ReactNode }) {
+  return (
+    <>
+      <span id={id} aria-hidden className="block" />
+      <section data-chapter className={cn("chapter", field)}>
+        <span data-reveal="turn" className={cn("pointer-events-none absolute", ring)}><Ring className="size-full" /></span>
+        <div className={cn(PAGE, "relative flex min-h-0 flex-1 flex-col py-7 md:py-10")}>{children}</div>
+      </section>
+    </>
+  )
+}
+
+function Words({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <h2 data-reveal="up" className="title text-balance">{title}</h2>
+      <p data-reveal="up" style={nth(1)} className="lead mt-4 max-w-[40ch] md:mt-6">{children}</p>
+    </div>
+  )
+}
+
 function Hero() {
   return (
-    <section className="grid gap-2">
-      <Tile tone="inverse" className="px-5 pt-10 pb-6 md:px-8 md:pt-14 md:pb-8">
-        <h1 className="text-[clamp(2.5rem,7.1vw,9rem)] leading-[0.95] font-semibold tracking-[-0.045em]">
-          Give every agent <br className="md:hidden" />a thread
-        </h1>
-        <div className="mt-8 grid gap-6 md:mt-10 md:grid-cols-[1fr_auto] md:items-end">
-          <p className="max-w-[46ch] text-lg leading-snug md:text-xl">
-            Daedalus runs Claude Code, Codex, OpenCode and any ACP agent on your own machine. Follow them from your desktop, browser or phone.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="lg" nativeButton={false} render={<a href="#download" />} className="bg-primary-foreground text-primary hover:bg-primary-foreground/85">
-              Download
-            </Button>
-            <Button size="lg" variant="link" nativeButton={false} render={<a href="#install" />} className="text-primary-foreground">
-              Install the server
-            </Button>
-          </div>
+    <Chapter field="bg-sea text-white" ring="top-[24%] left-1/2 h-[118%] aspect-square -translate-x-1/2 text-[#0d3fd0]">
+      <div className="text-center">
+        <h1 data-reveal="up" className="headline text-balance">Your agents, your machine</h1>
+        <p data-reveal="up" style={nth(1)} className="lead mx-auto mt-4 max-w-[58ch] text-balance md:mt-5">
+          Daedalus runs Claude Code, Codex, OpenCode and any ACP agent on a server you own. Follow them from desktop, browser or phone.
+        </p>
+        <div data-reveal="up" style={nth(2)} className="mt-5 md:mt-6">
+          <Button size="lg" nativeButton={false} render={<a href="#install" />} className="h-12 bg-white px-7 text-base text-night hover:bg-sun">Install the server</Button>
         </div>
-      </Tile>
-      <Tile delay={80} className="relative p-3 md:p-6 lg:pr-[17%] lg:pb-14">
-        <WindowShot eager name="win-thread" alt="Daedalus on Windows: a Claude Code thread has fixed a login bug and asks to run the tests" className="max-sm:hidden" />
-        <PhoneShot name="phone-thread" alt="The same thread on an Android phone, with the same Allow and Deny buttons" className="mx-auto my-3 max-w-[300px] sm:hidden lg:absolute lg:right-[4%] lg:bottom-6 lg:my-0 lg:block lg:w-[21%] lg:max-w-none" />
-      </Tile>
+      </div>
+      <div data-reveal="stand" className="mt-6 flex min-h-0 flex-1 items-end justify-center gap-[2%] md:mt-8">
+        <Room className="h-full w-full md:w-[74%] md:items-end!">
+          <Clip name="thread" still="app-thread" alt="A person asks for a login bug to be fixed. The agent finds the cause, edits two lines, asks to run the tests and reports that all 18 pass." />
+        </Room>
+        <Room className="h-[88%] w-[17%] items-end! max-md:hidden">
+          <Shot kind="phone" name="phone-inbox" alt="The same request on a phone, waiting to be allowed or denied" />
+        </Room>
+      </div>
+    </Chapter>
+  )
+}
+
+function Pocket() {
+  return (
+    <Chapter id="features" field="bg-sun text-night" ring="top-1/2 left-[70%] h-[88%] aspect-square -translate-1/2 text-[#f5b800] [--turn:-90deg] max-lg:top-[72%] max-lg:left-1/2 max-lg:h-[70%]">
+      <div className="grid min-h-0 flex-1 gap-6 max-lg:grid-rows-[auto_1fr] lg:grid-cols-[1.15fr_1fr] lg:gap-12">
+        <Words title="Say yes from your pocket" className="lg:self-center">
+          When an agent needs a yes, your phone gets a push. Requests from every project wait in one inbox.
+        </Words>
+        <div data-reveal="stand" className="grid min-h-0">
+          <Room><Clip kind="phone" name="pocket" still="phone-inbox" alt="A request to run the tests arrives in the inbox on a phone and is allowed with one tap." /></Room>
+        </div>
+      </div>
+    </Chapter>
+  )
+}
+
+function Lead() {
+  return (
+    <Chapter field="bg-pine text-white" ring="top-[34%] left-1/2 h-[105%] aspect-square -translate-x-1/2 text-[#0d6b55] [--turn:180deg]">
+      <div className="flex flex-col gap-x-12 lg:flex-row lg:items-end lg:justify-between">
+        <h2 data-reveal="up" className="title max-w-[13ch] text-balance">Let one agent lead the others</h2>
+        <p data-reveal="up" style={nth(1)} className="lead mt-4 max-w-[42ch]">
+          Hand work to a subagent, ask another agent, or run a workflow. Every step is a real thread you can open, follow and stop.
+        </p>
+      </div>
+      <div data-reveal="stand" className="mt-6 grid min-h-0 flex-1 md:mt-8">
+        <Room><Clip name="workflow" still="app-workflow" alt="A workflow lists 38 API routes, audits three groups of them side by side, and reports two routes without a permission check." /></Room>
+      </div>
+    </Chapter>
+  )
+}
+
+function Keep() {
+  return (
+    <Chapter field="bg-sky text-night" ring="top-1/2 left-[31%] h-[96%] aspect-square -translate-1/2 text-[#9cc6f7] [--turn:90deg] max-lg:top-[70%] max-lg:left-1/2 max-lg:h-[70%]">
+      <div className="grid min-h-0 flex-1 gap-6 max-lg:grid-rows-[auto_1fr] lg:grid-cols-[1.9fr_1fr] lg:gap-12">
+        <Words title="Keep what you like" className="lg:order-2 lg:self-center">
+          Git measures what each turn changed. Stage a hunk, discard it, or put the whole turn back.
+        </Words>
+        <div data-reveal="stand" className="grid min-h-0">
+          <Room><Clip name="changes" still="app-changes" alt="The changes of a turn as a diff. One hunk is staged with a click." /></Room>
+        </div>
+      </div>
+    </Chapter>
+  )
+}
+
+function Read() {
+  return (
+    <Chapter field="bg-coral text-night" ring="top-1/2 left-[64%] h-[92%] aspect-square -translate-1/2 text-[#f7663f] max-lg:top-[72%] max-lg:left-1/2 max-lg:h-[70%]">
+      <div className="grid min-h-0 flex-1 gap-6 max-lg:grid-rows-[auto_1fr] lg:grid-cols-[1fr_1.75fr] lg:gap-10">
+        <Words title="Answers at a glance" className="lg:self-center">
+          An agent can draw its answer as figures, charts, tables and forms, right in the thread.
+        </Words>
+        <div data-reveal="stand" className="flex min-h-0 items-center justify-center gap-[3%]">
+          <Room className="h-full w-[76%] max-lg:hidden"><Shot name="app-answer" alt="An answer about build times on a laptop, with three figures and a bar chart" /></Room>
+          <Room className="h-full w-full lg:h-[86%] lg:w-[21%]"><Clip kind="phone" name="answer" still="phone-answer" alt="On a phone, an agent answers where the build time goes with figures and a bar chart." /></Room>
+        </div>
+      </div>
+    </Chapter>
+  )
+}
+
+function Film() {
+  const player = useRef<HTMLVideoElement>(null)
+  const [started, setStarted] = useState(false)
+  const play = () => {
+    setStarted(true)
+    void player.current!.play()
+    player.current!.focus()
+  }
+  return (
+    <section id="film" className="relative z-10 flex h-[calc(100svh-4rem)] min-h-144 flex-col bg-night text-white">
+      <div className={cn(PAGE, "flex min-h-0 flex-1 flex-col items-center py-8 md:py-12")}>
+        <h2 data-reveal="up" className="title text-center text-balance">See it in one short film</h2>
+        <div data-reveal="stand" className="mt-6 grid min-h-0 w-full flex-1 md:mt-10">
+          <Room>
+            <div data-ui className="relative shrink-0" style={{ width: `min(100cqw, calc(100cqh * ${DISPLAY}))` }}>
+              <Display>
+                <video ref={player} src={video("film.mp4")} poster={video("film.webp")} width={1920} height={1080} controls={started} muted playsInline preload="none" aria-label="A short film without sound: a request, an approval on a phone, a workflow and the finished change" className="block h-auto w-full" />
+                {!started && (
+                  <button type="button" onClick={play} className="group absolute inset-0 grid cursor-pointer place-items-end p-[4%] outline-none">
+                    <span className="flex h-12 items-center gap-2.5 rounded-full bg-white px-6 text-base font-bold text-night transition-transform duration-200 group-hover:scale-105 group-focus-visible:ring-4 group-focus-visible:ring-sun group-active:scale-95">
+                      <Play aria-hidden className="size-4 fill-current" /> Play
+                    </span>
+                  </button>
+                )}
+              </Display>
+            </div>
+          </Room>
+        </div>
+      </div>
     </section>
   )
 }
 
-/** A feature: words above, the app itself below. */
-function Feature({ title, text, children, className, delay }: { title: string; text: string; children: ReactNode; className?: string; delay?: number }) {
+const DESK = [
+  { id: "home", label: "Home", shot: "app-home", text: "What needs you, what is running, and a box to start the next thing.", alt: "The home page with a message box, shortcuts and the threads to pick up" },
+  { id: "signals", label: "Signals", shot: "app-signal", text: "Work that starts on a pull request, a webhook or a schedule, and can wait days for a person.", alt: "A signal that reviews pull requests, drawn as connected steps" },
+  { id: "ide", label: "Editor", shot: "app-ide", text: "Files, search and source control beside the thread that is changing them.", alt: "A thread with the editor panel open beside it" },
+  { id: "board", label: "Board", shot: "app-board", text: "Start a thread from a card, and watch the agent tick off its plan on it.", alt: "A task board with cards to do, in progress and blocked" },
+  { id: "details", label: "Details", shot: "app-details", text: "What a thread changed and how much context it has used.", alt: "A thread with its details panel" },
+]
+
+/** The page's one thing to try: pick a part of the app and it is on the laptop. */
+function Desk() {
   return (
-    <Tile delay={delay} className={cn("flex flex-col justify-between gap-8 p-5 md:p-6", className)}>
-      <div className="grid gap-2.5">
-        <h3 className="tile-title">{title}</h3>
-        <p className="max-w-[56ch] text-base leading-relaxed">{text}</p>
-      </div>
-      {children}
-    </Tile>
-  )
-}
-
-/** A phone that runs off the bottom of its tile. */
-const PHONE = "mx-auto -mb-28 w-full max-w-[300px]"
-
-function Features() {
-  return (
-    <section id="features" className="pt-24 md:pt-36">
-      <h2 data-reveal className="display px-3 pb-10 md:px-2 md:pb-14">Leave it working. Stay in charge.</h2>
-      <div className="grid gap-2 lg:grid-cols-12">
-        <Feature className="lg:col-span-8" title="See what each turn changed" text="Changes are measured by git, so edits made by shell commands show up too. Stage or discard a hunk, commit from the same panel, or put one turn back.">
-          <WindowShot name="win-changes" alt="The Source Control panel beside a thread, with changed files, branches and a diff" zoom={1.3} x={0.231} className="aspect-[4/3] md:aspect-[16/10]" />
-        </Feature>
-        <Feature className="lg:col-span-4" delay={80} title="Answer from wherever you are" text="When an agent needs a yes, your phone gets a push. Requests from every project sit in one inbox.">
-          <PhoneShot name="phone-inbox" alt="The inbox on an Android phone, with two requests waiting to be allowed or denied" className={PHONE} />
-        </Feature>
-
-        <Feature className="lg:col-span-4" title="Answers you can read at a glance" text="An agent can draw its answer as charts, tables and forms, right in the thread.">
-          <PhoneShot name="phone-answer" alt="An answer on an Android phone, drawn as figures and a bar chart of build times" className={PHONE} />
-        </Feature>
-        <Feature className="lg:col-span-8" delay={80} title="One agent can lead others" text="Hand work to a subagent, ask another agent, or run a workflow. Every step is a real thread that you can open, follow and stop.">
-          <WindowShot name="win-workflow" alt="A running workflow: one step lists the routes, three audit them in parallel, one judges" zoom={1.55} x={0.25} className="aspect-[4/3] md:aspect-[3/2]" />
-        </Feature>
-
-        <Feature className="lg:col-span-7" title="Some work can start itself" text="Signals run when a pull request opens, a webhook fires or a schedule comes round. A run can wait days for a person or a push, and it survives restarts while it waits.">
-          <WindowShot name="win-signal" alt="The signal builder with a pull request review: webhook, review, wait for a push, review again" zoom={1.9} x={0.06} y={0.28} className="aspect-[4/3] md:aspect-[16/10]" />
-        </Feature>
-        <Feature className="lg:col-span-5" delay={80} title="Plan work on a board" text="Start a thread from a task. The agent keeps its plan on the card, so you can see what is done without reading the thread.">
-          <WindowShot name="win-board" alt="A task board with cards to do and in progress" zoom={1.6} x={0.36} className="aspect-[4/3] lg:aspect-[10/9]" />
-        </Feature>
-      </div>
+    <section className="flex min-h-[calc(100svh-4rem)] flex-col">
+      <Choice.Root defaultValue="home" orientation="vertical" className={cn(PAGE, "grid flex-1 gap-8 py-16 lg:grid-cols-[1fr_2.1fr] lg:items-center lg:gap-14 lg:py-12")}>
+        <div className="min-w-0">
+          <h2 data-reveal="up" className="title text-balance">Everything in one app</h2>
+          <Choice.List data-reveal="up" style={nth(1)} className="mt-6 flex flex-wrap gap-x-6 lg:mt-10 lg:flex-col lg:items-start">
+            {DESK.map((part) => (
+              <Choice.Tab key={part.id} value={part.id} className="name group flex shrink-0 cursor-pointer items-center gap-3 rounded-md py-1.5 text-muted-foreground transition-colors duration-200 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring data-active:text-foreground">
+                <Ring weight={11} className="size-[0.62em] scale-0 text-sea transition-transform duration-300 ease-(--ease-emphasized) group-data-active:scale-100 max-lg:hidden dark:text-sun" />
+                <span className="transition-transform duration-300 ease-(--ease-emphasized) lg:-translate-x-[calc(0.62em+0.75rem)] lg:group-data-active:translate-x-0">{part.label}</span>
+              </Choice.Tab>
+            ))}
+          </Choice.List>
+        </div>
+        <div data-reveal="stand" className="min-w-0">
+          {DESK.map((part) => (
+            <Choice.Panel key={part.id} value={part.id} className="outline-none motion-safe:animate-in motion-safe:duration-500 motion-safe:fade-in-0 motion-safe:zoom-in-[0.97]">
+              <Room className="aspect-[1.74] max-h-[66svh] w-full"><Shot name={part.shot} alt={part.alt} /></Room>
+              <p className="lead mx-auto mt-6 max-w-[52ch] text-center text-balance">{part.text}</p>
+            </Choice.Panel>
+          ))}
+        </div>
+      </Choice.Root>
     </section>
   )
 }
+
+const FIELDS = ["bg-sea text-white", "bg-sun text-night", "bg-pine text-white", "bg-sky text-night", "bg-coral text-night"]
 
 function Agents() {
   return (
-    <section id="agents" className="grid gap-10 pt-24 md:pt-36 lg:grid-cols-12 lg:gap-2">
-      <div data-reveal className="grid content-start gap-5 px-3 md:px-2 lg:col-span-5 lg:pr-10">
-        <h2 className="display">Bring the agents you already use</h2>
-        <p className="max-w-[46ch] text-lg leading-relaxed">
-          Daedalus speaks the Agent Client Protocol, so an agent keeps its own tools, login and habits. Pick one for each thread, and choose the provider it runs on separately.
+    <section id="agents" className={cn(PAGE, "py-20 md:py-32")}>
+      <div className="flex flex-col justify-between gap-x-12 lg:flex-row lg:items-end">
+        <h2 data-reveal="up" className="title max-w-[12ch] text-balance">Bring the agents you use</h2>
+        <p data-reveal="up" style={nth(1)} className="lead mt-4 max-w-[46ch]">
+          An agent keeps its own tools, login and habits. Pick one for each thread, and choose the provider it runs on separately.
         </p>
       </div>
-      <ul className="grid gap-1 lg:col-span-7">
+      <ul className="mt-10 flex flex-col gap-2 md:mt-16 lg:h-88 lg:flex-row">
         {AGENTS.map((agent, index) => (
-          <li
-            key={agent.name}
-            data-reveal
-            style={{ transitionDelay: `${index * 60}ms` }}
-            className={cn("grid gap-1 rounded-xl px-5 py-5 md:grid-cols-2 md:items-center md:px-6 md:py-6", index % 2 === 0 ? "bg-tile-strong" : "bg-tile")}
-          >
-            <span className="text-2xl font-semibold tracking-tight">{agent.name}</span>
-            <span className="text-base">{agent.note}</span>
+          <li key={agent.name} data-reveal="up" style={nth(index)} className="flex min-w-0 lg:flex-1 lg:transition-[flex-grow,opacity,translate]! lg:hover:flex-[1.6]">
+            <div className={cn("flex w-full flex-col justify-between gap-8 rounded-[1.75rem] p-6 lg:p-7", FIELDS[index])}>
+              <span className="name">{agent.name}</span>
+              <span className="text-base leading-snug md:text-lg">{agent.note}</span>
+            </div>
           </li>
         ))}
       </ul>
@@ -148,31 +253,24 @@ function Agents() {
 
 function AllFeatures() {
   return (
-    <section className="pt-24 md:pt-36">
-      <Tile className="px-5 py-10 md:px-8 md:py-14">
-        <h2 className="display pb-10 md:pb-14">Everything it does</h2>
-        <div className="gap-x-8 sm:columns-2 lg:columns-3 xl:columns-4">
-          {FEATURES.map((group) => (
-            <div key={group.title} data-reveal className="break-inside-avoid pb-10">
-              <h3 className="pb-3 text-xl font-semibold tracking-tight">{group.title}</h3>
-              <ul className="grid gap-2 text-base leading-snug">
-                {group.items.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      </Tile>
+    <section className={cn(PAGE, "pb-20 md:pb-32")}>
+      <h2 data-reveal="up" className="title">What is in it</h2>
+      <div className="mt-10 gap-x-10 sm:columns-2 md:mt-16 lg:columns-3 xl:columns-4">
+        {FEATURES.map((group) => (
+          <div key={group.title} data-reveal="up" className="break-inside-avoid pb-12">
+            <h3 className="pb-4 text-2xl font-bold tracking-tight [font-stretch:112%]">{group.title}</h3>
+            <ul className="grid gap-2.5 text-base leading-snug">
+              {group.items.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
     </section>
   )
 }
 
-const CLONE = `git clone ${REPOSITORY_URL ?? "<repository>"} daedalus-harness\ncd daedalus-harness`
-const INSTALLS = [
-  { id: "script", label: "Script", code: `${CLONE}\n./setup.sh`, note: "Needs git, Node 22 or newer, pnpm and a PostgreSQL server." },
-  { id: "docker", label: "Docker", code: `${CLONE}\ndocker compose up -d --build\ndocker compose run --rm server token`, note: "Needs only Docker. The last line prints your access token." },
-]
+const CLONE = `git clone ${REPOSITORY_URL} daedalus-harness\ncd daedalus-harness`
+const INSTALL = { code: `${CLONE}\n./setup.sh`, note: "Needs git, Node 22 or newer, pnpm and a PostgreSQL server." }
 
 function CopyButton({ text }: { text: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle")
@@ -187,116 +285,63 @@ function CopyButton({ text }: { text: string }) {
     setTimeout(() => setState("idle"), 2000)
   }
   return (
-    <Button variant="secondary" size="sm" onClick={copy} aria-live="polite">
+    <Button onClick={copy} aria-live="polite" className="h-11 bg-white px-5 text-base text-night hover:bg-sun">
       {state === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />}
       {state === "copied" ? "Copied" : state === "failed" ? "Select and copy" : "Copy"}
     </Button>
   )
 }
 
+const STEPS = [
+  { title: "Start the server", text: "On your own machine or any host you control, with one script." },
+  { title: "Log in an agent", text: "Open the app and enter your server’s address and token. Setup finds the agents on the machine and helps with the rest." },
+  { title: "Give it something to do", text: "Point a project at a folder, choose an agent and say what you want. Close the lid if you like: the work is on the server." },
+]
+
 function Install() {
   return (
-    <section id="install" className="pt-24 md:pt-36">
-      <h2 data-reveal className="display px-3 pb-10 md:px-2 md:pb-14">Up and running on your machine</h2>
-      <ol className="grid gap-2 lg:grid-cols-12">
-        <li className="contents">
-          <Tile tone="inverse" className="grid content-between gap-8 p-5 md:p-6 lg:col-span-6">
-            <h3 className="tile-title">First, start the server</h3>
-            <Tabs defaultValue="script" className="gap-3">
-              <TabsList className="bg-primary-foreground/12 group-data-horizontal/tabs:h-10">
-                {INSTALLS.map((install) => (
-                  <TabsTrigger key={install.id} value={install.id} className="px-4 text-sm text-primary-foreground hover:text-primary-foreground data-active:bg-primary-foreground data-active:text-primary dark:text-primary-foreground dark:hover:text-primary-foreground dark:data-active:bg-primary-foreground dark:data-active:text-primary">
-                    {install.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              {INSTALLS.map((install) => (
-                <TabsContent key={install.id} value={install.id} className="grid gap-3">
-                  <div data-ui className="grid gap-3 rounded-lg bg-card p-4 text-card-foreground">
-                    <pre className="min-h-24 font-mono text-sm leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]"><code>{install.code}</code></pre>
-                    <div className="justify-self-end"><CopyButton text={install.code} /></div>
-                  </div>
-                  <p className="text-base leading-relaxed">{install.note}</p>
-                </TabsContent>
-              ))}
-            </Tabs>
-          </Tile>
-        </li>
-        <li className="contents">
-          <Tile tone="strong" delay={80} className="grid content-between gap-8 p-5 md:p-6 lg:col-span-3">
-            <h3 className="tile-title">Then log in an agent</h3>
-            <p className="text-base leading-relaxed">Open the app and enter your server’s address and token. Setup finds the agents on the machine and helps with the rest.</p>
-          </Tile>
-        </li>
-        <li className="contents">
-          <Tile delay={160} className="grid content-between gap-8 p-5 md:p-6 lg:col-span-3">
-            <h3 className="tile-title">Now give it a thread</h3>
-            <p className="text-base leading-relaxed">Point a project at a folder, choose an agent and say what you want done. Close the lid if you like. The work is on the server.</p>
-          </Tile>
-        </li>
-      </ol>
-    </section>
-  )
-}
-
-function DownloadButton({ item }: { item: Download }) {
-  const className = "min-w-32 max-sm:w-full bg-primary-foreground text-primary hover:bg-primary-foreground/85"
-  if (!item.href) {
-    return (
-      <Button size="lg" disabled className={cn(className, item.soon && "bg-primary-foreground/15 text-primary-foreground", "disabled:opacity-100")}>
-        {item.soon ? "Coming soon" : item.action}<span className="sr-only"> for {item.name}</span>
-      </Button>
-    )
-  }
-  return (
-    <Button size="lg" nativeButton={false} render={<a href={item.href} />} className={className}>
-      {item.action}<span className="sr-only"> for {item.name}</span>
-    </Button>
-  )
-}
-
-function Downloads() {
-  return (
-    <section id="download" className="grid gap-2 pt-24 md:pt-36 lg:grid-cols-12">
-      <Tile tone="inverse" className="px-5 py-8 md:px-8 md:py-10 lg:col-span-7">
-        <h2 className="display">Get the app</h2>
-        <p className="max-w-[48ch] pt-4 pb-8 text-lg leading-relaxed">One app for every device. Each one connects to the server you run. iPhone and iPad are next.</p>
-        <ul className="grid gap-1">
-          {DOWNLOADS.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl bg-primary-foreground/8 px-4 py-4 transition-colors hover:bg-primary-foreground/12 md:px-5">
-              <div className="grid gap-0.5">
-                <span className="text-xl font-semibold tracking-tight">{item.name}</span>
-                <span className="text-base">{item.detail}</span>
-              </div>
-              <DownloadButton item={item} />
-            </li>
-          ))}
-        </ul>
-      </Tile>
-      <Tile tone="strong" delay={80} className="grid place-items-center p-8 md:p-12 lg:col-span-5">
-        <Maze className="w-full max-w-[560px]" />
-      </Tile>
+    <section id="install" className="bg-sun text-night">
+      <div className={cn(PAGE, "grid gap-12 py-20 md:py-28 lg:grid-cols-2 lg:gap-16")}>
+        <div>
+          <h2 data-reveal="up" className="title text-balance">Up and running in three steps</h2>
+          <ol className="mt-10 grid gap-8 md:mt-14">
+            {STEPS.map((step, index) => (
+              <li key={step.title} data-reveal="up" style={nth(index)}>
+                <h3 className="name">{step.title}</h3>
+                <p className="lead mt-2 max-w-[48ch]">{step.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+        <div data-reveal="up" style={nth(2)} className="min-w-0 self-center rounded-[1.75rem] bg-night p-5 text-white md:p-9">
+          <div className="grid gap-5">
+            <pre className="min-h-32 font-mono text-sm leading-7 whitespace-pre-wrap [overflow-wrap:anywhere] md:text-base md:leading-8"><code>{INSTALL.code}</code></pre>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <p className="max-w-[36ch] text-base leading-relaxed">{INSTALL.note}</p>
+              <CopyButton text={INSTALL.code} />
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   )
 }
 
 function Footer() {
   return (
-    <footer className="pt-2">
-      <Tile className="px-5 pt-6 md:px-8 md:pt-8">
-        <div className="flex flex-wrap items-start justify-between gap-6 text-base">
-          <p className="max-w-[44ch] leading-relaxed">In the myth, Daedalus built the labyrinth, and a thread was the way back out.</p>
-          <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-            {[...LINKS, { href: "#download", label: "Download" }].map((link) => (
-              <a key={link.href} href={link.href} className="rounded-sm py-1 underline-offset-4 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{link.label}</a>
+    <footer className="relative overflow-hidden bg-sea text-white">
+      <span data-reveal="turn" className="pointer-events-none absolute top-[18%] right-[-6%] aspect-square w-[62%] text-[#0d3fd0] max-md:w-full"><Ring className="size-full" /></span>
+      <div className={cn(PAGE, "relative flex min-h-[70svh] flex-col justify-between gap-16 py-12 md:py-16")}>
+        <div className="flex flex-wrap items-start justify-between gap-8 text-lg">
+          <p className="max-w-[38ch] leading-relaxed">Named after the builder of the labyrinth, who knew it helps to have a way back out.</p>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-7 gap-y-2">
+            {[...LINKS, { href: REPOSITORY_URL, label: "Source" }].map((link) => (
+              <a key={link.href} href={link.href} className="rounded-sm py-1 underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-white">{link.label}</a>
             ))}
-            {REPOSITORY_URL && <a href={REPOSITORY_URL} className="rounded-sm py-1 underline-offset-4 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Source</a>}
           </nav>
         </div>
-        <p aria-hidden className="mt-12 -mb-[0.16em] text-center text-[23.5vw] leading-[0.8] font-semibold tracking-[-0.055em] whitespace-nowrap select-none md:mt-20">
-          Daedalus
-        </p>
-      </Tile>
+        <p aria-hidden className="text-[16.5vw] leading-[0.8] font-extrabold tracking-[-0.055em] whitespace-nowrap select-none [font-stretch:118%]">Daedalus</p>
+      </div>
     </footer>
   )
 }
@@ -304,19 +349,23 @@ function Footer() {
 export default function App() {
   useReveal()
   return (
-    <div id="top" className="mx-auto max-w-[1760px]">
+    <div id="top">
       <Header />
-      <main className="px-2">
-        <Hero />
-        <Features />
+      <main>
+        <div className="relative">
+          <Hero />
+          <Pocket />
+          <Lead />
+          <Keep />
+          <Read />
+        </div>
+        <Film />
+        <Desk />
         <Agents />
         <AllFeatures />
         <Install />
-        <Downloads />
       </main>
-      <div className="px-2 pb-2">
-        <Footer />
-      </div>
+      <Footer />
     </div>
   )
 }

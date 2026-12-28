@@ -1,12 +1,14 @@
 //! What is true of the thread right now, as marks in the box's own row: where it works, the goal, the
-//! checklist, who is out, what the last turn changed, what of the plan is spent and how full the
+//! checklist, who was sent out, what the last turn changed, what of the plan is spent and how full the
 //! window is. Each opens on the whole of it. They are the web client's (components/composer/*-indicator.tsx).
 
-use super::activity::{agent, agents_out, errand, spell};
+use super::activity::{Sent, agent, clock, runs, runs_path, sent};
 use super::*;
 use crate::{
+    coming,
     float::{Build, Menu},
-    pages::fetch,
+    pages::{failed, fetch},
+    plan::{self, Spent},
     todos,
     ui::Button,
 };
@@ -76,27 +78,39 @@ fn checkouts(s: &Session, cx: &App) -> (Vec<Value>, Option<usize>) {
     (all, own)
 }
 
-/// How worried to be about a share of a plan.
-fn spent_tone(part: f32, c: &Colors) -> Hsla {
-    if part >= 0.9 { c.destructive } else if part >= 0.7 { c.warning } else { c.muted_fg }
+fn named(id: &str, says: String) -> String {
+    match id {
+        "plan-usage" if says.ends_with('%') => format!("Plan {says}"),
+        "context" => format!("Context {says}"),
+        _ => says,
+    }
 }
 
 impl Reading {
     /// About how wide it is with its words.
     pub(super) fn wide(&self) -> f32 {
-        (self.says.chars().count() as f32 * 6.6).min(160.) + 28.
+        (self.says.chars().count() as f32 * 6.6).min(160.) + 29.
+    }
+
+    /// With what its share is a share of, since two percentages side by side look the same.
+    pub(super) fn named(mut self) -> Self {
+        self.says = named(self.id, self.says);
+        self
     }
 }
 
 impl Composer {
-    /// Where the work lands: the checkout, and every other one the project has.
-    pub(super) fn branch(&self, s: &Session, cx: &App) -> Option<Reading> {
+    /// Where the work lands: the checkout, and every other one the project has. Until the first message is
+    /// sent (`picks`) the switch beside it says whether that is a worktree; from then on this does, though
+    /// its branch has no name before the server has made it.
+    pub(super) fn branch(&self, s: &Session, picks: bool, cx: &App) -> Option<Reading> {
         let (all, own) = checkouts(s, cx);
+        let making = !picks && s.isolate && s.worktree.is_none();
         let named = |r: &Value| r["branch"].as_str().unwrap_or("detached").to_string();
-        let says = own.map(|n| named(&all[n])).or_else(|| s.worktree.as_ref().map(|w| w.branch.clone()));
+        let says = if making { Some("Worktree".to_string()) } else { own.map(|n| named(&all[n])).or_else(|| s.worktree.as_ref().map(|w| w.branch.clone())) };
         let says = if all.is_empty() { None } else { says.or(Some("detached".into())) }?;
         let (s, id) = (s.clone(), self.id.clone());
-        let tip = if all.len() > 1 { format!("{} repositories", all.len()) } else { format!("On {says}") };
+        let tip = if making { "In a worktree of its own".to_string() } else if all.len() > 1 { format!("{} repositories", all.len()) } else { format!("On {says}") };
         let build: Build = Rc::new(move |menu, _, cx| {
             let (all, own) = checkouts(&s, cx);
             let (stale, id) = (format!("/api/projects/{}/git/repos", s.project_id), id.clone());
@@ -129,7 +143,8 @@ impl Composer {
                 });
             menu.item(Item::new("Open Source Control").glyph(i!("panel-right")).on_click(move |_, window, cx| dock::beside(Route::Changes(id.clone()), dock::Side::Right, window, cx)))
         });
-        Some(Reading { id: "branch", name: "Branch".into(), mark: glyph_mark(i!("git-branch"), |c| c.muted_fg), says, tip, build })
+        let glyph = if making { i!("folder-tree") } else { i!("git-branch") };
+        Some(Reading { id: "branch", name: "Branch".into(), mark: glyph_mark(glyph, |c| c.muted_fg), says, tip, build })
     }
 
     fn goal(&self, cx: &App) -> Option<Reading> {
@@ -184,25 +199,44 @@ impl Composer {
         Some(Reading { id: "todos", name: list.title(), mark: Rc::new(move |cx| dial(part, 14., 2., colors(cx).muted_fg).into_any_element()), says: format!("{done}/{whole}"), tip: format!("{done} of {whole} done{now}"), build })
     }
 
-    /// How many agents are out, and who they are.
-    fn agents(&self, cx: &Context<Self>) -> Option<Reading> {
-        let count = agents_out(&self.live.read(cx).data).len();
-        if count == 0 {
+    /// Every workflow and agent this thread sent out: how many are at work, or how many there were. It stays
+    /// once they are back, as the way to what they did.
+    fn sent_out(&self, cx: &Context<Self>) -> Option<Reading> {
+        // Only a thread with runs of the harness's own has anything to ask the server.
+        let read = |live: &LiveHandle, path: &str, cx: &App| {
+            let ours = !runs(&live.read(cx).data).is_empty();
+            let known = if ours { fetch(path, cx) } else { None };
+            sent(&live.read(cx).data, known.as_deref())
+        };
+        let path = runs_path(&self.id);
+        let all = read(&self.live, &path, cx);
+        if all.is_empty() {
             return None;
         }
+        let (out, flows) = (all.iter().filter(|s| s.out()).count(), all.iter().filter(|s| s.flow).count());
+        let whole = match (flows, all.len() - flows) {
+            (0, agents) => ui::plural(agents, "agent"),
+            (flows, 0) => ui::plural(flows, "workflow"),
+            (flows, agents) => format!("{}, {}", ui::plural(flows, "workflow"), ui::plural(agents, "agent")),
+        };
+        let says = if out > 0 { format!("{out} running") } else if flows > 0 && flows < all.len() { ui::plural(all.len(), "run") } else { whole.clone() };
+        let tip = if out > 0 { format!("{whole}, {out} running") } else { whole.clone() };
         let (live, this) = (self.live.clone(), cx.entity().downgrade());
         let build: Build = Rc::new(move |menu, _, cx| {
-            let out = agents_out(&live.read(cx).data);
-            let menu = menu.title(ui::plural(out.len(), "agent") + " running", "");
-            out.into_iter().filter_map(|i| Some((i.id.clone(), agent(i)?))).fold(menu, |menu, (id, s)| {
-                let this = this.clone();
-                menu.item(Item::new(errand(s)).known_as(id.clone()).glyph(i!("bot")).when_some(spell(s), |i, ms| i.value(super::activity::clock(ms))).on_click(move |_, _, cx| {
-                    let _ = this.update(cx, |_, cx| cx.emit(super::activity::Jump(id.clone())));
-                }))
+            let all = read(&live, &path, cx);
+            let menu = menu.title("Workflows and agents", all.len().to_string()).width(360.).when(all.len() > 8, |m| m.search("Find a workflow or an agent"));
+            let (out, back): (Vec<Sent>, Vec<Sent>) = all.into_iter().partition(Sent::out);
+            [("Running", out), ("Earlier", back)].into_iter().filter(|(_, some)| !some.is_empty()).fold(menu, |menu, (name, some)| {
+                some.into_iter().fold(menu.section(name), |menu, s| {
+                    let (this, id, state) = (this.clone(), s.to.clone(), s.state.clone());
+                    let when = if s.out() { s.took.map(clock) } else { s.at.map(ui::time::age) };
+                    menu.item(Item::new(s.name.clone()).known_as(s.to.clone()).lead(move |_, cx| Self::standing(&id, &state, &colors(cx))).detail(s.says()).when_some(when, |i, w| i.value(w)).on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |_, cx| cx.emit(super::activity::Jump(s.to.clone())));
+                    }))
+                })
             })
         });
-        let label = ui::plural(count, "agent");
-        Some(Reading { id: "agents-out", name: "Agents".into(), mark: glyph_mark(i!("network"), |c| c.muted_fg), says: label.clone(), tip: format!("{label} running"), build })
+        Some(Reading { id: "sent-out", name: "Workflows and agents".into(), mark: glyph_mark(i!("network"), move |c| if out > 0 { c.tint } else { c.muted_fg }), says, tip, build })
     }
 
     /// What the last turn that wrote anything did to the files.
@@ -245,35 +279,47 @@ impl Composer {
         Some(Reading { id: "changed", name: "Changes".into(), mark: glyph_mark(i!("file-diff"), |c| c.muted_fg), says: label, tip, build })
     }
 
-    /// What the thread spends of a plan. Only a profile that names one has one.
+    /// What the thread spends of a plan, and whose it is. Only a profile that names one has one.
     fn plan_usage(&self, s: &Session, cx: &App) -> Option<Reading> {
-        store(cx).read(cx).profile(&s.profile_id).filter(|p| p.usage["kind"].as_str().is_some_and(|k| k != "none"))?;
-        let path = format!("/api/quota/profile/{}", s.profile_id);
-        let shares = |q: &Value| -> Vec<(String, f32, Option<String>)> {
-            q["windows"].as_array().into_iter().flatten().map(|w| {
-                let part = w["usedPercent"].as_f64().or(w["percent"].as_f64()).unwrap_or(0.) as f32 / 100.;
-                let resets = w["resetsAt"].as_i64().map(|at| format!("Resets {}", ui::time::stamp(at))).or(w["resetsLabel"].as_str().map(str::to_string));
-                (w["label"].as_str().or(w["name"].as_str()).unwrap_or("Limit").to_string(), part.clamp(0., 1.), resets)
-            }).collect()
-        };
-        let worst = fetch(&path, cx).and_then(|q| shares(&q).into_iter().map(|w| w.1).reduce(f32::max));
+        let path = plan::path(s, cx)?;
+        let read = Spent::of(s, cx);
+        let part = read.as_ref().and_then(|r| r.said()).map(|a| a.peak());
+        let s = s.clone();
         let build: Build = Rc::new(move |menu, _, cx| {
-            let q = fetch(&path, cx);
-            let all = q.as_ref().map(|q| shares(q)).unwrap_or_default();
-            menu.title("Plan", q.as_ref().and_then(|q| q["planName"].as_str().map(str::to_string)).unwrap_or_default()).body(move |window, cx| {
-                let c = colors(cx);
-                if all.is_empty() {
-                    return told(if q.is_none() { "Reading plan usage..." } else { "No reading yet." }, &c).into_any_element();
-                }
-                col().px(px(8.)).py(px(4.)).gap(px(12.)).children(all.iter().enumerate().map(|(n, (label, part, resets))| {
-                    let tone = spent_tone(*part, &c);
-                    col().gap(px(5.)).child(row().text_size(px(13.)).child(div().flex_1().child(label.clone())).child(div().font_weight(FontWeight::MEDIUM).text_color(if *part >= 0.7 { tone } else { c.foreground }).child(format!("{:.0}%", part * 100.)))).child(ui::meter(("plan-share", n), *part, if *part >= 0.7 { tone } else { c.tint }, &c, window, cx)).children(resets.clone().map(|r| div().text_size(px(12.)).text_color(c.muted_fg).child(r)))
-                })).into_any_element()
-            })
+            let menu = menu.width(340.);
+            let Some(spent) = Spent::of(&s, cx) else {
+                let refused = failed(&path, cx).is_some();
+                return menu.title("Plan usage", "").body(move |_, cx| {
+                    let c = colors(cx);
+                    if refused { told("Couldn't read the plan's usage.", &c).into_any_element() } else { coming::meters("share-coming", 2, &c).px(px(8.)).py(px(4.)).into_any_element() }
+                });
+            };
+            let spent = Rc::new(spent);
+            let (name, others) = (if spent.plan.gateway { spent.plan.name.clone() } else { String::new() }, spent.others());
+            let own = spent.clone();
+            let menu = menu.title("Plan usage", name).body(move |window, cx| plan::own("plan-own", &own, window, cx).px(px(8.)).py(px(4.)).into_any_element());
+            let menu = if others.is_empty() { menu } else { menu.section(if spent.own.is_empty() { "Accounts" } else { "Not used by this model" }) };
+            others
+                .into_iter()
+                .fold(menu, |menu, group| {
+                    let a = &spent.plan.accounts[group[0]];
+                    let (n, (detail, says)) = (group[0], plan::sum(&spent.at(&group)));
+                    let (face, all) = (spent.clone(), spent.clone());
+                    let line = Item::new(a.provider.clone()).known_as(format!("plan-{}", a.key)).detail(detail).lead(move |_, cx| face.plan.face(&face.plan.accounts[n], 18., cx)).value(says);
+                    menu.page(line, move |menu, _, _| {
+                        let (all, group) = (all.clone(), group.clone());
+                        menu.width(340.).body(move |window, cx| {
+                            let c = colors(cx);
+                            plan::group("plan-other", &all.plan, &all.at(&group), &c, window, cx).px(px(8.)).py(px(4.)).into_any_element()
+                        })
+                    })
+                })
+                .separator()
+                .item(Item::new("Open Usage").glyph(i!("gauge")).on_click(|e, window, cx| dock::go(plan::usage_page(), e, window, cx)))
         });
-        let says = worst.map_or("Plan".into(), |p| format!("{:.0}%", p * 100.));
-        let tip = worst.map_or("Plan usage".into(), |p| format!("{:.0}% of the plan is used", p * 100.));
-        Some(Reading { id: "plan-usage", name: "Plan usage".into(), mark: glyph_mark(i!("gauge"), move |c| spent_tone(worst.unwrap_or(0.), c)), says, tip, build })
+        let says = part.map_or("Plan".into(), |p| format!("{:.0}%", p * 100.));
+        let tip = read.map_or("Plan usage".into(), |r| r.tip());
+        Some(Reading { id: "plan-usage", name: "Plan usage".into(), mark: glyph_mark(i!("gauge"), move |c| part.filter(|p| *p >= 0.75).map_or(c.muted_fg, |p| plan::tone(p, c))), says, tip, build })
     }
 
     /// How full the window is, and what the conversation has cost.
@@ -287,12 +333,10 @@ impl Composer {
             let Some(x) = of(&live, &kept, cx) else { return menu.note(None, "This agent does not report its window.") };
             let part = (x.used as f32 / x.size as f32).clamp(0., 1.);
             let d = &live.read(cx).data;
-            let mut total = crate::wire::Usage::default();
-            let mut in_tools = 0;
-            for facts in d.turn_facts.values() {
-                facts.usage.iter().for_each(|u| total.add(u));
-                in_tools += facts.tool_duration_ms.unwrap_or(0);
-            }
+            // What is not held of it counts as well.
+            let total = d.usage.clone().unwrap_or_default();
+            let in_tools = d.part.as_ref().map_or(0, |p| p.tool_duration_ms) + d.turn_facts.values().filter_map(|f| f.tool_duration_ms).sum::<i64>();
+            let more = if d.part.is_some() { "+" } else { "" };
             let last = turns(d).into_iter().find_map(|t| d.turn_facts.get(t)?.usage.as_ref()).map(|u| u.total_tokens);
             let cached = total.cached_read_tokens.filter(|n| *n > 0).map(|n| format!("{:.0}%", n as f32 / (total.input_tokens + n + total.cached_write_tokens.unwrap_or(0)) as f32 * 100.));
             let sent: Vec<i64> = d.items.iter().filter_map(|i| agent(i)?.usage.as_ref().map(|u| u.total_tokens)).collect();
@@ -323,7 +367,7 @@ impl Composer {
                                 .when(billed > 0, |d| d.child(fact("Tokens in", ui::tokens(total.input_tokens), &c)).child(fact("Tokens out", ui::tokens(total.output_tokens), &c)))
                                 .children(first.map(|ms| fact("First token, last turn", format!("{ms}ms"), &c)))
                                 .when(in_tools > 0, |d| d.child(fact("Time in tools", ui::elapsed(in_tools), &c)))
-                                .when(!sent.is_empty(), |d| d.child(fact(ui::plural(sent.len(), "subagent"), ui::tokens(sent.iter().sum()), &c))),
+                                .when(!sent.is_empty(), |d| d.child(fact(if more.is_empty() { ui::plural(sent.len(), "subagent") } else { format!("{}{more} subagents", sent.len()) }, format!("{}{more}", ui::tokens(sent.iter().sum())), &c))),
                         )
                         .into_any_element()
                 })
@@ -332,12 +376,15 @@ impl Composer {
                 .item(Item::new("Open Details panel").glyph(i!("panel-right")).on_click(|_, _, cx| prefs::update(cx, |p| p.turn_details(true))))
                 .when(calls, |m| m.item(Item::new("Open Trace panel").glyph(i!("activity")).on_click(move |_, window, cx| dock::beside(Route::Calls(trace.clone()), dock::Side::Right, window, cx))))
         });
-        Some(Reading { id: "context", name: "Context window".into(), mark: Rc::new(move |cx| dial(part, 14., 2., colors(cx).muted_fg).into_any_element()), says: says.clone(), tip: format!("Context window: {says} used"), build })
+        Some(Reading { id: "context", name: "Context window".into(), mark: Rc::new(move |cx| {
+            let c = colors(cx);
+            dial(part, 14., 2., if part >= 0.85 { c.warning } else { c.muted_fg }).into_any_element()
+        }), says: says.clone(), tip: format!("Context window: {says} used"), build })
     }
 
     /// Everything but the window, which stands by itself where there is no room for the others.
     pub(super) fn readings(&self, s: &Session, cx: &Context<Self>) -> (Vec<Reading>, Option<Reading>) {
-        let all = [self.goal(cx), self.checklist(s, cx), self.agents(cx), self.changes(s, cx), self.plan_usage(s, cx)];
+        let all = [self.goal(cx), self.checklist(s, cx), self.sent_out(cx), self.changes(s, cx), self.plan_usage(s, cx)];
         (all.into_iter().flatten().collect(), self.window_used(s, cx))
     }
 
@@ -350,7 +397,7 @@ impl Composer {
             .dim(Dim::Xs)
             .tip(tip)
             .px(px(5.))
-            .content(row().min_w_0().gap(px(4.)).text_size(px(12.)).text_color(c.muted_fg).child(mark(cx)).when(words, |d| d.child(div().min_w_0().max_w(px(160.)).truncate().child(says))))
+            .content(row().min_w_0().gap(px(5.)).text_size(px(12.)).text_color(c.muted_fg).child(mark(cx)).when(words, |d| d.child(div().min_w_0().max_w(px(160.)).truncate().child(says))))
             .menu_from(From::BottomRight, move |menu, window, cx| build(menu.panel().width(300.), window, cx))
     }
 
@@ -381,4 +428,41 @@ fn changed<R>(s: &Session, d: &fold::Thread, cx: &App, read: impl FnOnce(&[Value
 fn turns(d: &fold::Thread) -> Vec<&str> {
     let said = d.items.iter().rev().filter_map(|i| if let fold::Kind::Text { role: fold::Role::User, turn_id, .. } = &i.kind { turn_id.as_deref() } else { None });
     said.chain(d.turns.iter().rev().map(|t| t.turn_id.as_str())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_share_says_what_it_is_a_share_of() {
+        assert_eq!(named("plan-usage", "99%".into()), "Plan 99%");
+        assert_eq!(named("plan-usage", "Plan".into()), "Plan");
+        assert_eq!(named("context", "33%".into()), "Context 33%");
+        assert_eq!(named("changed", "3 files".into()), "3 files");
+    }
+
+    /// A thread that was sent off to a worktree says so while the server makes it, not the branch it leaves.
+    #[gpui_kit::test]
+    fn a_worktree_is_said_before_its_branch_has_a_name(cx: &mut gpui_kit::TestAppContext) {
+        use crate::wire::{Session, Worktree};
+        let mut sent = Session { id: "cut".into(), project_id: "p".into(), draft: true, isolate: true, ..Default::default() };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, cx| {
+                s.sessions.push(sent.clone());
+                s.pretend("/api/projects/p/git/repos", serde_json::json!([{"path": "", "branch": "main"}]), cx);
+            });
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("cut".into(), window, cx));
+        let says = |s: &Session, picks: bool| view.read_with(cx, |view, cx| view.composer.read(cx).branch(s, picks, cx).map(|r| r.says));
+        assert_eq!(says(&sent, true).as_deref(), Some("main"), "the switch beside it says the rest");
+        assert_eq!(says(&sent, false).as_deref(), Some("Worktree"));
+        sent.worktree = Some(Worktree { path: ".daedalus/worktrees/cut".into(), branch: "daedalus/cut".into(), exists: Some(true) });
+        assert_eq!(says(&sent, false).as_deref(), Some("daedalus/cut"));
+    }
 }

@@ -28,6 +28,7 @@ import {
   addThreadTag, deleteThreadTag, listThreadTags, updateThreadTag,
 } from "../thread-tags.js";
 import { listThemes, createTheme, updateTheme, deleteTheme } from "../themes.js";
+import type { LiveCard } from "../live-card.js";
 import type { Push } from "../push.js";
 import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications, type NotificationSource } from "../notifications.js";
 
@@ -77,9 +78,9 @@ const JournalRetentionSchema = z.object({
     the gateway shim's proxy, and the web-search usage ledger. */
 export function miscRoutes(
   app: Hono,
-  deps: { config: ReturnType<typeof loadConfig>; sessions: SessionManager; push: Push },
+  deps: { config: ReturnType<typeof loadConfig>; sessions: SessionManager; push: Push; liveCard: LiveCard },
 ): void {
-  const { config, sessions, push } = deps;
+  const { config, sessions, push, liveCard } = deps;
 
   app.get("/api/health", async (c) => {
     await dbAvailable();
@@ -430,11 +431,12 @@ export function miscRoutes(
     );
   });
 
-  app.get("/api/push/config", async (c) => c.json({ enabled: push.enabled, ...push.clientConfig() }));
+  app.get("/api/push/config", async (c) => c.json({ enabled: push.enabled, liveCard: true, ...push.clientConfig() }));
   app.post("/api/push/register", async (c) => {
-    const { token } = await c.req.json();
+    const { token, live } = await c.req.json();
     if (typeof token !== "string" || !token) return c.json({ error: "token required" }, 400);
-    push.registerToken(token);
+    await push.registerToken(token, live === true);
+    if (live === true) liveCard.asked();
     return c.json({ ok: true });
   });
   // Turning notifications off, or forgetting this server, has to reach the token

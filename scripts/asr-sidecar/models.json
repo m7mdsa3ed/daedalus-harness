@@ -1,0 +1,28 @@
+{
+  "models": [
+    {
+      "id": "tinyasr",
+      "label": "TinyASR",
+      "description": "Small and fast. Arabic dialects and English first, 70 more languages when it is sure of them. One language per recording.",
+      "engine": "tinyasr",
+      "maxSeconds": 3600,
+      "options": {
+        "prefer": [
+          "ar",
+          "en"
+        ]
+      }
+    },
+    {
+      "id": "cohere-nano",
+      "label": "Cohere Transcribe 2 Nano",
+      "description": "Larger and slower. 14 languages, and better with two of them in one recording.",
+      "engine": "cohere",
+      "maxSeconds": 1200,
+      "options": {
+        "repo": "CohereLabs/cohere-transcribe-2.0-nano",
+        "revision": "d99838e261282b5198596c33d7a106ca66230ff0"
+      }
+    }
+  ]
+}

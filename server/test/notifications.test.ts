@@ -14,6 +14,7 @@ const { sql } = await import("drizzle-orm");
 const n = await import("../src/notifications.js");
 const { serverEvents } = await import("../src/server-events.js");
 const { PgStore } = await import("../src/signals/pgStore.js");
+const { pushLine } = await import("../src/push.js");
 
 class FakeSocket extends EventEmitter {
   readyState: number = WebSocket.OPEN;
@@ -35,6 +36,14 @@ const reset = async () => {
   await db.execute(sql`truncate notifications`);
   hinted();
 };
+
+test("a push says how a long notice opens, never the whole report or a fence", () => {
+  assert.equal(pushLine("3 bugs on you.\n\n```openui-lang\nroot = Stack([a])\n```"), "3 bugs on you.");
+  assert.equal(pushLine("Run `pnpm audit`\n\nnow"), "Run `pnpm audit` now");
+  const long = pushLine("word ".repeat(2000));
+  assert.equal(long.length, 300);
+  assert.ok(long.endsWith("..."));
+});
 
 test("thread and signal notices share the inbox and filter by source", async () => {
   await reset();
@@ -105,6 +114,19 @@ test("the signal store writes into the inbox and tells the push hook", async () 
   assert.equal(signalRef?.askId, "wft_1");
   assert.equal(signalRef?.dryRun, true);
   assert.deepEqual(told, ["warn:Heads up:dry"]);
+});
+
+test("a notice for the whole screen is pushed whatever its level", async () => {
+  await reset();
+  const store = new PgStore();
+  const told: unknown[] = [];
+  store.onNotified = (x, options) => told.push([x.title, options]);
+  await store.notify({ signalId: null, instanceId: "run9", level: "info", title: "quiet" }, 1_000);
+  await store.notify({ signalId: null, instanceId: "run9", level: "info", title: "full", fullScreen: true }, 1_001);
+  assert.deepEqual(told, [
+    ["quiet", { push: false, fullScreen: false }],
+    ["full", { push: true, fullScreen: true }],
+  ]);
 });
 
 test("a report is one row per key, rewritten in place, and not cleared or pruned", async () => {

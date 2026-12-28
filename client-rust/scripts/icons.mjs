@@ -35,7 +35,7 @@ for (const name of names) {
   if (existsSync(from)) copyFileSync(from, join(out, `${name}.svg`))
   else if (!existsSync(join(out, `${name}.svg`))) missing.push(name)
 }
-const mark = readFileSync(join(root, "../client/public/logo.svg"), "utf8").match(/<path d="[^"]+"\/>/g).join("")
+const mark = readFileSync(join(root, "../deprecated/client/public/logo.svg"), "utf8").match(/<path d="[^"]+"\/>/g).join("")
 writeFileSync(
   join(out, "daedalus.svg"),
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">${mark}</svg>\n`,

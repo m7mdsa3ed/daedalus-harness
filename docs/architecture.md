@@ -43,9 +43,12 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   is the deliberate holdout — bootstrap (host/port/token/FCM path/database URL), hand-editable,
   and needed before any database exists.
 
-## The agent runtime (`agent/`)
+## The agent runtime (`agent-rust/`, and the deprecated `agent/`)
 
-- `agent/` — **the harness's own ACP agent runtime** ("Daedalus Agent", registry id
+- **`agent-rust/` is the Daedalus agent, and all work on it goes there**: one binary that does what is
+  described below, spawned as `daedalus acp`. Its prompts and tool schemas are its own
+  (`agent-rust/assets/`). See `agent-rust/README.md`, which also lists what still needs `agent/`.
+- `agent/` — **the same runtime on Node, deprecated**, and still what is seeded ("Daedalus Agent", registry id
   `daedalus`, seed 14), an independent package like the other two: an agent loop on the
   Vercel AI SDK (`streamText` + tools), OpenAI-compatible chat completions only, spawned
   as `node agent/dist/index.js` (`{daedalusAgentEntry}` in `registry.ts`;

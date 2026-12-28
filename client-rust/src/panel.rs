@@ -8,14 +8,19 @@ use crate::{
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In the order they matter to somebody who is looking at something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tone {
+    /// Its turn is over, and something it left behind still works.
+    Background,
     /// Working.
     Running,
-    /// Waiting for the reader.
-    Attention,
+    /// Done with something nobody has read.
+    Unread,
     /// Something went wrong and still is.
     Warn,
+    /// Waiting for the reader.
+    Attention,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -73,10 +78,13 @@ pub fn set_cover(id: EntityId, by: Pixels, cx: &mut App) {
     }
 }
 
-/// The dot for a panel that waits or has failed. One that is working lights its name instead.
+/// The dot for a panel that waits, has failed or was not read, and the ring for one with work in the background.
+/// One that is working lights its name instead.
 pub fn dot(status: &Option<(Tone, SharedString)>, c: &Colors) -> Option<Div> {
     let tone = match status.as_ref()?.0 {
         Tone::Running => return None,
+        Tone::Background => return Some(crate::ui::behind(7., c.tint)),
+        Tone::Unread => c.tint,
         Tone::Attention => c.warning,
         Tone::Warn => c.destructive,
     };

@@ -4,9 +4,9 @@
 //! card is measured where it lies and not where it is drawn, so the place does not flicker while
 //! they make room for it.
 
-use super::{Board, Page, card, data, dialogs, fields::*, model::{self, Status, Task}};
+use super::{Board, Page, card, data, dialogs, fields::*, model::{self, Status, Task}, walk};
 use crate::{
-    float::Item,
+    float::{Item, Menu},
     i,
     motion::{self, Feel},
     theme::{colors, px},
@@ -19,6 +19,9 @@ use std::{
     rc::Rc,
 };
 use web_time::Instant;
+
+/// The keys that take a card along. Alt with an arrow goes back and forward in a tab, and between tabs in a browser.
+static CARRY: [(&str, &str, isize, isize); 4] = [("up", "Move up", 0, -1), ("down", "Move down", 0, 1), ("left", "Move to the column before", -1, 0), ("right", "Move to the next column", 1, 0)];
 
 type Places = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 
@@ -171,13 +174,55 @@ impl Board {
             self.lanes.turns += 1;
             self.lanes.landing = Some(Landing { id: held.id.clone(), off: window.mouse_position() - held.grip - place.origin, turn: self.lanes.turns });
         }
-        let change = model::moved(&self.columns(&page), &held.id, &held.to.0, held.to.1);
+        self.put(&page, &held.id, &held.to.0, held.to.1, cx);
+    }
+
+    fn put(&mut self, page: &Page, id: &str, to: &str, at: usize, cx: &mut Context<Self>) {
+        let change = model::moved(&self.columns(page), id, to, at);
         if change.is_empty() {
             return;
         }
         // Another drop may still be on its way, so this one is laid over it.
         self.lanes.dropped.get_or_insert_default().extend(change.clone());
         data::reorder(&page.scope, &change, cx);
+    }
+
+    /// Whether a card is in the hand.
+    pub(super) fn carrying(&self) -> bool {
+        self.lanes.held.is_some()
+    }
+
+    /// Move a card with the keys, one place along its column or into the one beside it. The cursor goes with it.
+    pub(super) fn carry(&mut self, id: &str, across: isize, down: isize, cx: &mut Context<Self>) {
+        let Some(page) = self.page(cx).filter(|_| !self.carrying()) else { return };
+        let Some((to, at)) = model::carried(&self.columns(&page), id, across, down) else { return };
+        self.put(&page, id, &to, at, cx);
+        self.walk.go(&walk_id(id));
+        cx.notify();
+    }
+
+    /// What the keys do among the cards that a plain list does not know of. False for a key that is not one of them.
+    pub(super) fn lane_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let m = &stroke.modifiers;
+        if !(m.secondary(cx) && m.shift && m.number_of_modifiers() == 2) {
+            return false;
+        }
+        let Some((_, _, across, down)) = CARRY.iter().find(|(key, ..)| *key == stroke.key) else { return false };
+        let id = super::task_of(&self.walk.at()).to_string();
+        self.carry(&id, *across, *down, cx);
+        true
+    }
+
+    /// The same moves, in a card's menu.
+    pub(super) fn carries(this: &Entity<Self>, id: &str, menu: Menu, cx: &App) -> Menu {
+        let b = this.read(cx);
+        let Some(page) = b.page(cx) else { return menu };
+        let columns = b.columns(&page);
+        CARRY.iter().fold(menu.separator(), |menu, (key, name, across, down)| {
+            let glyph = match *key { "up" => i!("arrow-up"), "down" => i!("arrow-down"), "left" => i!("chevron-left"), _ => i!("chevron-right") };
+            let (this, own) = (this.clone(), id.to_string());
+            menu.item(Item::new(*name).glyph(glyph).keys(&format!("secondary-shift-{key}")).disabled(model::carried(&columns, id, *across, *down).is_none()).on_click(move |_, _, cx| this.update(cx, |b, cx| b.carry(&own, *across, *down, cx))))
+        })
     }
 
     /// Put a card back where it came from.
@@ -197,9 +242,12 @@ impl Board {
         let landing = self.lanes.landing.as_ref().filter(|l| l.id == id);
         let picked = self.picked.contains(&id);
         let (open, taken, this) = (id.clone(), id.clone(), cx.entity().downgrade());
+        let key = walk_id(&id);
+        let here = self.walk.here(&key, window);
+        let seat_ = self.walk.seat(&key);
         let tick = self.tick(task, "card", c, cx);
         let carry = Carry { task: task.clone(), scope: page.scope.clone(), wide: self.lanes.cards.borrow().get(&id).map_or(px(264.), |b| b.size.width) };
-        let face = card::frame(picked, c)
+        let face = card::frame(picked, here, c)
             .id(SharedString::from(format!("card-{id}")))
             .role(Role::Button)
             .aria_label(task.title.clone())
@@ -211,6 +259,7 @@ impl Board {
             .when(held, |d| d.opacity(0.4))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let keys = event.modifiers();
+                this.walk.stand(&key);
                 if keys.platform || keys.control || keys.shift { this.pick(&open, true, cx) } else { this.open_task(&open, window, cx) }
             }))
             .on_drag(carry, move |carry, grip, window, cx| {
@@ -223,7 +272,7 @@ impl Board {
             .child(card::face(task, &page.scope, page.today, Some(tick), c));
         // Measured outside of what moves it, so this is where it belongs and not where it is.
         let (places, own) = (self.lanes.cards.clone(), id.clone());
-        let base = div().relative().w_full().flex_shrink_0().child(canvas(move |bounds, _, _| { places.borrow_mut().insert(own, bounds); }, |_, _, _, _| {}).absolute().inset_0());
+        let base = div().relative().w_full().flex_shrink_0().child(canvas(move |bounds, _, _| { places.borrow_mut().insert(own, bounds); }, |_, _, _, _| {}).absolute().inset_0()).child(seat_);
         if let Some(l) = landing {
             let t = motion::arrive(("landing", l.turn), 1., 0., Feel(0.3, 0.86), window, cx);
             if t != 0. {
@@ -294,7 +343,7 @@ impl Board {
                     .child(count(words, &c).when(over, |d| d.bg(c.destructive.opacity(0.1)).text_color(c.destructive)))
                     .when(points > 0 && page.wide >= card::SMALL, |d| d.child(quiet(format!("{points} pts"), &c).flex_shrink_0().text_size(px(12.))))
                     .child(div().flex_1())
-                    .child(key(SharedString::from(format!("column-add-{id}")), i!("plus"), format!("Add task to {}", status.name)).on_click(cx.listener(move |this, _, window, cx| card::open_adder(this, |b| &mut b.adder, &place_head, "What needs doing?", Rc::new(add_head.clone()), window, cx))))
+                    .child(key(SharedString::from(format!("column-add-{id}")), i!("plus"), format!("Add task to {}", status.name)).skip().on_click(cx.listener(move |this, _, window, cx| card::open_adder(this, |b| &mut b.adder, &place_head, "What needs doing?", Rc::new(add_head.clone()), window, cx))))
                     .child(menu),
             )
             // An empty column keeps some height, so there is somewhere to drop.
@@ -320,6 +369,19 @@ impl Board {
             let change = model::moved(&lying, &h.id, &h.to.0, h.to.1);
             drawn.iter_mut().for_each(|(status, ids)| if let Some(next) = change.get(status) { *ids = next.clone() });
         }
+        *self.cells.borrow_mut() = drawn.iter().map(|(_, ids)| ids.iter().map(|id| walk_id(id)).collect()).collect();
+        *self.rows.borrow_mut() = self.cells.borrow().concat();
+        if let Some(seat) = self.walk.sought(window) {
+            // Its column is brought to where it can be seen, and then the card in it.
+            let at = self.walk.at();
+            let own = drawn.iter().find(|(_, ids)| ids.iter().any(|id| *id == super::task_of(&at))).map(|(status, _)| status);
+            if let Some(lane) = own.and_then(|own| self.lanes.lanes.borrow().get(own).copied()) {
+                walk::bring(&self.lanes.across, lane, Pixels::ZERO);
+            }
+            if let Some(scroll) = own.and_then(|own| self.lanes.scrolls.get(own)) {
+                walk::bring(scroll, seat, Pixels::ZERO);
+            }
+        }
         let columns: Vec<AnyElement> = page.scope.statuses.iter().enumerate().map(|(n, s)| self.column(s, n, &drawn[n].1, page, window, cx)).collect();
         let finger = self.lanes.held.as_ref().filter(|h| h.touch).and_then(|h| {
             let at = window.mouse_position() - h.grip - self.lanes.root.get().origin;
@@ -331,7 +393,8 @@ impl Board {
         // Filled again as this is laid out, so what is no longer drawn is nowhere.
         self.lanes.cards.borrow_mut().clear();
         self.lanes.lanes.borrow_mut().clear();
-        div()
+        let whole = self.listed(div(), None, window, cx);
+        whole
             .relative()
             .size_full()
             .child(
@@ -390,8 +453,7 @@ impl Board {
                     .on_drag_move(cx.listener(|_, _: &DragMoveEvent<Carry>, _, cx| cx.notify()))
                     .children(columns)
                     .child(
-                        row()
-                            .id("add-column")
+                        stop(row().id("add-column"), &c)
                             .role(Role::Button)
                             .w(lane_width(page.wide))
                             .h(px(40.))
@@ -414,6 +476,10 @@ impl Board {
             .children(finger)
             .into_any_element()
     }
+}
+
+fn walk_id(task: &str) -> String {
+    super::row_id("card", task)
 }
 
 /// A fixed strip where there is room, and nearly the whole of a narrow panel.

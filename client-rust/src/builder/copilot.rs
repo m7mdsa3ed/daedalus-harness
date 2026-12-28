@@ -15,7 +15,9 @@ use super::{
     state::Builder,
 };
 use crate::{
-    float::{self, From},
+    chips::press,
+    coming,
+    float::{self, Contextual as _, From, Item},
     i,
     net::{self, encode},
     openui::Say,
@@ -571,17 +573,13 @@ fn conversations(copilot: &Entity<Copilot>, cx: &mut App) -> AnyElement {
     let note = |words: &'static str| div().px(px(8.)).py(px(10.)).child(hint(words, &ink).text_size(px(13.))).into_any_element();
     let body = match (pages::fetch(&path, cx), pages::failed(&path, cx)) {
         (_, Some(why)) => col().gap(px(8.)).p(px(8.)).child(trouble(why, &ink)).child(row().child(button("again", "Retry").look(Look::Outline).on_click(move |_, _, cx| store(cx).update(cx, |s, cx| s.invalidate(&[&path], cx))))).into_any_element(),
-        (None, _) => row().gap(px(8.)).px(px(8.)).py(px(10.)).child(ui::spinner(16., c.muted_fg)).child(hint("Loading\u{2026}", &ink)).into_any_element(),
+        (None, _) => coming::pairs("conversation-coming", 4, &c).px(px(8.)).py(px(10.)).into_any_element(),
         (Some(v), _) => {
             let all: Vec<&Value> = list(&v, "sessions").iter().filter(|s| s["messageCount"].as_u64().unwrap_or(0) > 0).collect();
             if all.is_empty() {
                 note("No conversations yet. The first message you send starts one.")
             } else {
-                div()
-                    .id("conversation-list")
-                    .max_h(px(384.))
-                    .overflow_y_scroll()
-                    .children(all.into_iter().enumerate().map(|(n, s)| {
+                press::rows("conversation-list", all.into_iter().enumerate().map(|(n, s)| {
                         let id = text(s, "id").to_string();
                         let on = now.as_deref() == Some(&id);
                         let said = Some(text(s, "preview")).filter(|p| !p.is_empty()).unwrap_or("Untitled conversation").to_string();
@@ -593,8 +591,27 @@ fn conversations(copilot: &Entity<Copilot>, cx: &mut App) -> AnyElement {
                         if on {
                             about += " \u{b7} open";
                         }
-                        row()
+                        // One that is open, while it is being written to, stays.
+                        let stays = busy && on;
+                        let away: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+                            float::close(window, cx);
+                            let (to, id) = (b.clone(), gone.clone());
+                            let about = format!("\"{name}\" and its proposals go. Changes already applied to the signal stay.");
+                            window.defer(cx, move |window, cx| dialogs::confirm("Delete this conversation?", &about, "Delete", true, move |_, cx| to.update(cx, |t, cx| t.delete(id.clone(), cx)), window, cx));
+                        });
+                        let (by_key, by_menu) = (away.clone(), away.clone());
+                        press::row(id.clone(), row()
                             .id(("conversation", n))
+                            .on_key_down(move |e, window, cx| {
+                                if matches!(e.keystroke.key.as_str(), "delete" | "backspace") && !e.keystroke.modifiers.modified() && !stays {
+                                    cx.stop_propagation();
+                                    by_key(window, cx)
+                                }
+                            })
+                            .context(move |menu, _, _| {
+                                let away = by_menu.clone();
+                                menu.width(208.).item(Item::new("Delete conversation").glyph(i!("trash")).keys("delete").danger().disabled(stays).on_click(move |_, window, cx| away(window, cx)))
+                            })
                             .group(group.clone())
                             .items_start()
                             .gap(px(8.))
@@ -603,20 +620,18 @@ fn conversations(copilot: &Entity<Copilot>, cx: &mut App) -> AnyElement {
                             .rounded(px(8.))
                             .map(|d| if shut { d.opacity(0.5) } else { d.cursor_pointer().hover(move |s| s.bg(c.hover)) })
                             .child(col().flex_1().min_w_0().gap(px(2.)).child(div().line_clamp(2).text_size(px(13.5)).line_height(px(19.)).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(said)).child(row().gap(px(6.)).text_size(px(12.)).text_color(c.muted_fg).when(s["activeRunId"].is_string(), |d| d.child(div().size(px(6.)).rounded_full().bg(c.primary))).child(about)))
-                            .child(div().when(!ui::narrow(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.))).child(form::small(("conversation-away", n), i!("trash"), "Delete conversation").disabled(busy && on).on_click(move |_, window, cx| {
+                            .child(div().when(!ui::narrow(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.))).child(form::small(("conversation-away", n), i!("trash"), "Delete conversation").skip().disabled(stays).on_click(move |_, window, cx| {
                                 cx.stop_propagation();
-                                float::close(window, cx);
-                                let (to, id) = (b.clone(), gone.clone());
-                                let about = format!("\"{name}\" and its proposals go. Changes already applied to the signal stay.");
-                                window.defer(cx, move |window, cx| dialogs::confirm("Delete this conversation?", &about, "Delete", true, move |_, cx| to.update(cx, |t, cx| t.delete(id.clone(), cx)), window, cx));
+                                away(window, cx)
                             })))
                             .on_click(move |_, window, cx| {
                                 if !shut && !on {
                                     float::close(window, cx);
                                     a.update(cx, |t, cx| t.open(Some(id.clone()), cx))
                                 }
-                            })
+                            }))
                     }))
+                    .tall(px(384.))
                     .into_any_element()
             }
         }
@@ -629,7 +644,7 @@ impl Render for Copilot {
         let ink = Ink::new(&colors(cx));
         let c = ink.c;
         if self.opening {
-            return row().gap(px(8.)).p(px(16.)).text_size(px(13.5)).text_color(c.muted_fg).child(ui::spinner(16., c.muted_fg)).child("Opening the conversation\u{2026}").into_any_element();
+            return div().size_full().overflow_hidden().bg(c.background).p(px(16.)).child(coming::talk("said-coming", &c)).into_any_element();
         }
         let bar = self.bar(&ink, cx);
         let composer = self.composer(&ink, window, cx);
@@ -656,7 +671,7 @@ impl Render for Copilot {
                             )
                             .child(composer)
                             .child(col().gap(px(2.)).children(STARTERS.iter().enumerate().map(|(n, s)| {
-                                row().id(("starter", n)).min_h(px(34.)).px(px(10.)).gap(px(8.)).rounded(px(10.)).cursor_pointer().text_size(px(13.5)).text_color(c.muted_fg).hover(move |s| s.bg(c.hover).text_color(c.foreground)).child(icon(i!("corner-down-right"), 14., c.muted_fg)).child(div().min_w_0().child(*s)).on_click(cx.listener(move |t, _, window, cx| t.fill(s.to_string(), window, cx)))
+                                press::stop(row().id(("starter", n)), &c).role(Role::Button).min_h(px(34.)).px(px(10.)).gap(px(8.)).rounded(px(10.)).cursor_pointer().text_size(px(13.5)).text_color(c.muted_fg).hover(move |s| s.bg(c.hover).text_color(c.foreground)).child(icon(i!("corner-down-right"), 14., c.muted_fg)).child(div().min_w_0().child(*s)).on_click(cx.listener(move |t, _, window, cx| t.fill(s.to_string(), window, cx)))
                             }))),
                     ),
                 )

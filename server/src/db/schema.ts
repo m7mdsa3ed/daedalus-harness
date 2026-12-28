@@ -42,10 +42,11 @@ import type { CallDoor, ModelCall, NotificationRef, ToolUse } from "../protocol.
     A "decision" model answers typed questions (Jev, Kev); a "completion" model
     fills the gap between `prompt` and `suffix` (Codestral, DeepSeek); a
     "transcription" model turns a recording into text (Whisper, gpt-4o-transcribe,
-    Cohere Transcribe 2 under vLLM). None of them can drive a turn: the spawn path never reads this, the pickers filter on it,
+    Cohere Transcribe 2 under vLLM); a "realtime" model hears speech and answers in
+    speech over one socket (Gemini Live, gpt-realtime). None of them can drive a turn: the spawn path never reads this, the pickers filter on it,
     and `probe.ts`/models.dev enrichment stay chat-only.
     See docs/plans/model-kinds.md. */
-export const MODEL_KINDS = ["chat", "decision", "completion", "transcription"] as const;
+export const MODEL_KINDS = ["chat", "decision", "completion", "transcription", "realtime"] as const;
 export type ModelKind = (typeof MODEL_KINDS)[number];
 
 /** The peak-schedule row shape, named here so a model's `peak` and the parser
@@ -100,8 +101,20 @@ export interface AgentBehavior {
     with `suffix`, which DeepSeek's `/beta` base and Mistral's
     `/v1/fim/completions` both speak; `openai-transcriptions` is OpenAI's
     multipart `{base}/audio/transcriptions`, which Groq, Cohere's API and
-    vLLM's audio server answer too (`transcription.ts`). */
-export const MODEL_WIRES = ["systemone", "systemone-gateway", "gemini", "openai-completions", "openai-transcriptions"] as const;
+    vLLM's audio server answer too, and `gemini-interactions` is Google's
+    native `/v1beta/interactions` with the recording inline
+    (both `transcription.ts`); `gemini-live` and `openai-realtime` are the two
+    providers' speech-to-speech sockets (`realtime.ts`). */
+export const MODEL_WIRES = [
+  "systemone",
+  "systemone-gateway",
+  "gemini",
+  "openai-completions",
+  "openai-transcriptions",
+  "gemini-interactions",
+  "gemini-live",
+  "openai-realtime",
+] as const;
 export type ModelWire = (typeof MODEL_WIRES)[number];
 
 /** One model in a profile's catalog. Nested, and only ever read as a whole.
@@ -250,9 +263,18 @@ export interface WorkspaceLayout {
  * Claude Code did whether it wanted to or not.
  */
 export interface BuiltinToolOverrides {
-  /** The one mechanism known to work: claude-agent-acp reads `disallowedTools`
-      and `allowedTools` out of `_meta.claudeCode.options`. */
-  via: "acp-meta";
+  /** How the runtime is told.
+      - `"acp-meta"`: claude-agent-acp reads `disallowedTools` and
+        `allowedTools` out of `_meta.claudeCode.options`.
+      - `"acp-permission"`: the runtime takes neither over ACP. The bridge says
+        yes to its permission requests for the same harness servers
+        (`asksForOwnServer`), and the instructions name `tools` as replaced
+        (`replacedToolsInstructions`): they stay on, and the model is asked not
+        to call them. */
+  via: "acp-meta" | "acp-permission";
+  /** `"acp-permission"` only: the name the runtime gives every MCP call, and the
+      `rawInput` key that holds the server's name. */
+  mcpCall?: { name: string; server: string };
   /** Harness capability → the runtime's own tool names for it. */
   tools: {
     /** Replaced by the built-in web-search MCP server. */
@@ -311,7 +333,7 @@ export const agents = pgTable("agents", {
       or `{personaFile}`, `"acp-system-prompt"` = ACP's own `systemPrompt` on the
       session requests when the runtime advertises it, else the old door the row
       implies (`AgentDef.personaVia`). Null = no known door, and a persona is not applied. */
-  personaVia: text("persona_via").$type<"acp-meta" | "air-meta" | "env" | "acp-system-prompt">(),
+  personaVia: text("persona_via").$type<"acp-meta" | "air-meta" | "env" | "acp-system-prompt" | "antigravity-meta">(),
   /** Whether threads may share one process of this runtime, and the door each
       thread's env goes through when they do (`AgentDef.sharedProcess`).
       `"acp-meta"` = the ACP `_meta` on session/new|resume|load. Null = one
@@ -338,6 +360,8 @@ export const agents = pgTable("agents", {
       .settings` (`pause-hooks.ts`). Null = the runtime's own advertised pause,
       or none, and the UI offers no control. */
   pauseVia: text("pause_via").$type<"acp-meta">(),
+  /** When a mode change takes hold (`AgentDef.modeTakes`). Null = at once. */
+  modeTakes: text("mode_takes").$type<"next-turn">(),
   /** The doors this runtime's model calls can come through, in order
       (`AgentDef.callsVia`, `model-calls/index.ts`). The first that attaches at
       spawn is the thread's for its life. Null/empty = the implicit `usage`
@@ -671,6 +695,9 @@ export const projects = pgTable("projects", {
   defaultClassifyModel: boolean("default_classify_model").notNull().default(true),
   /** Profile (and optionally model) per agent id that a new thread's `ask_agent` starts with. */
   defaultAskProfiles: jsonb("default_ask_profiles").$type<Record<string, { profileId: string; model?: string }>>(),
+  /** The role → model map a new thread starts with, the shape
+      `sessions.helper_models` holds. Null = none. */
+  defaultHelperModels: jsonb("default_helper_models").$type<{ role: string; model: string }[]>(),
 });
 
 /** The harness's own MCP servers, as library rows. `builtin` names which; the
@@ -685,6 +712,8 @@ export const mcpServers = pgTable("mcp_servers", {
   name: text("name").notNull(),
   /** Optional registry-provided logo for the library list. */
   logoUrl: text("logo_url"),
+  /** The heading an added server is listed under. Null = none; a builtin has none. */
+  group: text("group"),
   // builtin
   builtin: text("builtin", { enum: ["web-search", "knowledge", "agents", "harness", "browser", "plan", "inbox"] }).$type<BuiltinMcp>(),
   // http
@@ -1699,6 +1728,9 @@ export const shellHistory = pgTable(
 export const pushTokens = pgTable("push_tokens", {
   token: text("token").primaryKey(),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  /** An Android app that draws the live card (`live-card.ts`). Never a browser:
+      its worker shows every push it gets as a notification of its own. */
+  live: boolean("live").notNull().default(false),
 });
 
 /**
@@ -2029,6 +2061,9 @@ export interface ChecklistItem {
       (`plan-board.ts`). `done` is always `status === "completed"` when this is
       set; absent on rows written before it existed, which read as `done`. */
   status?: ChecklistStatus;
+  /** Set on a sub-step: the id of the item it belongs to, which comes before it
+      in the list and has no parent itself. */
+  parentId?: string;
 }
 
 export type ChecklistStatus = "pending" | "in_progress" | "completed";

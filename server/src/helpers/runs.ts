@@ -15,13 +15,9 @@ import { streamHelperTurn, type ApprovalRequest, type ClientCallRequest, type Cl
 import { HttpError } from "../http-error.js";
 import { appendHelperMessage, clearActiveRun, getHelperSession, loadHelperMessages, setActiveRun, type HelperSessionRow } from "./store.js";
 import type { HelperContext, HelperDef, HelperTarget } from "./types.js";
+import { APPROVAL_WAIT_MS, CLIENT_WAIT_MS, NO_CLIENT, Waits } from "./waits.js";
 
 const KEEP_FINISHED_MS = 60_000;
-/* How long a call waits for a person before it is declined. Under the engine's
-   per-step timeout (`ai.ts` STEP_TIMEOUT_MS), which the wait counts against. */
-const APPROVAL_WAIT_MS = 90_000;
-/* The app answers a client tool in milliseconds; this is for a tab gone away. */
-const CLIENT_WAIT_MS = 30_000;
 const MAX_BUFFERED_CHUNKS = 20_000;
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
@@ -39,7 +35,7 @@ class HelperRun {
   readonly sessionId: string;
   /** Calls waiting on the client — a person's approval (`approve:<id>`) or the
       app's answer to a client-side tool (`client:<id>`) — by key. */
-  private readonly waits = new Map<string, (value: unknown) => void>();
+  private readonly waits = new Waits(this.abort.signal);
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -73,7 +69,7 @@ class HelperRun {
         transient: true,
       } as UIMessageChunk);
     part("pending");
-    return this.wait(`approve:${request.toolCallId}`, APPROVAL_WAIT_MS, false, (approved) => part(approved ? "approved" : "denied"));
+    return this.waits.park(`approve:${request.toolCallId}`, APPROVAL_WAIT_MS, false, (approved) => part(approved ? "approved" : "denied"));
   }
 
   /**
@@ -91,46 +87,17 @@ class HelperRun {
         transient: true,
       } as UIMessageChunk);
     part("pending");
-    return this.wait<ClientCallResult>(
-      `client:${request.toolCallId}`,
-      CLIENT_WAIT_MS,
-      { ok: false, error: "the app did not answer (closed, or no longer listening)" },
-      () => part("done"),
-    );
-  }
-
-  /** Park until `settle(key, value)`, the timeout, or a cancelled turn (both answer `fallback`). */
-  private wait<T>(key: string, ms: number, fallback: T, settled: (value: T) => void): Promise<T> {
-    return new Promise<T>((resolve) => {
-      const done = (value: unknown) => {
-        if (!this.waits.delete(key)) return;
-        clearTimeout(timer);
-        this.abort.signal.removeEventListener("abort", onAbort);
-        settled(value as T);
-        resolve(value as T);
-      };
-      const onAbort = () => done(fallback);
-      const timer = setTimeout(() => done(fallback), ms);
-      this.waits.set(key, done);
-      this.abort.signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-
-  private release(key: string, value: unknown): boolean {
-    const done = this.waits.get(key);
-    if (!done) return false;
-    done(value);
-    return true;
+    return this.waits.park<ClientCallResult>(`client:${request.toolCallId}`, CLIENT_WAIT_MS, NO_CLIENT, () => part("done"));
   }
 
   /** A person's answer. False when nothing waits on that call (answered, timed out, gone). */
   answer(toolCallId: string, approved: boolean): boolean {
-    return this.release(`approve:${toolCallId}`, approved);
+    return this.waits.release(`approve:${toolCallId}`, approved);
   }
 
   /** The app's answer to a client call. False when nothing waits on it. */
   respond(toolCallId: string, result: ClientCallResult): boolean {
-    return this.release(`client:${toolCallId}`, result);
+    return this.waits.release(`client:${toolCallId}`, result);
   }
 
   /** Every chunk so far, then live ones until the turn ends. */
@@ -207,7 +174,7 @@ export async function startHelperTurn(args: {
   const run = new HelperRun(session.id);
   runs.set(run.id, run);
   bySession.set(session.id, run);
-  await setActiveRun(session.id, run.id);
+  await setActiveRun(session.id, run.id, { profileId: target.profile.id, model: target.model });
   const overrides = session.overrides ?? {};
   void execute(run, { ...def, ...(overrides.system ? { system: overrides.system } : {}), ...(overrides.output ? { output: overrides.output } : {}) }, target, ctx);
   return run;

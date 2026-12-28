@@ -10,7 +10,7 @@ mod imp {
         platform::{load_json, now_ms, save_json, storage_get, storage_set},
         prefs,
         route::Route,
-        store::{Tone, store},
+        store::{StoreEvent, Tone, store},
         toast,
         ui::{self, Look, button},
         web,
@@ -36,6 +36,10 @@ mod imp {
     struct Phone {
         /// What Android last said.
         allowed: String,
+        /// Whether an urgent one may fill the screen, where the wrapper can.
+        fills: Option<bool>,
+        /// Whether it may also come up while the phone is in use.
+        covers: Option<bool>,
         reach: HashMap<String, Reach>,
         /// Letting go of these ends what they were doing.
         tasks: Vec<Task<()>>,
@@ -47,6 +51,9 @@ mod imp {
     struct Given {
         token: String,
         at: i64,
+        /// Whether the server was told that this app draws the live card.
+        #[serde(default)]
+        live: bool,
     }
 
     fn key(server: &Server) -> String {
@@ -55,7 +62,7 @@ mod imp {
 
     pub fn init(window: &mut Window, cx: &mut App) {
         let Some(allowed) = web::phone_notices() else { return };
-        cx.set_global(Phone { allowed, ..Default::default() });
+        cx.set_global(Phone { allowed, fills: web::phone_fills_screen(), covers: web::phone_covers_screen(), ..Default::default() });
         let mut news = web::phone_news();
         window
             .spawn(cx, async move |cx| {
@@ -72,7 +79,20 @@ mod imp {
         if let Some(path) = web::phone_opened() {
             open(Route::parse(&path), window, cx);
         }
+        if let Some(said) = web::phone_answer().and_then(|s| serde_json::from_str(&s).ok()) {
+            answer(said, cx);
+        }
         let Some(allowed) = web::phone_notices() else { return };
+        let fills = web::phone_fills_screen();
+        if cx.global::<Phone>().fills != fills {
+            cx.global_mut::<Phone>().fills = fills;
+            cx.refresh_windows();
+        }
+        let covers = web::phone_covers_screen();
+        if cx.global::<Phone>().covers != covers {
+            cx.global_mut::<Phone>().covers = covers;
+            cx.refresh_windows();
+        }
         if cx.global::<Phone>().allowed != allowed {
             cx.global_mut::<Phone>().allowed = allowed;
             sync(cx);
@@ -91,7 +111,7 @@ mod imp {
         }
         let p = prefs::get(cx);
         let on = p.notify;
-        let kinds = [("done", p.notify_done), ("failed", p.notify_failed), ("needs", p.notify_needs), ("other", true)];
+        let kinds = [("done", p.notify_done), ("failed", p.notify_failed), ("needs", p.notify_needs), ("urgent", p.notify_urgent), ("details", p.notify_details), ("other", true)];
         web::phone_want_notices(&kinds.iter().filter(|(_, wanted)| on && *wanted).map(|(kind, _)| *kind).collect::<Vec<_>>().join(" "));
         let servers = store(cx).read(cx).servers.clone();
         let tasks = servers
@@ -124,16 +144,18 @@ mod imp {
             return Ok(Reach::Unset);
         }
         let token = web::push_token(config["android"].to_string()).await?;
+        // A server from before the card would drop the key, and be asked again only in a week.
+        let live = config["liveCard"] == true && web::phone_live();
         let held: Option<Given> = load_json(&key(server));
         match held {
-            Some(held) if held.token == token && now_ms() - held.at < AGAIN => return Ok(Reach::Ready),
+            Some(held) if held.token == token && held.live == live && now_ms() - held.at < AGAIN => return Ok(Reach::Ready),
             // The one it had is no longer this phone's.
             Some(held) if held.token != token => take_back(server).await,
             _ => {}
         }
-        save_json(&key(server), &Given { token: token.clone(), at: 0 });
-        net::api(server, "POST", "/api/push/register", Some(json!({"token": token}))).await.map_err(|e| e.to_string())?;
-        save_json(&key(server), &Given { token, at: now_ms() });
+        save_json(&key(server), &Given { token: token.clone(), at: 0, live });
+        net::api(server, "POST", "/api/push/register", Some(json!({"token": token, "live": live}))).await.map_err(|e| e.to_string())?;
+        save_json(&key(server), &Given { token, at: now_ms(), live });
         Ok(Reach::Ready)
     }
 
@@ -202,6 +224,57 @@ mod imp {
             .detach();
     }
 
+    /// What the reader pressed on the full screen. A request's number is used again once the agent has been started
+    /// anew, so it is answered only while the one that was read is still open: the same number, asked at the same time.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Said {
+        session: String,
+        request: String,
+        asked_at: i64,
+        option: String,
+        allows: bool,
+    }
+
+    fn answer(said: Said, cx: &mut App) {
+        let servers = store(cx).read(cx).servers.clone();
+        cx.spawn(async move |cx| {
+            let (tone, title, detail) = match settle(&servers, &said).await {
+                Ok(true) => (Tone::Success, if said.allows { "Allowed once" } else { "Denied" }, String::new()),
+                Ok(false) => (Tone::Info, "It was answered already", String::new()),
+                Err(why) => (Tone::Error, "Couldn't answer that", why),
+            };
+            cx.update(|cx| store(cx).update(cx, |_, cx| cx.emit(StoreEvent::Toast { tone, title: title.into(), detail })));
+        })
+        .detach();
+    }
+
+    /// Whether it could still be answered. With several servers the one that has the request is looked for.
+    async fn settle(servers: &[Server], said: &Said) -> Result<bool, String> {
+        let mut unheard = None;
+        for server in servers {
+            let open = match net::api(server, "GET", "/api/pending", None).await {
+                Ok(open) => open,
+                Err(why) => {
+                    unheard = Some(format!("{}: {why}", server.name));
+                    continue;
+                }
+            };
+            let here = |p: &serde_json::Value| p["sessionId"] == said.session && p["requestId"] == said.request && p["askedAt"].as_i64() == Some(said.asked_at);
+            if !open.as_array().is_some_and(|all| all.iter().any(here)) {
+                continue;
+            }
+            let path = format!("/api/sessions/{}/pending/{}", said.session, said.request);
+            return match net::api(server, "POST", &path, Some(json!({"optionId": said.option}))).await {
+                Ok(_) => Ok(true),
+                // Somebody was faster.
+                Err(why) if why.status == 409 => Ok(false),
+                Err(why) => Err(why.to_string()),
+            };
+        }
+        unheard.map_or(Ok(false), Err)
+    }
+
     /// Shows one the way they come. Answers whether it could.
     pub fn try_out(title: &str, body: &str) -> bool {
         let on = web::phone_notices().as_deref() == Some("on");
@@ -224,6 +297,25 @@ mod imp {
             (_, Some(Reach::Ready)) => ("They come while the app is closed too.".into(), None),
             _ => ("Setting them up with the server.".into(), None),
         })
+    }
+
+    /// Whether one that waits for the reader may fill the screen. Nothing where it never could.
+    pub fn fills(cx: &App) -> Option<bool> {
+        cx.try_global::<Phone>()?.fills
+    }
+
+    /// Android's setting for that. The answer is read once the reader is back.
+    pub fn ask_fills() {
+        web::phone_ask_fills_screen();
+    }
+
+    /// Whether it may also come up while the phone is in use. Nothing where the wrapper can't.
+    pub fn covers(cx: &App) -> Option<bool> {
+        cx.try_global::<Phone>()?.covers
+    }
+
+    pub fn ask_covers() {
+        web::phone_ask_covers_screen();
     }
 }
 
@@ -250,6 +342,18 @@ mod imp {
     pub fn says(_: &App) -> Option<(String, Option<ui::Button>)> {
         None
     }
+
+    pub fn fills(_: &App) -> Option<bool> {
+        None
+    }
+
+    pub fn ask_fills() {}
+
+    pub fn covers(_: &App) -> Option<bool> {
+        None
+    }
+
+    pub fn ask_covers() {}
 }
 
 pub use imp::*;

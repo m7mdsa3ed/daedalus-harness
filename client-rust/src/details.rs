@@ -4,12 +4,16 @@
 //! sections are the web client's (components/thread-view/thread-details.tsx).
 
 use crate::{
+    coming,
     dock::{self, Side},
+    float::Contextual as _,
     fold::Kind,
     i,
     motion,
-    pages::fetch,
+    pages::{failed, fetch},
+    plan::{self, Spent},
     route::Route,
+    steps::{gives_way, reach},
     store::{Tone, store},
     theme::{Colors, MONO, colors, px},
     thread::ThreadView,
@@ -117,6 +121,8 @@ impl ThreadView {
             .take(most)
             .map(|(id, s)| {
                 let (to, thread) = (id.to_string(), s.session_id.clone());
+                let known = known.read(cx).session(&thread).is_some();
+                let place = known.then(|| thread.clone());
                 let figure = match (s.state.as_str(), s.usage.as_ref()) {
                     ("running", _) | (_, None) => spell(s).map(|ms| ui::elapsed(ms / 1000 * 1000)),
                     (_, Some(u)) => Some(format!("{} tok", ui::tokens(u.total_tokens))),
@@ -137,9 +143,11 @@ impl ThreadView {
                     .child(div().flex_1().min_w_0().truncate().child(errand(s)))
                     .children(flow.map(|f| div().max_w(px(90.)).truncate().text_size(px(12.)).text_color(c.muted_fg).child(f)))
                     .children(figure.map(|f| div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child(f)))
-                    .when(known.read(cx).session(&thread).is_some(), |d| {
-                        d.child(div().opacity(ui::resting()).group_hover("sent", |s| s.opacity(1.)).child(ui::key(SharedString::from(format!("sent-open-{id}")), i!("arrow-up-right"), "Open its thread").dim(Dim::Xs).on_click(move |e, window, cx| dock::go(Route::Thread(thread.clone()), e, window, cx))))
+                    .when(known, |d| {
+                        d.child(div().opacity(ui::resting()).group_hover("sent", |s| s.opacity(1.)).child(ui::key(SharedString::from(format!("sent-open-{id}")), i!("arrow-up-right"), "Open its thread").dim(Dim::Xs).skip().on_click(move |e, window, cx| dock::go(Route::Thread(thread.clone()), e, window, cx))))
                     })
+                    .when_some(place, |d, thread| d.context(move |menu, _, _| crate::float::opens(menu, Route::Thread(thread.clone()))))
+                    .map(|d| reach(d, c))
                     .on_click(cx.listener(move |this, _, _, cx| this.jump(&to, cx)))
                     .into_any_element()
             })
@@ -161,7 +169,8 @@ impl ThreadView {
                 .children(filter)
                 .child(col().gap(px(1.)).children(lines).when(none, |d| d.child(div().text_size(px(13.)).text_color(c.muted_fg).child("None of them."))))
                 .when(more > 0 && !self.agents_all, |d| {
-                    d.child(row().child(button("agents-all", format!("Show {more} more")).look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(row().child(button("agents-all", format!("Show {more} more")).look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                        gives_way(e, window, cx);
                         this.agents_all = true;
                         cx.notify();
                     }))))
@@ -244,7 +253,7 @@ impl ThreadView {
             let (done, whole) = (list.done(), list.todos.len());
             let bar = ui::meter("plan-bar", list.part(), list.tone(&c), &c, window, cx);
             let (reads, looks) = (self.is_open("plan-notes", false), self.is_open("plan-done", false));
-            let over = (done > 0).then(|| {
+            let over = (list.folded() > 0).then(|| {
                 let key = crate::todos::done_flap("plan-done", &list, looks, &c, window, cx).on_click(cx.listener(move |this, _, _, cx| {
                     this.open.insert("plan-done".into(), !looks);
                     cx.notify();
@@ -308,7 +317,7 @@ impl ThreadView {
             let sum = |k: &str| files.iter().filter_map(|f| f[k].as_i64()).sum::<i64>();
             let dirty: i64 = repos.iter().filter_map(|r| r["changes"]["files"].as_i64()).sum();
             let figure = if !files.is_empty() { Some(row().gap(px(6.)).child(count(files.len(), &c)).child(counts(sum("additions"), sum("deletions"), &c)).into_any_element()) } else { (dirty > 0).then(|| count(dirty as usize, &c)) };
-            let line = |id: String| row().id(SharedString::from(id)).h(px(26.)).mx(px(-6.)).px(px(6.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover)).text_size(px(12.5));
+            let line = |id: String| reach(row().id(SharedString::from(id)).h(px(26.)).mx(px(-6.)).px(px(6.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover)).text_size(px(12.5)), &c);
             let repo_rows: Vec<AnyElement> = repos.iter().take(8).enumerate().map(|(n, r)| {
                 let review = Route::Changes(s.id.clone());
                 let text = |k: &str| r[k].as_str().unwrap_or_default().to_string();
@@ -338,10 +347,12 @@ impl ThreadView {
 
         // ---- who is out ----
         let states: Vec<bool> = live.read(cx).data.items.iter().filter_map(|i| if let Kind::Subagent(s) = &i.kind { Some(s.state == "running") } else { None }).collect();
+        // Not all that is counted here is held, when only the end of a long thread is.
+        let more = if live.read(cx).data.part.is_some() { "+" } else { "" };
         if let Some(body) = self.agents(&c, cx) {
             let running = states.iter().filter(|r| **r).count();
             let title = if running > 0 { ui::shimmer("agents-running", format!("{running} running"), c.primary).into_any_element() } else { words("Agents") };
-            out.push(Part { id: "agents", glyph: i!("network"), title, figure: Some(div().child(if running > 0 { format!("{running}/{}", states.len()) } else { states.len().to_string() }).into_any_element()), open: running > 0, body });
+            out.push(Part { id: "agents", glyph: i!("network"), title, figure: Some(div().child(if running > 0 { format!("{running}/{}{more}", states.len()) } else { format!("{}{more}", states.len()) }).into_any_element()), open: running > 0, body });
         }
 
         // ---- the context ----
@@ -356,17 +367,23 @@ impl ThreadView {
         }
 
         // ---- the plan it spends: only a profile that names one has one ----
-        let usage = shared.read(cx).profile(&s.profile_id).is_some_and(|p| p.usage["kind"].as_str().is_some_and(|k| k != "none"));
-        if usage && let Some(q) = fetch(&format!("/api/quota/profile/{}", s.profile_id), cx) {
-            let rows: Vec<AnyElement> = q["windows"].as_array().into_iter().flatten().enumerate().map(|(n, w)| {
-                let part = w["usedPercent"].as_f64().or(w["percent"].as_f64()).unwrap_or(0.) as f32 / 100.;
-                let tone = if part > 0.9 { c.destructive } else if part > 0.7 { c.warning } else { c.tint };
-                let label = w["label"].as_str().or(w["name"].as_str()).unwrap_or("Limit").to_string();
-                let resets = w["resetsAt"].as_i64().map(|at| format!("Resets {}", time::stamp(at))).or(w["resetsLabel"].as_str().map(str::to_string));
-                col().gap(px(5.)).child(row().text_size(px(12.5)).child(div().flex_1().child(label)).child(div().font_weight(FontWeight::MEDIUM).child(format!("{:.0}%", part * 100.)))).child(ui::meter(("quota", n), part, tone, &c, window, cx)).children(resets.map(&note)).into_any_element()
-            }).collect();
-            let none = rows.is_empty();
-            out.push(Part { id: "quota", glyph: i!("gauge"), title: words("Plan usage"), figure: q["planName"].as_str().map(|p| div().child(p.to_string()).into_any_element()), open: false, body: col().gap(px(12.)).children(rows).when(none, |d| d.child(note("No reading yet".into()))).into_any_element() });
+        if let Some(path) = plan::path(&s, cx) {
+            match Spent::of(&s, cx) {
+                None => {
+                    let refused = failed(&path, cx).is_some();
+                    let figure = (!refused).then(|| ui::skeleton("plan-coming", 44., 12., &c).into_any_element());
+                    let body = if refused { note("Couldn't read the plan's usage.".into()).into_any_element() } else { coming::meters("quota-coming", 2, &c).into_any_element() };
+                    out.push(Part { id: "quota", glyph: i!("gauge"), title: words("Plan usage"), figure, open: false, body });
+                }
+                Some(spent) => {
+                    let figure = spent.said().map(|a| div().max_w(px(170.)).truncate().child(format!("{} · {}", a.provider, a.says())).into_any_element());
+                    let others = spent.others();
+                    let heading = if spent.own.is_empty() { "Accounts" } else { "Not used by this model" };
+                    let rest = (!others.is_empty()).then(|| col().gap(px(8.)).child(note(heading.into())).children(others.iter().map(|g| plan::line(&spent.plan, &spent.at(g), &c, cx))));
+                    let body = plan::own("quota", &spent, window, cx).children(rest).child(row().child(button("open-usage", "Open Usage").look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).glyph(i!("gauge")).on_click(|e, window, cx| dock::go(plan::usage_page(), e, window, cx))));
+                    out.push(Part { id: "quota", glyph: i!("gauge"), title: words("Plan usage"), figure, open: false, body: body.into_any_element() });
+                }
+            }
         }
 
         // ---- the tools its searches brought ----
@@ -382,15 +399,14 @@ impl ThreadView {
 
         // ---- the thread itself ----
         let d = &live.read(cx).data;
-        let mut total = crate::wire::Usage::default();
-        let (mut spent, mut in_tools) = (0, 0);
+        let total = d.usage.clone().unwrap_or_default();
+        let (mut spent, mut in_tools) = d.part.as_ref().map_or((0, 0), |p| (p.duration_ms, p.tool_duration_ms));
         for facts in d.turn_facts.values() {
-            facts.usage.iter().for_each(|u| total.add(u));
             spent += facts.duration_ms.unwrap_or(0);
             in_tools += facts.tool_duration_ms.unwrap_or(0);
         }
         let own: Vec<_> = d.items.iter().filter(|i| i.parent_id.is_none()).collect();
-        let requests = own.iter().filter(|i| matches!(&i.kind, Kind::Text { role: crate::fold::Role::User, .. })).count();
+        let requests = d.requests();
         let turns = d.turns.len().max(d.turn_facts.len()).max(requests);
         let failed = own.iter().filter(|i| i.tool().is_some_and(|t| t.failed())).count();
         let done = own.iter().filter(|i| i.tool().is_some_and(|t| !t.failed() && !t.active())).count();
@@ -406,12 +422,12 @@ impl ThreadView {
             .when_some(project.clone(), |d, (name, cwd)| d.child(row().mb(px(8.)).gap(px(8.)).child(face).child(col().min_w_0().child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().font_family(MONO).text_size(px(11.5)).text_color(c.muted_fg).child(cwd)))))
             .child(metric("Profile", profile, &c))
             .child(metric("Turns / requests", format!("{turns} / {requests}"), &c))
-            .child(metric("Tools done / failed", format!("{done} / {failed}"), &c))
+            .child(metric("Tools done / failed", format!("{done}{more} / {failed}{more}"), &c))
             .child(metric("Turn / tool time", format!("{} / {}", dash(spent), dash(in_tools)), &c))
             .child(metric("Tokens in / out", format!("{} / {}", ui::tokens(total.input_tokens), ui::tokens(total.output_tokens)), &c))
-            .child(metric("Subagent tokens", if sent > 0 { ui::tokens(sent) } else { "\u{2014}".into() }, &c))
+            .child(metric("Subagent tokens", if sent > 0 { format!("{}{more}", ui::tokens(sent)) } else { "\u{2014}".into() }, &c))
             .when(queued > 0, |d| d.child(metric("Queued messages", queued.to_string(), &c)))
-            .when(errors > 0, |d| d.child(metric("Turn errors", errors.to_string(), &c)))
+            .when(errors > 0, |d| d.child(metric("Turn errors", format!("{errors}{more}"), &c)))
             .child(metric("Created", time::stamp(s.created_at), &c))
             .child(metric("Last activity", time::stamp(s.activity_at()), &c))
             .when_some(s.worktree.clone(), |d, w| d.child(metric("Worktree", w.branch, &c)))
@@ -432,7 +448,7 @@ impl ThreadView {
         let (says, tone) = {
             let live = self.live.read(cx);
             let d = &live.data;
-            if d.paused { ("Paused", c.warning) } else if d.turn_active { ("Working", c.primary) } else if s.last_turn_error.as_ref().is_some_and(|e| !e.is_empty()) { ("Last turn failed", c.destructive) } else if live.phase == crate::live::Phase::Archived { ("Stopped", c.muted_fg) } else { ("Ready", c.success) }
+            if d.paused { ("Paused", c.warning) } else if d.turn_active { ("Working", c.primary) } else if d.background { ("In background", c.primary) } else if s.last_turn_error.as_ref().is_some_and(|e| !e.is_empty()) { ("Last turn failed", c.destructive) } else if live.phase == crate::live::Phase::Archived { ("Stopped", c.muted_fg) } else { ("Ready", c.success) }
         };
         let agent = shared.read(cx).agent(&s.agent_id).map(|a| a.name.clone()).unwrap_or(s.agent_id.clone());
         let effort = { let mut ch = s.effort.chars(); ch.next().map(|f| f.to_uppercase().chain(ch).collect::<String>()) };
@@ -467,6 +483,7 @@ impl ThreadView {
                             .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(p.title))
                             .children(p.figure.map(|f| row().flex_shrink_0().text_size(px(12.)).line_height(px(18.)).text_color(c.muted_fg).child(f)))
                             .child(icon(i!("chevron-right"), 13., c.muted_fg).with_transformation(Transformation::rotate(percentage(turned * 0.25))))
+                            .map(|d| reach(d, &c))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open.insert(flip.clone(), !open);
                                 cx.notify();

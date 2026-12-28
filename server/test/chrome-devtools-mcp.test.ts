@@ -5,6 +5,7 @@
 // else PATH) through the relay against a real Chrome, and skips without
 // either or below 1.14.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { rmSync } from "node:fs";
@@ -16,7 +17,7 @@ import { WebSocketServer } from "ws";
 
 import { attachCdpRelay, parseCdpRelayPath } from "../src/browser-cdp.js";
 import { locateChrome } from "../src/browser-status.js";
-import { findTab, killProjectBrowsers, listTabs } from "../src/browsers.js";
+import { attachBrowserViewer, findTab, killProjectBrowsers, listTabs } from "../src/browsers.js";
 import { DATA_DIR } from "../src/config.js";
 import {
   BROWSER_SERVER_NAME,
@@ -150,6 +151,22 @@ test("chrome-devtools-mcp drives the project's Chrome through the relay", { skip
     const tabId = activity[0]!;
     assert.ok(tabId, "the first mapped frame opened the thread's panel");
     assert.ok(findTab(PROJECT, tabId), "the panel's host knows the tab the agent is on");
+
+    // The agent's own, and where a panel of its thread opens that was not there before.
+    assert.deepEqual(findTab(PROJECT, tabId)?.openedBy, { kind: "agent", sessionId: SESSION });
+    assert.notEqual(listTabs(PROJECT).tabs[0]?.id, tabId, "it is not the first tab, or this would show nothing");
+    const said: { type: string; tabId?: string }[] = [];
+    const viewer = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      send(data: unknown) {
+        if (typeof data === "string") said.push(JSON.parse(data) as (typeof said)[number]);
+      },
+    });
+    await attachBrowserViewer(PROJECT, SESSION, viewer as never);
+    assert.equal(said.find((m) => m.type === "front")?.tabId, tabId);
+    viewer.emit("close");
 
     const filled = await call("fill", { pageId, uid: uid('textbox "Name"'), value: "Ada" });
     assert.ok(!filled.isError, filled.text);

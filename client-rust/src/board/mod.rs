@@ -15,12 +15,13 @@ pub mod model;
 mod newtask;
 mod table;
 mod timeline;
+mod walk;
 
 use crate::{
-    float::{From, Item, Menu},
+    float::{self, From, Item, Menu},
     i,
     motion::{Glider, Ground},
-    pages::{failed, waiting},
+    pages::waiting,
     platform::{storage_get, storage_set},
     route::Route,
     sheet,
@@ -37,9 +38,10 @@ use gpui_kit::{
     *,
 };
 use model::{Day, SavedView, Task, ViewState};
+use walk::{Act, Walk};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     rc::Rc,
 };
@@ -73,6 +75,18 @@ struct Page {
 
 const RAIL: f32 = 240.;
 
+/// What the heading of a part of the page starts with among the rows of a view.
+const FOLD: &str = "fold|";
+
+/// What a task is among the rows of a view. The same one may stand in several parts of the page.
+fn row_id(place: &str, task: &str) -> String {
+    format!("{place}|{task}")
+}
+
+fn task_of(row: &str) -> &str {
+    row.rsplit_once('|').map_or(row, |(_, task)| task)
+}
+
 impl Page {
     /// How wide a card of lines is here: a line shows what its own card has room for.
     fn inner(&self) -> f32 {
@@ -103,6 +117,19 @@ pub struct Board {
     glider: Glider,
     wide: Rc<Cell<f32>>,
     focus: FocusHandle,
+    /// The tasks of the view that is open, and what is in the rail, as the arrows go along them.
+    walk: Walk,
+    side: Walk,
+    /// The rows of the view as they were last drawn, and where they stand side by side, what each column holds.
+    rows: RefCell<Vec<String>>,
+    cells: RefCell<Vec<Vec<String>>>,
+    /// Which parts of the page are open.
+    opens: RefCell<HashMap<String, bool>>,
+    /// How far the view is down, and the rail.
+    down: ScrollHandle,
+    aside: ScrollHandle,
+    /// The tabs of the layouts, where Escape leads out of a view.
+    modes: FocusHandle,
     stood: String,
     /// A board that was asked for and is not in the list yet: one just made.
     due: Option<String>,
@@ -153,6 +180,14 @@ impl Board {
             glider: Glider::default(),
             wide: Rc::new(Cell::new(0.)),
             focus: cx.focus_handle(),
+            walk: Walk::new(cx),
+            side: Walk::new(cx),
+            rows: Default::default(),
+            cells: Default::default(),
+            opens: Default::default(),
+            down: ScrollHandle::new(),
+            aside: ScrollHandle::new(),
+            modes: cx.focus_handle().tab_stop(true),
             stood: String::new(),
         }
     }
@@ -192,6 +227,7 @@ impl Board {
             self.picked.clear();
             self.adder = Default::default();
             self.lanes = Default::default();
+            self.down = ScrollHandle::new();
             self.write_query(window, cx);
             // One that was being written when the page went away is still there to finish.
             if newtask::kept(&id, cx).is_some() {
@@ -238,6 +274,7 @@ impl Board {
         if self.mode != mode {
             self.picked.clear();
             self.adder = Default::default();
+            self.down = ScrollHandle::new();
         }
         self.mode = mode.into();
         // Sprints is not a way a view can be saved in, so the last one that is stays.
@@ -322,6 +359,175 @@ impl Board {
         px(if self.picked.is_empty() { 12. } else { 80. })
     }
 
+    // ---- the keys ----
+
+    /// Make an element the list of the rows that are in it: one stop of the Tab key, and the arrows go along them.
+    fn listed<E: InteractiveElement>(&self, el: E, scroll: Option<&ScrollHandle>, window: &Window, cx: &mut Context<Self>) -> E {
+        let rows = self.rows.borrow();
+        self.walk.settle(&rows, window);
+        if let Some(scroll) = scroll
+            && let Some(seat) = self.walk.sought(window)
+        {
+            walk::bring(scroll, seat, self.foot());
+        }
+        el.track_focus(&self.walk.focus(!rows.is_empty())).on_key_down(cx.listener(Self::key))
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (stroke, m) = (&event.keystroke, event.keystroke.modifiers);
+        if !self.walk.focused(window) {
+            return;
+        }
+        let all = stroke.key == "a" && m.secondary(cx) && m.number_of_modifiers() == 1;
+        if all {
+            self.pick_all(true, cx);
+        }
+        if all || self.mode == "board" && self.lane_key(stroke, cx) || self.monthly() && self.month_key(stroke, cx) {
+            return cx.stop_propagation();
+        }
+        let mut rows = self.rows.borrow().clone();
+        if self.mode == "board" {
+            // Up and down are along one column.
+            let at = self.walk.at();
+            rows = self.cells.borrow().iter().find(|own| own.contains(&at)).cloned().unwrap_or(rows);
+        }
+        let walk = self.walk.clone();
+        if let Some((act, row)) = walk.heard(event, &rows, window, cx)
+            && self.act(act, &row, window, cx)
+        {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Do what a key asks of a row. False leaves the key to whoever is round the view.
+    fn act(&mut self, act: Act, row: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match act {
+            // A card in the hand and what is picked are let go of first, which is the whole board's to do.
+            Act::Leave if self.carrying() || !self.picked.is_empty() => return false,
+            Act::Leave => {
+                window.focus(&self.modes, cx);
+                return true;
+            }
+            Act::Out | Act::In => return self.sideways(act == Act::In, row, cx),
+            _ => {}
+        }
+        if let Some(part) = row.strip_prefix(FOLD) {
+            if !matches!(act, Act::Open | Act::Pick { .. }) {
+                return false;
+            }
+            let open = self.opens.borrow().get(part).copied().unwrap_or(true);
+            self.folds.insert(part.into(), !open);
+            cx.notify();
+            return true;
+        }
+        if self.monthly() && row.starts_with("day|") || row.starts_with("more|") {
+            return matches!(act, Act::Open | Act::Pick { .. }) && self.open_day(row, window, cx);
+        }
+        let id = task_of(row).to_string();
+        match act {
+            Act::Open => self.open_task(&id, window, cx),
+            Act::OpenNew => {
+                if let Some(board) = &self.id {
+                    crate::dock::navigate(Route::Board(Some(format!("{board}?task={id}"))), true, window, cx);
+                }
+            }
+            Act::Menu => {
+                let (this, at) = (cx.entity(), self.walk.place(row));
+                Self::open_menu(this, id, at, true, window, cx);
+            }
+            Act::Pick { range } => self.pick(&id, range, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Left and right: over to the next column, out of a part of the page or into it, or along what goes by sideways.
+    fn sideways(&mut self, on: bool, row: &str, cx: &mut Context<Self>) -> bool {
+        let by = if on { 1 } else { -1 };
+        if self.mode == "board" {
+            let to = model::across(&self.cells.borrow(), row, by);
+            if let Some(to) = to {
+                self.walk.go(&to);
+            }
+        } else if let Some(part) = row.strip_prefix(FOLD) {
+            if self.opens.borrow().get(part).copied().unwrap_or(true) == on {
+                if on {
+                    self.walk.along(&self.rows.borrow(), 1);
+                }
+            } else {
+                self.folds.insert(part.into(), on);
+            }
+        } else if let Some(head) = heading(&self.rows.borrow(), row).filter(|_| !on) {
+            self.walk.go(head);
+        } else {
+            let (scroll, far) = match self.mode.as_str() {
+                "table" => (&self.across, 148.),
+                "timeline" => (&self.chart, 196.),
+                _ => return false,
+            };
+            let at = scroll.offset();
+            scroll.set_offset(point((at.x - px(far) * by as f32).clamp(-scroll.max_offset().x, Pixels::ZERO), at.y));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Open the menu of a task under its row. `on_board` is one that stands in a view, where it can be picked and moved.
+    fn open_menu(this: Entity<Self>, id: String, at: Bounds<Pixels>, on_board: bool, window: &mut Window, cx: &mut App) {
+        // What is in it is read from the board, which is busy with the key.
+        window.defer(cx, move |window, cx| float::menu_by_key(at, Rc::new(move |menu, _, cx| Self::task_menu(&this, &id, at, on_board, menu, cx)), window, cx));
+    }
+
+    /// Everything that can be done to a task where it stands.
+    fn task_menu(this: &Entity<Self>, id: &str, at: Bounds<Pixels>, on_board: bool, menu: Menu, cx: &mut App) -> Menu {
+        let b = this.read(cx);
+        let (picked, lanes) = (b.picked.contains(id), on_board && b.mode == "board");
+        let Some(scope) = data::everything(cx).and_then(|all| Some(all.scope(&all.board_of(id)?))) else { return menu };
+        let Some(task) = scope.task(id).cloned() else { return menu };
+        let today = model::today();
+        // What a line opens stands where the menu did.
+        let seat = Bounds::new(point(at.left() + px(12.), at.bottom()), size(px(2.), px(2.)));
+        let set = |name: &'static str, glyph: Glyph, says: String, open: Open| Item::new(name).glyph(glyph).value(says).on_click(move |_, window, cx| open(seat, window, cx));
+        let opens = |name: &'static str, glyph: Glyph, to: &str| {
+            let (this, to) = (this.clone(), to.to_string());
+            Item::new(name).glyph(glyph).on_click(move |_, window, cx| this.update(cx, |b, cx| b.open_task(&to, window, cx)))
+        };
+        let capital = crate::tools::capital;
+        let day = |at: Option<i64>| model::due_label(at, today).unwrap_or("None".into());
+        let mut menu = menu.width(280.).item(opens("Open", i!("square-check"), id));
+        if let Some(parent) = &task.parent_id {
+            menu = menu.item(opens("Open its parent", i!("corner-down-right"), parent));
+        }
+        if on_board {
+            let (this, own) = (this.clone(), id.to_string());
+            menu = menu.item(Item::new(if picked { "Deselect" } else { "Select" }).glyph(i!("list-checks")).on_click(move |_, _, cx| this.update(cx, |b, cx| b.pick(&own, false, cx))));
+        }
+        menu = menu
+            .separator()
+            .item(set("Status", i!("circle-dot"), scope.status(&task.status_id).map_or(String::new(), |s| s.name.clone()), status_menu(&scope, Some(task.status_id.clone()), keeps(id, "statusId"))))
+            .item(set("Priority", i!("flag"), capital(&task.priority), priority_menu(Some(task.priority.clone()), keeps(id, "priority"))))
+            .item(set("Type", i!("box"), capital(&task.kind), type_menu(task.kind.clone(), keeps(id, "type"))))
+            .item(set("Assignee", i!("circle-user"), task.assignee.clone().unwrap_or("Unassigned".into()), assignee_menu(&scope, task.assignee.clone(), keeps(id, "assignee"))))
+            .item(set("Labels", i!("tag"), task.labels.join(", "), labels_menu(&scope, task.labels.clone(), keeps(id, "labels"))))
+            .item(set("Sprint", i!("rocket"), scope.sprint(task.sprint_id.as_deref()).map_or("Backlog".into(), |s| s.name.clone()), sprint_menu(&scope, Some(task.sprint_id.clone()), keeps(id, "sprintId"))))
+            .item(set("Parent", i!("list-tree"), scope.parent(&task).map_or("None".into(), |p| p.key(&scope.board.key)), parent_menu(&scope, task.parent_id.clone(), model::family(id, &scope.tasks), Some("No parent"), keeps(id, "parentId"))))
+            .item(set("Points", i!("signal"), task.estimate.map_or("None".into(), |n| n.to_string()), points_menu(task.estimate, keeps(id, "estimate"))))
+            .item(set("Start", i!("calendar"), day(task.start_at), date_menu(task.start_at, keeps(id, "startAt"))))
+            .item(set("Due", i!("calendar-clock"), day(task.due_at), date_menu(task.due_at, keeps(id, "dueAt"))));
+        if lanes {
+            menu = Self::carries(this, id, menu, cx);
+        }
+        let (put, gone, named) = (id.to_string(), id.to_string(), task.key(&scope.board.key));
+        let (link, home, archived, loses) = (task.clone(), scope.clone(), task.archived, detail::loses(&task, &scope));
+        menu.separator()
+            .item(Item::new("Copy link").glyph(i!("link-2")).on_click(move |_, _, cx| detail::copy_link(&link, &home, cx)))
+            .item(Item::new(if archived { "Restore" } else { "Archive" }).glyph(if archived { i!("archive-restore") } else { i!("archive") }).on_click(move |_, _, cx| data::patch(&put, json!({"archived": !archived}), cx)))
+            .item(Item::new("Delete\u{2026}").glyph(i!("trash")).danger().on_click(move |_, window, cx| {
+                let id = gone.clone();
+                confirm(format!("Delete {named}?"), loses.clone(), "Delete", window, cx, move |_, cx| data::send("DELETE", format!("/api/tasks/{id}"), None, "Couldn't delete the task", cx))
+            }))
+    }
+
     // ---- the open task ----
 
     fn open_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,13 +562,31 @@ impl Board {
         }
     }
 
-    fn rail(&self, all: &data::Everything, page: &Page, cx: &mut Context<Self>) -> AnyElement {
+    fn rail(&self, all: &data::Everything, page: &Page, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let c = &page.c;
         let heading = |words: &'static str| div().px(px(12.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(words);
-        let place = |id: SharedString, on: bool| row().id(id).w_full().min_h(px(34.)).px(px(12.)).gap(px(8.)).rounded(px(10.)).cursor_pointer().text_size(px(13.5)).when(on, |d| d.bg(c.lift).font_weight(FontWeight::MEDIUM)).hover(|s| s.bg(c.lift));
+        // What each place is to the arrows is the id it is drawn with.
+        let place = |id: SharedString, on: bool| self.side.row(&id.clone(), row().id(id), c, window).w_full().min_h(px(34.)).px(px(12.)).gap(px(8.)).rounded(px(10.)).cursor_pointer().text_size(px(13.5)).when(on, |d| d.bg(c.lift).font_weight(FontWeight::MEDIUM)).hover(|s| s.bg(c.lift));
         let active = page.scope.sprints.iter().find(|s| s.state == "active");
-        col()
-            .id("board-rail")
+        let ids = all.boards.iter().map(|b| format!("rail-{}", b.id)).chain(["rail-new".into(), "rail-sprint".into()]).chain(page.scope.views.iter().map(|v| format!("rail-view-{}", v.id))).collect();
+        let (this, views) = (cx.entity(), page.scope.views.clone());
+        self.side
+            .list(ids, col().id("board-rail"), Some(&self.aside), window, move |act, id, window, cx| {
+                let fresh = act == Act::OpenNew;
+                if !(fresh || matches!(act, Act::Open | Act::Pick { .. })) {
+                    return false;
+                }
+                if id == "rail-new" {
+                    dialogs::board(None, window, cx);
+                } else if id == "rail-sprint" {
+                    this.update(cx, |b, cx| b.set_mode("sprints", cx));
+                } else if let Some(view) = id.strip_prefix("rail-view-").and_then(|id| views.iter().find(|v| v.id == id)) {
+                    this.update(cx, |b, cx| b.pick_view(Some(view), window, cx));
+                } else if let Some(board) = id.strip_prefix("rail-") {
+                    crate::dock::navigate(Route::Board(Some(board.into())), fresh, window, cx);
+                }
+                true
+            })
             .w(px(RAIL))
             .h_full()
             .flex_shrink_0()
@@ -372,6 +596,7 @@ impl Board {
             .border_r_1()
             .border_color(c.border)
             .overflow_y_scroll()
+            .track_scroll(&self.aside)
             .child(
                 col()
                     .gap(px(2.))
@@ -481,6 +706,8 @@ impl Board {
     fn tabs(&self, page: &Page, cx: &mut Context<Self>) -> AnyElement {
         let c = page.c;
         let small = page.wide < card::SMALL;
+        // The box it scrolls in would cut off a ring round it.
+        let (this, ring) = (cx.entity(), ui::ring_in(&c));
         div()
             .w_full()
             .flex_shrink_0()
@@ -488,7 +715,7 @@ impl Board {
             .border_color(c.border)
             .child(
                 div().id("board-modes").w_full().overflow_x_scroll().restrict_scroll_to_axis().px(card::inset(page.wide)).child(
-                    row().id("mode-tabs").role(Role::TabList).relative().gap(px(4.)).child(self.glider.ground(Ground::new(c.foreground, 1.))).children(MODES.map(|(id, label, glyph)| {
+                    choices(row().id("mode-tabs"), MODES.iter().position(|m| m.0 == self.mode), MODES.len(), &c, move |n, _, cx| this.update(cx, |b, cx| b.set_mode(MODES[n].0, cx))).track_focus(&self.modes).focus_visible(move |s| s.shadow(ring)).role(Role::TabList).relative().gap(px(4.)).child(self.glider.ground(Ground::new(c.foreground, 1.))).children(MODES.map(|(id, label, glyph)| {
                         let on = self.mode == id;
                         let tone = if on { c.foreground } else { c.muted_fg };
                         row()
@@ -874,14 +1101,33 @@ impl Board {
         )
     }
 
+    /// Not even the boards are known: the rail, the head, the tabs and the keys, over tasks that are not either.
+    fn blank(&self, c: &Colors) -> AnyElement {
+        let wide = self.wide.get();
+        let bar = |n: usize, w: f32, h: f32| ui::skeleton(("board-coming", n), w, h, c);
+        let line = || row().w_full().flex_shrink_0().px(card::inset(wide));
+        let rail = (wide >= card::LARGE).then(|| {
+            let place = |n: usize| row().h(px(34.)).px(px(12.)).gap(px(8.)).child(bar(n * 2, 16., 16.)).child(bar(n * 2 + 1, 76. + 14. * (n % 3) as f32, 12.));
+            col().w(px(RAIL)).h_full().flex_shrink_0().p(px(8.)).pt(px(12.)).gap(px(2.)).border_r_1().border_color(c.border).child(div().px(px(12.)).pb(px(6.)).child(bar(0, 44., 11.))).children((1..5).map(place))
+        });
+        let page = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(line().h(px(48.)).child(div().flex_1().child(bar(10, 168., 18.))).child(div().flex_shrink_0().child(bar(11, 92., 28.))))
+            .child(line().h(px(37.)).gap(px(26.)).border_b_1().border_color(c.border).children((12..17).map(|n| bar(n, 54., 12.))))
+            .child(line().py(px(12.)).gap(px(8.)).child(bar(17, 240., 32.)).child(bar(18, 84., 32.)))
+            .child(div().w_full().flex_1().min_h_0().child(self.skeleton(wide, c)));
+        div().flex().size_full().children(rail).child(page).into_any_element()
+    }
+
     /// The boards are known and their tasks are not. Columns with nothing in them would say there are none.
-    fn skeleton(&self, page: &Page) -> AnyElement {
-        let c = &page.c;
+    fn skeleton(&self, wide: f32, c: &Colors) -> AnyElement {
         let bone = |id: (&'static str, usize), h: f32| div().w_full().rounded(px(12.)).overflow_hidden().child(ui::skeleton(id, 2_000., h, c));
         if self.mode == "board" {
-            return div().flex().size_full().overflow_hidden().gap(px(12.)).px(card::inset(page.wide)).children((0..4).map(|n| col().w(px(288.)).flex_shrink_0().p(px(8.)).gap(px(8.)).rounded(px(16.)).bg(c.well).child(bone(("bone-head", n), 16.)).children((0..if n == 0 { 3 } else { 2 }).map(|k| bone(("bone-card", n * 4 + k), 80.))))).into_any_element();
+            return div().flex().size_full().overflow_hidden().gap(px(12.)).px(card::inset(wide)).children((0..4).map(|n| col().w(px(288.)).flex_shrink_0().p(px(8.)).gap(px(8.)).rounded(px(16.)).bg(c.well).child(bone(("bone-head", n), 16.)).children((0..if n == 0 { 3 } else { 2 }).map(|k| bone(("bone-card", n * 4 + k), 80.))))).into_any_element();
         }
-        div().w_full().px(card::inset(page.wide)).pt(px(8.)).child(card::rows((0..8).map(|n| div().p(px(13.)).child(bone(("bone-line", n), 14.)).into_any_element()).collect(), c)).into_any_element()
+        div().w_full().px(card::inset(wide)).pt(px(8.)).child(card::rows((0..8).map(|n| div().p(px(13.)).child(bone(("bone-line", n), 14.)).into_any_element()).collect(), c)).into_any_element()
     }
 }
 
@@ -913,7 +1159,7 @@ impl Render for Board {
                 cx.notify();
             }
         }));
-        let Some(all) = data::everything(cx) else { return base.child(waiting("/api/boards", &c, cx)) };
+        let Some(all) = data::everything(cx) else { return base.child(div().size_full().child(waiting("/api/boards", self.blank(&c), &c, cx))) };
         self.settle(&all, window, cx);
         if all.boards.is_empty() {
             return base.items_center().justify_center().p(px(32.)).child(card::nothing("No boards yet.", Some(i!("square-kanban")), Some(button("first-board", "New board").look(Look::Primary).glyph(i!("plus")).on_click(|_, window, cx| dialogs::board(None, window, cx)).into_any_element()), &c));
@@ -935,24 +1181,36 @@ impl Render for Board {
         } else {
             None
         };
+        // The list the keyboard was in has nothing left to draw.
+        if empty.is_some() && self.walk.focused(window) {
+            let modes = self.modes.clone();
+            window.defer(cx, move |window, cx| window.focus(&modes, cx));
+        }
+        self.rows.borrow_mut().clear();
+        self.opens.borrow_mut().clear();
         let body = if !all.tasks_came() {
-            if failed("/api/tasks", cx).is_some() { waiting("/api/tasks", &c, cx) } else { self.skeleton(&page) }
+            waiting("/api/tasks", self.skeleton(page.wide, &c), &c, cx)
         } else if let Some(empty) = empty {
             div().w_full().px(card::inset(page.wide)).pt(px(8.)).child(empty).into_any_element()
         } else {
             match self.mode.as_str() {
                 "list" => self.list(&page, window, cx),
-                "table" => self.table(&page, cx),
-                "calendar" => self.calendar(&page, cx),
+                "table" => self.table(&page, window, cx),
+                "calendar" => self.calendar(&page, window, cx),
                 "timeline" => self.timeline(&page, window, cx),
                 "sprints" => self.sprints(&page, window, cx),
                 _ => self.kanban(&page, window, cx),
             }
         };
-        let rail = (page.wide >= card::LARGE).then(|| self.rail(&all, &page, cx));
+        let rail = (page.wide >= card::LARGE).then(|| self.rail(&all, &page, window, cx));
         let (header, tabs, toolbar, pills, bulk) = (self.header(&all, &page, cx), self.tabs(&page, cx), self.toolbar(&page, cx), self.pills(&page, cx), self.bulk(&page, cx));
         base.children(rail).child(col().flex_1().min_w_0().h_full().child(header).child(tabs).child(toolbar).children(pills).child(div().relative().w_full().flex_1().min_h_0().child(body).children(bulk)))
     }
+}
+
+/// The heading a row stands under, where it stands under one.
+fn heading<'a>(rows: &'a [String], row: &str) -> Option<&'a String> {
+    rows[..rows.iter().position(|r| r == row)?].iter().rfind(|r| r.starts_with(FOLD))
 }
 
 /// A task as something outside the board names it.
@@ -973,6 +1231,11 @@ impl Known {
 /// The task with this key, once the boards have come.
 pub fn known(key: &str, cx: &App) -> Option<Known> {
     data::everything(cx)?.named().find(|(k, ..)| k == key).map(|(key, board, task, status)| Known { key, board: board.name.clone(), task: task.clone(), status: status.cloned() })
+}
+
+/// How many tasks are neither done nor archived, on every board.
+pub fn open_tasks(cx: &App) -> usize {
+    data::everything(cx).map_or(0, |e| e.tasks.iter().filter(|t| !t.archived && !t.done()).count())
 }
 
 /// The live tasks that a few letters could mean.
@@ -996,6 +1259,57 @@ mod tests {
         assert_eq!(halves(Some("b?task=t".into())), (Some("b".into()), Some("t".into())));
         assert_eq!(halves(Some("b".into())), (Some("b".into()), None));
         assert_eq!(halves(None), (None, None));
+    }
+
+    #[test]
+    fn a_row_is_under_the_nearest_heading_above_it() {
+        let rows = ["fold|a", "a|1", "fold|b", "b|1"].map(String::from);
+        assert_eq!((heading(&rows, "b|1").map(String::as_str), heading(&rows, "a|1").map(String::as_str)), (Some("fold|b"), Some("fold|a")));
+        assert_eq!((heading(&rows, "fold|a"), heading(&rows, "gone")), (None, None));
+        assert_eq!((task_of("group-label-a|b|1"), task_of("1")), ("1", "1"));
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_go_among_the_cards_and_take_one_along(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::init(cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+            store(cx).update(cx, |s, cx| {
+                let column = |n: i64, id: &str| json!({"id": id, "boardId": "b", "name": id, "order": n});
+                let task = |n: i64, id: &str, column: &str| json!({"id": id, "boardId": "b", "title": id, "statusId": column, "type": "task", "priority": "medium", "order": n});
+                s.pretend("/api/boards", json!({"boards": [{"id": "b", "name": "Board", "key": "B"}], "statuses": [column(0, "todo"), column(1, "empty"), column(2, "done")], "sprints": [], "views": []}), cx);
+                s.pretend("/api/tasks", json!([task(0, "t1", "todo"), task(1, "t2", "todo"), task(2, "t3", "todo"), task(3, "t4", "done")]), cx);
+            });
+        });
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let board = cx.new(|cx| Board::new(Some("b".into()), window, cx));
+            made = Some(board.clone());
+            gpui_kit::base::Root::new(board, window, cx)
+        });
+        let board = made.unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| board.read(cx).walk.clone().take_focus(window, cx));
+        let press = |cx: &mut gpui_kit::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            board.read_with(cx, |b, _| (task_of(&b.walk.at()).to_string(), b.picked.len()))
+        };
+        let at = |id: &str, picked: usize| (id.to_string(), picked);
+        assert_eq!(press(cx, "down"), at("t2", 0));
+        // Past the column that has nothing in it, and back to the same height.
+        assert_eq!((press(cx, "right"), press(cx, "left")), (at("t4", 0), at("t1", 0)));
+        assert_eq!((press(cx, "space"), press(cx, "end")), (at("t1", 1), at("t3", 1)));
+        assert_eq!(press(cx, "escape"), at("t3", 0));
+        // The card takes the cursor with it.
+        let carry = if cx.update(|_, cx| cx.platform_info().is_mac()) { "cmd-shift-" } else { "ctrl-shift-" };
+        assert_eq!(press(cx, &format!("{carry}up {carry}right")), at("t3", 0));
+        let stands = board.read_with(cx, |b, _| b.cells.borrow().iter().map(|own| own.iter().map(|r| task_of(r).to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>());
+        assert_eq!(stands, ["t1 t2", "t3", ""]);
+        press(cx, "escape");
+        assert!(cx.update(|window, cx| board.read(cx).modes.is_focused(window)));
     }
 
     #[test]

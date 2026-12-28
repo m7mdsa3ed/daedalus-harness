@@ -69,7 +69,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "midnight",
@@ -141,7 +150,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "amoled",
@@ -213,7 +231,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "forest",
@@ -285,7 +312,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "sunset",
@@ -357,7 +393,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "rose",
@@ -429,7 +474,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "violet",
@@ -501,7 +555,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "mocha",
@@ -573,7 +636,16 @@
    "chart-4": "#f28b82",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "medium",
+   "width": "default"
+  }
  },
  {
   "id": "opencode",
@@ -645,7 +717,16 @@
    "chart-4": "#7fd88f",
    "chart-5": "#e5c07b"
   },
-  "base": {}
+  "base": {
+   "font-sans": "geist",
+   "font-heading": "geist",
+   "font-mono": "geist-mono",
+   "radius": "sharp",
+   "depth": "flat",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "wide"
+  }
  },
  {
   "id": "claude",
@@ -717,7 +798,16 @@
    "chart-4": "#d4a27f",
    "chart-5": "#b79ac8"
   },
-  "base": {}
+  "base": {
+   "font-sans": "inter",
+   "font-heading": "newsreader",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "narrow"
+  }
  },
  {
   "id": "chatgpt",
@@ -789,7 +879,16 @@
    "chart-4": "#f5b94a",
    "chart-5": "#f4605c"
   },
-  "base": {}
+  "base": {
+   "font-sans": "inter",
+   "font-heading": "inter",
+   "font-mono": "geist-mono",
+   "radius": "pill",
+   "depth": "flat",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "default"
+  }
  },
  {
   "id": "gemini",
@@ -861,7 +960,16 @@
    "chart-4": "#81c995",
    "chart-5": "#c58af9"
   },
-  "base": {}
+  "base": {
+   "font-sans": "roboto",
+   "font-heading": "roboto",
+   "font-mono": "jetbrains-mono",
+   "radius": "pill",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "light",
+   "width": "default"
+  }
  },
  {
   "id": "perplexity",
@@ -933,7 +1041,16 @@
    "chart-4": "#e7b07a",
    "chart-5": "#7aa9d6"
   },
-  "base": {}
+  "base": {
+   "font-sans": "inter",
+   "font-heading": "source-serif",
+   "font-mono": "jetbrains-mono",
+   "radius": "round",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "default"
+  }
  },
  {
   "id": "grok",
@@ -1005,7 +1122,16 @@
    "chart-4": "#fbbf24",
    "chart-5": "#f87171"
   },
-  "base": {}
+  "base": {
+   "font-sans": "geist",
+   "font-heading": "geist",
+   "font-mono": "geist-mono",
+   "radius": "soft",
+   "depth": "flat",
+   "tracking": "tight",
+   "blur": "none",
+   "width": "default"
+  }
  },
  {
   "id": "cursor",
@@ -1077,7 +1203,16 @@
    "chart-4": "#e0b04a",
    "chart-5": "#c58ad0"
   },
-  "base": {}
+  "base": {
+   "font-sans": "inter",
+   "font-heading": "inter",
+   "font-mono": "jetbrains-mono",
+   "radius": "soft",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "default"
+  }
  },
  {
   "id": "copilot",
@@ -1149,6 +1284,15 @@
    "chart-4": "#d29922",
    "chart-5": "#db61a2"
   },
-  "base": {}
+  "base": {
+   "font-sans": "inter",
+   "font-heading": "inter",
+   "font-mono": "jetbrains-mono",
+   "radius": "soft",
+   "depth": "subtle",
+   "tracking": "normal",
+   "blur": "none",
+   "width": "default"
+  }
  }
 ]

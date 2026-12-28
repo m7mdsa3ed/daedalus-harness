@@ -11,6 +11,7 @@ import type { Profile } from "../profiles.js";
 import type { Project } from "../projects.js";
 import { createAheadCache, type AheadFacts } from "./ahead.js";
 import { typedText } from "./gate.js";
+import { draftPictures, isPicture } from "./images.js";
 import { projectCandidates } from "./project.js";
 import { INLINE_TIMEOUT_MS, type DraftFacts } from "./pipeline.js";
 
@@ -42,9 +43,7 @@ export interface DraftInput {
 /** The pipeline's facts and the cache key, from one draft. */
 export async function draftFacts(input: DraftInput): Promise<{ draft: DraftFacts; key: AheadFacts }> {
   const text = typedText(input.text);
-  const image = input.attachmentIds.length
-    ? (await listAttachments([...input.attachmentIds])).some((row) => row.mimeType.startsWith("image/"))
-    : false;
+  const pictures = input.attachmentIds.length ? (await listAttachments([...input.attachmentIds])).filter(isPicture) : [];
   const handPicked = input.handPicked?.filter((name) => (HAND_PICKS as readonly string[]).includes(name));
   const config = getConfig();
   const draft: DraftFacts = {
@@ -56,7 +55,8 @@ export async function draftFacts(input: DraftInput): Promise<{ draft: DraftFacts
     draftModel: input.model ?? "",
     handPicked,
     text,
-    image,
+    image: pictures.length > 0,
+    pictures: () => draftPictures(pictures),
     ...(input.suggestProject
       ? { projects: { currentName: input.project.name, candidates: await projectCandidates(input.project.id) } }
       : {}),
@@ -69,7 +69,7 @@ export async function draftFacts(input: DraftInput): Promise<{ draft: DraftFacts
     draftPersonaId: input.personaId,
     handPicked,
     text,
-    image,
+    images: pictures.map((row) => row.sha256),
   };
   return { draft, key };
 }

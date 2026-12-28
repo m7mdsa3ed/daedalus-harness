@@ -6,8 +6,20 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- An agent that waits for the reader, or a signal that asks for it, fills a locked phone's screen (Urgent.java). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- "Display over other apps", which the reader grants: the same screen while the phone is in use. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Android 16 Live Updates: the card of what is at work on the lock screen and its chip in the status bar, One UI's Now Bar. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Recording the screen, with the microphone if that is asked for. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- A WebView ignores navigator.vibrate without it, and says nothing. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- A harness is often at a plain http address on the reader's own network. The token is kept
          by the page, so it stays out of the phone's backups. -->
@@ -31,6 +43,19 @@
             </intent-filter>
         </activity>
 
+        <!-- In a task of its own, so it neither brings the app out from under the lock nor stays in the list of recent apps. -->
+        <activity
+            android:name=".Urgent"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/AppTheme.NoActionBar" />
+
+        <receiver
+            android:name=".Again"
+            android:exported="false" />
+
         <service
             android:name=".Messages"
             android:exported="false">
@@ -38,6 +63,11 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".Screen"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -3,9 +3,11 @@
 
 use crate::theme::px;
 use crate::{
+    chips::press,
+    coming,
     fold::{Item, Kind, Role},
     i,
-    pages::fetch,
+    pages::{fetch, waiting},
     store::store,
     theme::{Colors, MONO, colors, oklch},
     ui::{self, col, icon, row},
@@ -413,7 +415,17 @@ impl Trace {
                 .into_any_element()
         }).collect();
         let named = |label: &'static str, tone: Hsla| row().gap(px(5.)).child(div().size(px(8.)).rounded(px(3.)).bg(tone)).child(label);
-        col().gap(px(8.)).child(row().id("chart").items_end().h(px(96.)).w_full().gap(px(1.)).overflow_x_scroll().children(columns)).child(
+        // One stop of the Tab key, with the arrows going from call to call.
+        let ids: Vec<String> = calls.iter().map(|call| id_of(call).to_string()).collect();
+        let (on, count, this) = (self.open.as_ref().and_then(|open| ids.iter().position(|id| id == open)), ids.len(), cx.entity().downgrade());
+        let columns_box = press::choices(row().id("chart").role(gpui_kit::Role::Group).aria_label("Calls. The arrows go from one to the next"), on, count, c, move |to, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.view = View::Timeline;
+                this.open = ids.get(to).cloned();
+                cx.notify();
+            });
+        });
+        col().gap(px(8.)).child(columns_box.items_end().h(px(96.)).w_full().gap(px(1.)).overflow_x_scroll().children(columns)).child(
             row().flex_wrap().gap(px(12.)).text_size(px(11.)).text_color(c.muted_fg).child(named("Cache read", tones[0])).child(named("Cache write", tones[1])).child(named("Uncached", tones[2])).when(!fell.is_empty(), |d| d.child(row().gap(px(5.)).text_color(c.destructive).child(div().size(px(5.)).rounded_full().bg(c.destructive)).child(ui::plural(fell.len(), "cache drop")))).child(div().flex_1()).child(format!("peak {}", ui::tokens(top as i64))),
         )
     }
@@ -492,8 +504,9 @@ impl Trace {
         let (turn, calls_n) = (which.to_string(), list.len());
         let share = (bill.prompt() > 0 && list.iter().any(|x| cached(x).is_some())).then(|| (bill.read as f64 * 100. / bill.prompt() as f64).round() as i64);
         let spin = crate::motion::follow((ElementId::Name(format!("turn-{which}").into()), "turn"), if open { 1. } else { 0. }, crate::motion::QUICK, window, cx);
-        let head = row()
-            .id(SharedString::from(format!("turn-{which}")))
+        let head = press::stop(row().id(SharedString::from(format!("turn-{which}"))), c)
+            .role(gpui_kit::Role::Button)
+            .aria_expanded(open)
             .px(px(12.))
             .py(px(9.))
             .gap(px(8.))
@@ -518,12 +531,12 @@ impl Trace {
         let many = lanes.len() > 1;
         let rows: Vec<AnyElement> = if open {
             lanes.into_iter().enumerate().map(|(nth, (of, own))| {
-                let lines: Vec<AnyElement> = own.iter().map(|at| self.call(calls, *at, start, span, gaps.get(id_of(&calls[*at])), fell, c, cx)).collect();
+                let lines: Vec<press::Entry> = own.iter().map(|at| self.call(calls, *at, start, span, gaps.get(id_of(&calls[*at])), fell, c, cx)).collect();
                 let title = (many || !of.is_empty()).then(|| {
                     let name = if of.is_empty() { "This thread".to_string() } else { names.get(of).cloned().unwrap_or(format!("Subagent {nth}")) };
                     row().px(px(12.)).pt(px(8.)).pb(px(2.)).gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(if of.is_empty() { div().size(px(6.)).rounded_full().bg(chart(1, c)).into_any_element() } else { icon(i!("bot"), 12., chart(3, c)).into_any_element() }).child(div().min_w_0().truncate().child(name)).child(div().flex_shrink_0().font_weight(FontWeight::NORMAL).child(format!("\u{b7} {}", ui::plural(own.len(), "call"))))
                 });
-                col().children(title).child(col().when(!of.is_empty(), |d| d.ml(px(12.)).border_l_1().border_color(chart(3, c).opacity(0.4))).children(lines)).into_any_element()
+                col().children(title).child(col().when(!of.is_empty(), |d| d.ml(px(12.)).border_l_1().border_color(chart(3, c).opacity(0.4))).child(press::rows(SharedString::from(format!("calls-{which}-{nth}")), lines))).into_any_element()
             }).collect()
         } else {
             Vec::new()
@@ -533,7 +546,7 @@ impl Trace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn call(&self, calls: &[Value], at: usize, start: i64, span: i64, gap: Option<&Gap>, fell: &HashMap<String, i64>, c: &Colors, cx: &Context<Self>) -> AnyElement {
+    fn call(&self, calls: &[Value], at: usize, start: i64, span: i64, gap: Option<&Gap>, fell: &HashMap<String, i64>, c: &Colors, cx: &Context<Self>) -> press::Entry {
         let call = &calls[at];
         let id = id_of(call).to_string();
         let (bill, share, open) = (Bill::of(call), cached(call), self.open.as_ref() == Some(&id));
@@ -553,36 +566,37 @@ impl Trace {
         });
         let was = fell.contains_key(&id);
         let who = match call["who"].as_str() { Some(who @ ("title" | "compaction")) => Some(who.to_string()), _ => None };
-        let press = id.clone();
-        col()
-            .children(pause)
-            .child(
-                col()
-                    .id(SharedString::from(format!("call-{id}")))
-                    .px(px(12.))
-                    .py(px(7.))
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(c.hover))
-                    .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open = if this.open.as_ref() == Some(&press) { None } else { Some(press.clone()) };
-                        cx.notify();
-                    }))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .text_size(px(12.))
-                            .child(div().flex_shrink_0().w(px(18.)).text_color(c.muted_fg).child(n(&call["step"]).to_string()))
-                            .children(who.map(|w| div().px(px(5.)).rounded(px(5.)).bg(c.lift).text_size(px(10.5)).text_color(c.muted_fg).child(w)))
-                            .child(div().flex_1().min_w_0().child(if call["called"].as_array().is_some_and(|l| !l.is_empty()) { Self::asked(call, 2, c) } else { div().truncate().font_family(MONO).text_size(px(11.)).text_color(c.muted_fg).child(call["finishReason"].as_str().unwrap_or("answer").to_string()) }))
-                            .child(div().flex_shrink_0().child(ui::tokens(bill.prompt())))
-                            .child(row().flex_shrink_0().w(px(42.)).justify_end().gap(px(4.)).when(was, |d| d.child(div().size(px(5.)).rounded_full().bg(c.destructive))).map(|d| match share { Some(p) => d.text_color(cache_tone(p, c)).child(format!("{p}%")), None => d.text_color(c.muted_fg).child("\u{2013}") })),
-                    )
-                    .child(fall),
-            )
-            .when(open, |d| d.child(ui::enter(SharedString::from(format!("call-open-{id}")), 220, self.detail(calls, at, gap, c).relative())))
-            .into_any_element()
+        let turned = id.clone();
+        let detail = open.then(|| ui::enter(SharedString::from(format!("call-open-{id}")), 220, self.detail(calls, at, gap, c).relative()));
+        press::row_in(
+            id.clone(),
+            col()
+                .id(SharedString::from(format!("call-{id}")))
+                .role(gpui_kit::Role::Button)
+                .aria_expanded(open)
+                .px(px(12.))
+                .py(px(7.))
+                .gap(px(6.))
+                .cursor_pointer()
+                .when(open, |d| d.bg(c.hover))
+                .hover(|s| s.bg(c.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open = if this.open.as_ref() == Some(&turned) { None } else { Some(turned.clone()) };
+                    cx.notify();
+                }))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .child(div().flex_shrink_0().w(px(18.)).text_color(c.muted_fg).child(n(&call["step"]).to_string()))
+                        .children(who.map(|w| div().px(px(5.)).rounded(px(5.)).bg(c.lift).text_size(px(10.5)).text_color(c.muted_fg).child(w)))
+                        .child(div().flex_1().min_w_0().child(if call["called"].as_array().is_some_and(|l| !l.is_empty()) { Self::asked(call, 2, c) } else { div().truncate().font_family(MONO).text_size(px(11.)).text_color(c.muted_fg).child(call["finishReason"].as_str().unwrap_or("answer").to_string()) }))
+                        .child(div().flex_shrink_0().child(ui::tokens(bill.prompt())))
+                        .child(row().flex_shrink_0().w(px(42.)).justify_end().gap(px(4.)).when(was, |d| d.child(div().size(px(5.)).rounded_full().bg(c.destructive))).map(|d| match share { Some(p) => d.text_color(cache_tone(p, c)).child(format!("{p}%")), None => d.text_color(c.muted_fg).child("\u{2013}") })),
+                )
+                .child(fall),
+            move |line| col().children(pause).child(line).children(detail).into_any_element(),
+        )
     }
 
     fn timeline(&mut self, calls: &[Value], items: &[Item], turns: &[String], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -664,8 +678,9 @@ impl Trace {
                 let called: usize = list.iter().map(|t| t.1.called).sum();
                 let name = server.as_deref().map_or("Built-in tools".to_string(), |s| crate::tools::capital(&crate::tools::words(s)));
                 let press = id.clone();
-                let head = row()
-                    .id(SharedString::from(format!("server-{id}")))
+                let head = press::stop(row().id(SharedString::from(format!("server-{id}"))), c)
+                    .role(gpui_kit::Role::Button)
+                    .aria_expanded(open)
                     .px(px(12.))
                     .py(px(10.))
                     .gap(px(10.))
@@ -713,6 +728,19 @@ impl Trace {
     }
 }
 
+/// The bill, the chart and the turns, before a call is known.
+fn shape(c: &Colors) -> Div {
+    let bar = |n: usize, w: f32, h: f32| ui::skeleton(("bill-coming", n), w, h, c);
+    let sum = row().items_start().gap(px(12.)).child(col().flex_1().min_w_0().gap(px(9.)).child(bar(0, 150., 24.)).child(bar(1, 104., 11.))).child(div().flex_shrink_0().child(bar(2, 48., 48.)));
+    let figures = row().w_full().rounded(px(10.)).bg(c.well).py(px(10.)).children((0..4usize).map(|n| col().flex_1().min_w_0().px(px(10.)).gap(px(8.)).child(bar(3 + n * 2, 42., 9.)).child(bar(4 + n * 2, 58., 12.))));
+    col()
+        .w_full()
+        .gap(px(12.))
+        .child(block("This thread", "", None, c, col().gap(px(12.)).child(sum).child(figures).child(bar(11, coming::WIDE, 10.))))
+        .child(block("Every call", "The prompt each one sent, by cache. Click one to open it.", None, c, coming::chart("call-coming", 28, 96., c)))
+        .child(ui::rows(c, coming::rows("turn-coming", 4, px(42.), c)))
+}
+
 impl Render for Trace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
@@ -726,7 +754,7 @@ impl Render for Trace {
         let title = store(cx).read(cx).session(&self.id).map_or("This thread".to_string(), |s| s.title.clone());
         let body = if calls.is_empty() {
             match kept {
-                None => crate::pages::waiting(&path, &c, cx),
+                None => waiting(&path, shape(&c), &c, cx),
                 Some(_) => ui::empty(i!("gauge"), "No model calls yet", "Each request to the model shows up here with what it cost.", &c).into_any_element(),
             }
         } else {

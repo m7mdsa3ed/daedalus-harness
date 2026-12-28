@@ -31,7 +31,7 @@
    - Update `agent/README.md`: it still says OpenAI-compatible chat completions only, lists the
      removed `_PERSONA_FILE`, and omits `_PROTOCOL` (added in `9e3deb4a`), `_MODEL_WINDOWS`,
      `_MODEL_ROLES`, `_MODEL_PROMPTS_FILE`, `_PROMPT_CACHE_KEY`, `_HOLD_ON_ERROR`, `_TITLES`.
-   - Fix stale comments: `ecosystem.config.cjs:10`, `config.ts:10`, `build.sh:9`,
+   - Fix stale comments: `ecosystem.config.cjs:10`, `config.ts:10`, `scripts/build.sh:9`,
      `db/index.ts:293`.
 2. **Rules file**: `git rm AGENT.md && ln -s CLAUDE.md AGENT.md` (optionally `AGENTS.md` for
    codex), and cut the file down: 95 KB is about 24k tokens on every turn of every runtime.

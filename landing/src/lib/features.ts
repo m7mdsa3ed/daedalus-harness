@@ -108,7 +108,7 @@ export const FEATURES = [
   {
     title: "Your server",
     items: [
-      "Runs on Node and PostgreSQL, or Docker",
+      "Runs on Node and PostgreSQL",
       "Behind your own access token",
       "Backup, restore and import between servers",
       "Running turns can survive a server restart",
