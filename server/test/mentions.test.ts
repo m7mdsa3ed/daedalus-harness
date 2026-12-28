@@ -39,7 +39,7 @@ assert.equal(new Set(RESOLVERS.map((r) => r.kind)).size, RESOLVERS.length, "one 
 
 // The client keeps its own copy of the list (it cannot import the server).
 {
-  const source = readFileSync(new URL("../../client/src/lib/mentions/grammar.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../deprecated/client/src/lib/mentions/grammar.ts", import.meta.url), "utf8");
   const listed = /MENTION_KINDS = \[([^\]]*)\]/.exec(source)?.[1];
   assert.ok(listed, "client MENTION_KINDS found");
   assert.deepEqual([...listed.matchAll(/"([a-z]+)"/g)].map((m) => m[1]), [...MENTION_KINDS], "client and server kind lists match");

@@ -405,7 +405,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
   `perfTests`). A device that connects with `?perf=1&device=` may be asked to play fixed tests on
   sample data. It is only named the tests, never told what to do, and it answers over HTTP
   (`POST /api/perf/runs/:id/report`) when they end, so nothing is sent while frames are measured.
-- **The client** (`client/src/lib/server-events.ts`, one socket per connected server, opened
+- **The client** (`deprecated/client/src/lib/server-events.ts`, one socket per connected server, opened
   only where that server's `/api/meta` names `serverEvents`) writes a `state.liveStatus[serverId][id]` slice —
   deliberately not a patch of `state.sessions`, so a slow `refreshSessions` reply cannot lay an
   older snapshot over a newer status — and status reads believe the thread's own live socket,
@@ -442,7 +442,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
 
 ## The SDK seam
 
-- **The ACP SDK is named in one file per half**: `server/src/acp.ts` and `agent/src/acp.ts`
+- **The ACP SDK is named in one file per half**: `server/src/acp.ts` and `deprecated/agent/src/acp.ts`
   are barrels over **`@agentclientprotocol/sdk/unstable`** (SDK 2.7.0, which speaks ACP v1 on
   the wire — `protocolVersion` 1 — with the v1.32 schema), and the client reaches the same
   vocabulary through the `@daedalus/acp` tsconfig path onto the server's. **The `/unstable`
@@ -454,8 +454,8 @@ browser and events traffic into one multiplexed socket was considered and refuse
   `auth/status`, `SystemPrompt`, `SessionInfo.archived`. Everything else imports `acp` from
   the barrel — type-only in ~40 files, at runtime in exactly five: `acp-bridge.ts`
   (`acp.client()`, `ndJsonStream`, `methods`, `RequestError`, `PROTOCOL_VERSION`),
-  `probe.ts` and `session-list.ts` (`acp.client().connectWith`), `agent/src/app.ts`
-  (`acp.agent()`) and `agent/src/index.ts` (`ndJsonStream`). **The server's barrel also
+  `probe.ts` and `session-list.ts` (`acp.client().connectWith`), `deprecated/agent/src/app.ts`
+  (`acp.agent()`) and `deprecated/agent/src/index.ts` (`ndJsonStream`). **The server's barrel also
   reads the SDK's published schema as data** (`readSdkSessionUpdateTags`, over
   `@agentclientprotocol/sdk/schema/v1/schema.unstable.json`, resolved by `createRequire`
   there and nowhere else — the client imports the barrel type-only, so the `node:module`
@@ -549,7 +549,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   `SessionNotification` is `acp.SessionNotification | ExtensionSessionNotification`, the
   latter's `update` being `Exclude<SessionUpdate, acp.SessionUpdate>` — the genuinely foreign
   variants, no cast. **The agent-side workaround is gone**: `/unstable`'s
-  `ClientCapabilities` types `subagents` and `plan`, so `agent/src/app.ts` registers
+  `ClientCapabilities` types `subagents` and `plan`, so `deprecated/agent/src/app.ts` registers
   `initialize` on the SDK's own parser (which adds `terminal: false`/`auth` defaults and keeps
   every key we send — `test:handshake` checks per key), and the identity parser that used to
   stop the schema stripping `subagents` is deleted.
@@ -762,7 +762,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   able to ask before a token is known to be good, and the connect screen already pings it),
   and **`GET /api/meta` says `features`** behind the token. A server older than the file sends
   no `api` at all, and **a missing `api` reads as 0** — the baseline, never an error.
-- **The answer is `compatOf`, and only a definite one blocks.** `client/src/lib/compat.ts` is
+- **The answer is `compatOf`, and only a definite one blocks.** `deprecated/client/src/lib/compat.ts` is
   pure: `server-old` when the server's `api` is under this build's `MIN_SERVER_API`,
   `client-old` when this build's `API` is under the server's `minClientApi`, else `ok`. The
   server *says* its minimum and refuses nothing; the client blocks itself. The gate is in
@@ -972,7 +972,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   dropped. **`cwd`/`additionalDirectories` are placement, carried as a patch** (feature
   `subagentCwd`): the `SubagentItem` keeps them, and the row's caption and the `/graph`
   node's hint say `in <dir>` relative to the project (`lib/thread/subagent-cwd.ts`). The
-  Daedalus agent emits `subagent_update` itself (`runSubagent` in `agent/src/turn.ts`: spawn
+  Daedalus agent emits `subagent_update` itself (`runSubagent` in `deprecated/agent/src/turn.ts`: spawn
   running with title, brief, `cwd` and `_meta.daedalus`; `idle` + `end_turn`/`error` (with
   `error {code, message}`)/`cancelled`; a `send_message` resume restates the spawn), and
   deliberately leaves `state.usage` empty — its `_daedalus/subagent_usage` is the one
@@ -998,7 +998,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   `task` (its output names the child session) — is folded with it at view time
   (`sessionLaunches` → `SubagentGroup.launch`: the call gives brief, report and agent type,
   the session the rail, state and usage), and Codex's later `sendInput`/`wait`/`closeAgent`
-  rows nest under the child session they name. `client/src/lib/subagents.check.mjs` drives
+  rows nest under the child session they name. `deprecated/client/src/lib/subagents.check.mjs` drives
   every shape through the reducer and row builder. The store
   stays **flat** (arrival order, reducer/replay/`settleTools` untouched) and
   `lib/transcript-rows.ts` builds the tree at view time — `buildRows` = nest, then group —
@@ -1023,7 +1023,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   `session/load` are reattachment, not un-pausing; the Subagent Sessions RFD advertises
   `cancel`, `prompt` and `close` on a child and nothing else. Claude Code's and Codex's
   adapters therefore cannot be paused, only cancelled and re-prompted (context kept, step
-  lost). The `agent/` runtime owns its loop, so it can hold: `Session.gate` is awaited at
+  lost). The `deprecated/agent/` runtime owns its loop, so it can hold: `Session.gate` is awaited at
   the top of `prepareStep` — the boundary between one step's tool results and the next
   model call — in the main turn and in every subagent loop, so a held parent holds its
   workers too. The pair is `_daedalus/session/pause` / `_daedalus/session/resume`
@@ -1043,7 +1043,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   including the one that asked — it is current state like `queue`, never journaled, and
   `caught_up` carries it on attach. `session_config.canPause` is the offer, on the same
   carrier and by the same rules as `promptCapabilities`. The gate itself is
-  `agent/test/turn.test.ts`.
+  `deprecated/agent/test/turn.test.ts`.
 - **A runtime that owns no loop we reach is held from inside its own hooks** — same API, a
   different mechanism, picked by the agent row (`pauseVia`), never by the agent's id. For
   `"acp-meta"` (Claude Code) the bridge puts
@@ -1134,7 +1134,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   `end_turn` it did not continue, a cap of 0, or a load's re-publish). Claude's continuation
   is its Stop hook, also inside the prompt, but it does not advertise this, so a Claude goal
   still `active` after its prompt answered reads as background until its snapshot clears.
-- **The Daedalus agent's continuation is inside the prompt** (`agent/src/goal.ts`,
+- **The Daedalus agent's continuation is inside the prompt** (`deprecated/agent/src/goal.ts`,
   `turn.ts`). `_session/goal` never runs the model: it changes the goal, persists a
   `{t:"goal"}` record (last wins) and publishes. A `/goal` prompt runs normally; where it
   would answer `end_turn` with the goal still active, a synthetic continue message joins the
@@ -1207,7 +1207,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   that said "retry after a brief wait" went straight to a hold. `unwrapRetry` reads the
   inner error wherever a failure is read, in case the SDK ever wraps one again.
 - **Only a person moves a command to the background; the model cannot**
-  (`agent/src/background.ts`, `agent/src/tools/bash.ts`). `bash` runs until the command
+  (`deprecated/agent/src/background.ts`, `deprecated/agent/src/tools/bash.ts`). `bash` runs until the command
   ends or its `timeout_ms` (default 2 min, at most 10) kills it: there is no
   `run_in_background`, nothing moves on its own, and what a command leaves behind with `&`
   or nohup is killed with its process group when it ends (a daemon that takes a session of
@@ -1350,7 +1350,7 @@ four shapes.
 
 ### The record
 
-`ModelCall` (`server/src/protocol.ts`, mirrored field for field in `agent/src/trace.ts`):
+`ModelCall` (`server/src/protocol.ts`, mirrored field for field in `deprecated/agent/src/trace.ts`):
 `callId`, `at` (epoch ms sent), `ms` (wall time to the parsed response, when the door saw both
 ends), `who` (`turn` | `subagent` + `childId` | `compaction` | `title`), `step` (1-based within
 the turn), `model`, `finishReason`, `source` (`acp` | `otlp` | `proxy` | `files` | `usage` —
@@ -1391,7 +1391,7 @@ the door can name them (the agent's own content, a proxied reply's tool-use ids 
 `toolCallsOf`, only when every call named one, and Claude Code's OTLP `api_response_body` — the
 reply as an assistant message, read for its `tool_use` blocks and deleted; the OTLP record waits
 for it beside the request body, up to `PAIR_WAIT_MS`); it is what draws a record on the transcript step
-it produced (`callsByStep`, `client/src/lib/trace.ts`): the last of those rows, else the row
+it produced (`callsByStep`, `deprecated/client/src/lib/trace.ts`): the last of those rows, else the row
 that was last when the record landed (`ThreadCall.tailId`) — a step late for a door that batches,
 which the step's popover says. It rides the journaled record and is not a ledger column, so a
 cold read of the route joins nothing. The proxy door's `ttftMs` is to the first frame carrying
@@ -1462,13 +1462,13 @@ only — `id`, `agentId`, `profileId`, `projectId`, `cwd`, `viaGateway`, `acpSes
 or the database.**
 
 - **`acp`** (`sources/acp.ts`) — the degenerate door: the runtime sends `_daedalus/model_call`
-  itself. Always attaches; nothing to watch. Our agent's `Tracer` (`agent/src/trace.ts`) joins
+  itself. Always attaches; nothing to watch. Our agent's `Tracer` (`deprecated/agent/src/trace.ts`) joins
   the SDK's `onLanguageModelCallStart` (the request exactly as sent) to `onLanguageModelCallEnd`
   (the bill) by `callId`, counts with gpt-tokenizer and anchors with the same `anchor` formula —
   the one duplicated piece, because the agent cannot import the server. `traced` in
-  `agent/src/turn.ts` composes it with the meter at the four `streamText` sites and returns
+  `deprecated/agent/src/turn.ts` composes it with the meter at the four `streamText` sites and returns
   the emit's promise so the SDK awaits it: the record is journaled before the step's tools run.
-  → `agent/docs/managing.md` "What a turn reports about each model call".
+  → `deprecated/agent/docs/managing.md` "What a turn reports about each model call".
 - **`otlp`** (`sources/otlp.ts`, Claude Code, logs only) — `configureOtlp({port})` at boot
   makes the receiver and wipes `DATA_DIR/otlp-bodies`; until it ran the door does not attach.
   `attach` makes the thread's own `0o700` body directory and resolves the door's templated
@@ -1535,7 +1535,7 @@ counts)` applies **`anchor`**: seen parts are scaled by one factor to the billed
 when all are seen or the local count overshoots; a blind part keeps the seen ones at face value
 and the rest is `unknown`), the last seen part takes the rounding remainder when nothing is
 blind, so all-seen parts sum exactly up or down; a null part stays null. The same fifteen lines
-are in `agent/src/trace.ts`, tested in both halves.
+are in `deprecated/agent/src/trace.ts`, tested in both halves.
 
 ### Trust
 
@@ -1593,7 +1593,7 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   was down ends through `bridge.adoptTurn`.
 - **An adopted session is attached, never re-opened.** `session/resume` and `session/load` are
   doors for a process that does *not* hold the session; sent at one that does, a runtime may
-  answer by replacing it. Ours does (`agent/src/app.ts` `openSession`: `prior.cancel()`, then
+  answer by replacing it. Ours does (`deprecated/agent/src/app.ts` `openSession`: `prior.cancel()`, then
   every MCP server reconnected), so binding through the revive path ended the turn adoption
   exists to keep, and took 5-30 s doing it. The bind now sends the agent nothing: each
   connection writes the sessions its bridges hold to `agent_processes.sessions`

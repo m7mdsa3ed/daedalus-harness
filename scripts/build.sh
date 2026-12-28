@@ -20,9 +20,9 @@ SELECTED=()
 # read against the command that caused it.
 describe() {
   case "$1" in
-    agent)  echo "tsc -p tsconfig.build.json → agent/dist" ;;
+    agent)  echo "tsc -p tsconfig.build.json → deprecated/agent/dist" ;;
     server) echo "tsc -p tsconfig.build.json → server/dist" ;;
-    client) echo "tsc -b && vite build → client/dist (+ service worker)" ;;
+    client) echo "tsc -b && vite build → deprecated/client/dist (+ service worker)" ;;
     agent-rust) echo "cargo build --release → agent-rust/target/release/daedalus" ;;
   esac
 }
@@ -76,7 +76,8 @@ fi
 build() {
   case "$1" in
     agent-rust) (cd "$ROOT/agent-rust" && PATH="$PATH:$HOME/.cargo/bin" cargo build --release) ;;
-    *) pnpm --dir "$ROOT/$1" build ;;
+    server) pnpm --dir "$ROOT/server" build ;;
+    *) pnpm --dir "$ROOT/deprecated/$1" build ;;
   esac
 }
 
@@ -94,7 +95,7 @@ for part in "${UNIQUE[@]}"; do
   echo
   echo "── $part ── $(describe "$part")"
   if [ "$INSTALL" -eq 1 ] && [ "$part" != agent-rust ]; then
-    pnpm --dir "$ROOT/$part" install || { FAILED+=("$part (install)"); continue; }
+    pnpm --dir "$ROOT/$([ "$part" = server ] || echo deprecated/)$part" install || { FAILED+=("$part (install)"); continue; }
   fi
   if build "$part"; then
     echo "✓ $part"

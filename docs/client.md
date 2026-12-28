@@ -2,13 +2,13 @@
 
 _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 
-> **This is the React client (`client/`), which is deprecated.** Frontend work goes into
+> **This is the React client (`deprecated/client/`), which is deprecated.** Frontend work goes into
 > [`client-rust/`](../client-rust/README.md). Read this for how something behaves that
 > `client-rust/` does not have yet.
 
 ## State ownership, theming, palette, sidebar, tool views
 
-- `client/` — Vite + React 19 + Tailwind v4 + shadcn (Base UI, NOT Radix: compose triggers
+- `deprecated/client/` — Vite + React 19 + Tailwind v4 + shadcn (Base UI, NOT Radix: compose triggers
   with `render={...}`, not `asChild`; `SelectValue` needs explicit children for labels).
   The browser does **not** speak ACP — the server does. `src/lib/thread-socket.ts` is a plain
   WebSocket that sends the commands in `server/src/protocol.ts` and dispatches its events;
@@ -793,7 +793,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   **A running or waiting thread's Delete is disabled** in the row menu ("Stop the turn
   first"): Delete is Trash, and Trash stops the agent. The shelf above
   the composer is `components/composer-strip.tsx`; app icons regenerate from
-  `client/build/icon.svg` via `pnpm icons`.
+  `deprecated/client/build/icon.svg` via `pnpm icons`.
   **Everything with a face is drawn by `components/entity-icon.tsx`**: `EntityIcon`
   is the one round, ringed mark (picture when the URL loads, fallback otherwise,
   a broken URL remembered per src), and `AgentIcon` / `ProfileIcon` /
@@ -833,7 +833,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   project form's own knowledge section still uses.
   Theme/layout ported from
   `/var/www/mawared-off/social-live-agent/ai-agent-web` (glass surfaces, Inter, step-row
-  transcript). Electron shell lives in `client/electron/` (frameless, vibrancy/acrylic).
+  transcript). Electron shell lives in `deprecated/client/electron/` (frameless, vibrancy/acrylic).
 
 - **`/settings` itself is a page, not a redirect** (`components/settings/overview.tsx`):
   every section as a link, in the groups the sidebar nav draws
@@ -2014,7 +2014,7 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
 
 ## Keyboard shortcuts
 
-- **A key that is bound is a key that is listed.** `client/src/lib/shortcuts.ts` holds
+- **A key that is bound is a key that is listed.** `deprecated/client/src/lib/shortcuts.ts` holds
   the chord vocabulary (`mod` = ⌘ or Ctrl), the matcher, and the `SHORTCUTS` table that
   `components/shortcuts-help.tsx` (`?` / `⌘/`, and a command-palette entry) prints — so a
   binding nobody can discover is a bug in one file, not two. **A chord is printed by
@@ -2126,7 +2126,7 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
 
 ## The desktop shell
 
-`client/electron/` — `main.cjs` (windows, menu, IPC, the static server), `tray.cjs` (the
+`deprecated/client/electron/` — `main.cjs` (windows, menu, IPC, the static server), `tray.cjs` (the
 tray), `preload.cjs` (`window.desktop`, typed in `lib/theme.tsx`). The renderer's half is
 `lib/desktop.ts`, mounted once by the shell (`useDesktopBridge`).
 
@@ -2177,7 +2177,7 @@ tray), `preload.cjs` (`window.desktop`, typed in `lib/theme.tsx`). The renderer'
 
 ## Errors
 
-- **Errors are never `String(err)`.** `client/src/lib/errors.ts` normalizes everything
+- **Errors are never `String(err)`.** `deprecated/client/src/lib/errors.ts` normalizes everything
   thrown (`AgentError` from `lib/thread-socket`, the plain `{code, message, data}` on a
   `turn_ended`, `ApiError` from `lib/settings`, network failures, aborts)
   into `{ title, detail }`: `describeError` for the values, `reportError(err, context)`
@@ -2454,7 +2454,7 @@ double-click on a divider evens out the views it separates — in the main dock 
   token stays the whole boundary. `projectPath` keeps its old rules inside the project and
   resolves out for the rest. A file opened from outside is not a row in the project tree
   (`marked` skips it) and is not on the project's watch stream, so the viewer does not follow
-  it or reveal it there. Checked by `client/src/lib/file-preview.check.mjs` (no package
+  it or reveal it there. Checked by `deprecated/client/src/lib/file-preview.check.mjs` (no package
   script yet — run it with `tsx --tsconfig tsconfig.app.json`) and the outside cases in
   `server/test/workspace-fs.test.ts`.
 - **The project's working tree stands beside the preview, in either dock** (`project-tree.tsx`).

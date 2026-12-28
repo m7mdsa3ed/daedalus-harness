@@ -43,15 +43,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   is the deliberate holdout — bootstrap (host/port/token/FCM path/database URL), hand-editable,
   and needed before any database exists.
 
-## The agent runtime (`agent-rust/`, and the deprecated `agent/`)
+## The agent runtime (`agent-rust/`, and the deprecated `deprecated/agent/`)
 
 - **`agent-rust/` is the Daedalus agent, and all work on it goes there**: one binary that does what is
   described below, spawned as `daedalus acp`. Its prompts and tool schemas are its own
-  (`agent-rust/assets/`). See `agent-rust/README.md`, which also lists what still needs `agent/`.
-- `agent/` — **the same runtime on Node, deprecated**, and still what is seeded ("Daedalus Agent", registry id
+  (`agent-rust/assets/`). See `agent-rust/README.md`, which also lists what still needs `deprecated/agent/`.
+- `deprecated/agent/` — **the same runtime on Node, deprecated**, and still what is seeded ("Daedalus Agent", registry id
   `daedalus`, seed 14), an independent package like the other two: an agent loop on the
   Vercel AI SDK (`streamText` + tools), OpenAI-compatible chat completions only, spawned
-  as `node agent/dist/index.js` (`{daedalusAgentEntry}` in `registry.ts`;
+  as `node deprecated/agent/dist/index.js` (`{daedalusAgentEntry}` in `registry.ts`;
   `DAEDALUS_AGENT_ENTRY` overrides, and the server's `pm2:start` runs `build:agent`).
   Configured entirely through `DAEDALUS_AGENT_*` env filled from the profile — the
   literal string `"null"` means unset, matching the unquoted-JSON placeholders. It
@@ -84,7 +84,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   resolving it once meant a `CLAUDE.md` that did not exist when the thread
   opened stayed invisible until a respawn, which is exactly the file an agent
   asked to write down how the repo works has just created. They sit *before*
-  the persona, which is the choice made for this thread on top of them. `agent/docs/` is the standalone,
+  the persona, which is the choice made for this thread on top of them. `deprecated/agent/docs/` is the standalone,
   prompting and management guide.
   **The agent row is editable now** (`PUT /api/agents/:id`, `POST
   /api/agents/:id/reset`, Settings › Agents): exactly the four fields the seed
@@ -105,7 +105,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `initialize` is registered on the SDK's own parser and the harness's claim
   survives it (`test:handshake` checks per key).
   Tests are in-process ACP clients over scripted `MockLanguageModelV4`s
-  (`test/helpers/scripted.ts`); `cd agent && pnpm test`.
+  (`test/helpers/scripted.ts`); `cd deprecated/agent && pnpm test`.
 
 ## Agent registry & seeding
 
@@ -139,7 +139,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `GET /api/agents/status`, drawn on Settings › Agents). `checkInstalled` resolves the command
   the way `spawn` will (`locateCommand`: PATH lookup for a bare name, cwd-relative for a
   path) and requires every *absolute path among the args* to exist — which is how the
-  harness's own `node <repo>/agent/dist/index.js` reads as "not installed" when `dist` was
+  harness's own `node <repo>/deprecated/agent/dist/index.js` reads as "not installed" when `dist` was
   never built, since `node` always is. A missing one carries its install line — the row's
   own `install` (seed 20), which was a table in `agent-status.ts` keyed by agent id until an
   agent somebody added turned out to have no way of carrying one. Versions are read the way
@@ -216,9 +216,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   About prints that line. Which client builds a deployed server still serves is
   `docs/protocol.md` "Versioning".
 
-- **The client deploys on Vercel as `vite build`, never `tsc -b`** (`client/vercel.json`).
+- **The client deploys on Vercel as `vite build`, never `tsc -b`** (`deprecated/client/vercel.json`).
   The client's tsconfig paths reach into `../server/src` (`@daedalus/protocol`, `/delivery`,
-  `/acp`) and Vercel installs only `client/node_modules`, so every server import resolves to
+  `/acp`) and Vercel installs only `deprecated/client/node_modules`, so every server import resolves to
   nothing there and the whole ACP vocabulary types as `any` — a typecheck that would pass
   while meaning nothing. Only `delivery.ts` crosses at runtime and it is dependency-free, so
   vite alone builds. Typechecking stays local (`pnpm test`), where the server's deps exist.
@@ -241,7 +241,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 - **The PWA needs https, so dev has `pnpm dev:tunnel`.** No secure context means no
   service worker and no install prompt, and `localhost` is one where a LAN IP is not —
   which is why plain `pnpm dev` gets you a browser shortcut on a phone, not an app.
-  `client/scripts/dev-tunnel.mjs` puts Cloudflare quick tunnels in front instead of
+  `deprecated/client/scripts/dev-tunnel.mjs` puts Cloudflare quick tunnels in front instead of
   issuing a certificate every device would have to be taught to trust. It tunnels
   **both** halves, because an https page may not open `ws://` to the server — the
   browser blocks that as mixed content — and prints the pair plus the token. It does

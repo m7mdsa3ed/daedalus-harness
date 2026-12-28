@@ -33,7 +33,7 @@ Routines (Automations) were the third way; they are removed and became signals (
 | `server/src/signals/simulate.ts`, `scenarios.ts` | The simulator (the real engine on a fake clock and a memory store) and a saved scenario's shape; `scenarioRun` is the one place a scenario becomes a simulate call |
 | `server/src/signals/walk.ts`, `fromRun.ts`, `simLive.ts` | A walk saved as a scenario, a real run saved as one, and a walk's effects run for real (`LiveRuns`, on `SignalService.live`) |
 | `server/src/routes/signals.ts` | `/api/signals/*` and the `/sg` webhook door |
-| `client/src/components/signals/` | The page (six tabs), the vendored builder (`mawared/`), the run page; `lib/queries/signals.ts` is the query family |
+| `deprecated/client/src/components/signals/` | The page (six tabs), the vendored builder (`mawared/`), the run page; `lib/queries/signals.ts` is the query family |
 
 ## The model
 
@@ -515,7 +515,7 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
   onto the draft and — one button — published as a new version so live runs pick it up. The draft
   settings and the version's are shown apart when they differ, because a run reads its version's.
   `/signals/:id` the builder, which is mawared's builder vendored
-  whole in `client/src/components/signals/mawared/` (lazy-loaded): `workflows-api.ts` maps its
+  whole in `deprecated/client/src/components/signals/mawared/` (lazy-loaded): `workflows-api.ts` maps its
   calls onto `/api/signals/*` (ids are strings), `meta.ts` reads `/api/signals/meta`,
   `ui-compat.tsx` gives it the Radix-shaped Button/Popover/Menu/Tooltip/ToggleGroup API on Base
   UI, and `AssistantPanel.tsx` is the copilot as a helper conversation (`server/src/helpers/signal-copilot.ts`) drawn exactly as a thread is: `lib/helper-transcript.ts` reads its `UIMessage`s into `ThreadItem`s for the transcript's own `buildRows` → `RowView` under the reader's View options, beside the thread's status line, empty state, follow-up cards and `Composer` (with `conversation`, which hands send/stop to the helper and closes the thread-only doors); only the proposal card is its own, and the transcript draws it inline through `lib/tool-cards.ts`. The header lists the signal's conversations (`signal:<id>` scope, newest 20) to continue or delete; a fresh conversation gets its row from its first message. The builder is full-bleed and its panels are a nested dockview (`BuilderDock.tsx`) beside the canvas rather than upstream's floating sheet. Presets, groups and built-in

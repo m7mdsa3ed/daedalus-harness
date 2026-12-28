@@ -20,8 +20,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `data/config.json` is the deliberate holdout: bootstrap only, needed before any database.
 - **`client-rust/` is the frontend** (Rust on GPUI, for desktop, web and Android). **Any ask about
   the frontend, the client, the app or its UI means this one**: do it there without asking which
-  client, and do not copy it into `client/`. `landing/` is a separate site. → `client-rust/README.md`.
-- **`client/` is the old React client, and it is deprecated.** Change it only when the user names it,
+  client, and do not copy it into `deprecated/client/`. `landing/` is a separate site. → `client-rust/README.md`.
+- **`deprecated/client/` is the old React client, and it is deprecated.** Change it only when the user names it,
   when a server change would stop it building (`setup.sh` still ships it), or when a
   component of generated views changes, because every agent's prompt is generated from its
   `src/lib/openui/library.tsx`. Read it, and `docs/client.md`, for how something `client-rust/` does
@@ -35,8 +35,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   through `DAEDALUS_AGENT_*` env from the profile (the literal `"null"` means unset). It reads the
   repo's `AGENT.md`/`AGENTS.md`/`CLAUDE.md` on **every turn**. **Any ask about the Daedalus agent, its
   prompt or its tools means this one**: do it there without asking which, and do not copy it into
-  `agent/`. → `agent-rust/README.md`; how it is prompted and managed is `agent/docs/`.
-- **`agent/` is the same runtime on Node, and it is deprecated.** Change it only when the user names
+  `deprecated/agent/`. → `agent-rust/README.md`; how it is prompted and managed is `deprecated/agent/docs/`.
+- **`deprecated/agent/` is the same runtime on Node, and it is deprecated.** Change it only when the user names
   it, or when a server change would break it: the `daedalus` row and new installs (`setup.sh`)
   still run it. Do not delete it: the parity runs of `agent-rust/` hold their conversations with it and
   use its test servers.
@@ -44,11 +44,11 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 
 ## Commands
 
-- Server `cd server && pnpm dev` (prints token) / `pnpm test`. Client `cd client && pnpm dev`
-  / `build` / `electron:dev` / `electron:dist:win`. The deprecated Node agent `cd agent && pnpm test`.
+- Server `cd server && pnpm dev` (prints token) / `pnpm test`. Client `cd deprecated/client && pnpm dev`
+  / `build` / `electron:dev` / `electron:dist:win`. The deprecated Node agent `cd deprecated/agent && pnpm test`.
 - Typecheck `pnpm exec tsc -b` (client), `pnpm exec tsc --noEmit` (server).
 - **`client-rust/` is on GPUI** (`gpui-kit =1.0.0`): one crate for the desktop (`cargo run`) and the web PWA (`trunk serve` / `trunk build --release`, wasm, single-threaded on stable). The Windows `.exe` is built from WSL by `scripts/windows.sh`. Check every target: `cargo test`, `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. How updates fold (`src/fold.rs`), how a workflow run is read, the signal builder's logic and the themes came from the React client and **are its own now**: change them here, and edit what the tests expect (`tests/`, `assets/themes.json`) in the same change. `scripts/*-snapshot.mjs` and `scripts/themes.mjs` write the React client's answer back, so they are no longer a check. Everything that opens over a page goes through `src/float.rs`. → `client-rust/README.md`.
-- **`agent-rust/`** is one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. A row is moved to it by its `command`/`args`. **Its prompts, tool descriptions and schemas are its own** (`assets/`): edit them there. A behaviour change is made here only, with a test of its own; where it makes a parity scenario part from `agent/`, say so in `tests/parity/known.mjs` and in the README's list, and never change `agent/` to match. Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
+- **`agent-rust/`** is one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. A row is moved to it by its `command`/`args`. **Its prompts, tool descriptions and schemas are its own** (`assets/`): edit them there. A behaviour change is made here only, with a test of its own; where it makes a parity scenario part from `deprecated/agent/`, say so in `tests/parity/known.mjs` and in the README's list, and never change `deprecated/agent/` to match. Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
 - **`server-rust/` is where `server/` is being rebuilt in Rust** (TASK-94), to run inside the Windows and Android apps too. So far it holds only its parity runner: `node tests/parity/run.mjs --self` holds every scenario with `server/` on both sides, and without `--self` one side is the crate. No build is needed for the first. The runner makes scratch databases through the server suites' own guard and lets nothing leave the machine. → `server-rust/README.md`.
 - **Ask the user before every Rust build, and wait for the yes.** That is anything that compiles:
   `cargo build`/`run`/`test`/`check`/`clippy`, `trunk build`/`serve`, `scripts/windows.sh`,
@@ -150,7 +150,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   doomed socket's events are dropped** — a cleared journal being refilled is the transcript
   already on screen, said again — and **a replay that replaces a transcript commits once,
   not per frame** (`seamless`).
-- **The ACP SDK is named in one file per half** — `server/src/acp.ts`, `agent/src/acp.ts`,
+- **The ACP SDK is named in one file per half** — `server/src/acp.ts`, `deprecated/agent/src/acp.ts`,
   the client's `@daedalus/acp`. Import `acp` from there, never from the package. The version
   is pinned exactly in all three manifests.
 - **`session_config` is absolute — never make it a delta.** Replay start is *stated* on
@@ -159,7 +159,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   whole log to one that does not.** The part is cut where a page can be folded on its own
   (`session-window.ts`), so an older page (`GET …/earlier?before=`) is put above what is on
   screen and nothing is ever folded twice; a long thread lets its oldest rows go the same way
-  (`client/src/lib/store/part.ts`). **Anything that reads the whole of `thread.items` reads what
+  (`deprecated/client/src/lib/store/part.ts`). **Anything that reads the whole of `thread.items` reads what
   is loaded**: count from `thread.turns`, or say so. Thread-scoped callbacks go through `send`,
   never `dispatch`. → `docs/protocol.md` "Part of a thread".
 - **ACP schema is the source for modes, config options and usage** — render generically,
@@ -499,7 +499,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 
 ## Client and UI (the deprecated React client) → `docs/client.md`
 
-File and component names here are `client/`'s. What a rule says about behaviour also holds for
+File and component names here are `deprecated/client/`'s. What a rule says about behaviour also holds for
 `client-rust/` when something is brought over; how that one is built, looks and moves is in
 `client-rust/README.md`.
 
@@ -545,7 +545,7 @@ File and component names here are `client/`'s. What a rule says about behaviour 
   the page, a recessed well inside another frame, a bare cell in a `StatRow` — so no generated
   component picks its own ground, and one type scale (`TITLE`/`BODY`/`META`/`LABEL`) sizes all
   of them. **The prompt is generated from that table, never hand-written**:
-  `pnpm openui` in client/ runs `scripts/gen-openui.mjs` (the library's own prompt generator,
+  `pnpm openui` in deprecated/client/ runs `scripts/gen-openui.mjs` (the library's own prompt generator,
   under Node) into `server/src/openui-prompt.ts`, and `pnpm openui:check` is the drift gate —
   so the text the model is told and the components the reader gets cannot disagree. **The
   table travels in the spawn trailer, like the suggestions one** (`OPENUI_INSTRUCTIONS`,
@@ -750,7 +750,7 @@ File and component names here are `client/`'s. What a rule says about behaviour 
   `Selection.collapse` in `prosemirror-view` throws `IndexSizeError` when the offset runs past a
   text node one character shorter than the state believes (`The offset N is larger than the node's
   length`), and it took the whole selection update — the caret and the completer both — down with
-  it. `client/patches/prosemirror-view@1.42.3.patch` (wired through `client/pnpm-workspace.yaml`,
+  it. `deprecated/client/patches/prosemirror-view@1.42.3.patch` (wired through `deprecated/client/pnpm-workspace.yaml`,
   same mechanism as the scroller patch) clamps the offset to the node's real length and wraps the
   call; the range fallback below it still places the selection. Re-cut on an upgrade.
 - **A reading of the thread is a 24px trigger over a popover, in the footer's end cluster** —
@@ -783,7 +783,7 @@ File and component names here are `client/`'s. What a rule says about behaviour 
 - **A slash command is either the agent's or the harness's and the composer draws one list**;
   the agent's shadows the harness's, and a draft is offered no harness commands. An `@`
   mention is text *and* a `resource_link`, added server-side for any `~`/absolute/relative
-  path that exists — the scope is the person's, never only the cwd. A typed `@kind:ref` (`thread`, `commit`, `branch`, `tag`, `git`, `run`, `kb`, `term`, `mcp`, and `@path:40-80` for lines) is expanded at send into a `<context>` block by `POST /api/mentions/context`; sources are one file each on both halves (`client/src/lib/mentions/`, `server/src/mentions/`) and the kind list is copied in both, `test:mentions` failing on drift. → `docs/mention-sources.md`.
+  path that exists — the scope is the person's, never only the cwd. A typed `@kind:ref` (`thread`, `commit`, `branch`, `tag`, `git`, `run`, `kb`, `term`, `mcp`, and `@path:40-80` for lines) is expanded at send into a `<context>` block by `POST /api/mentions/context`; sources are one file each on both halves (`deprecated/client/src/lib/mentions/`, `server/src/mentions/`) and the kind list is copied in both, `test:mentions` failing on drift. → `docs/mention-sources.md`.
   A `!` line is a **shell command and the composer's third completer**: the project's helpers
   **and the scripts its `package.json` files declare** (root and one directory deep,
   `GET /api/projects/:id/scripts`, read off the disk and never stored — helpers first, a row
@@ -1205,7 +1205,7 @@ File and component names here are `client/`'s. What a rule says about behaviour 
 
 ## PWA and notifications → `docs/pwa-and-notifications.md`
 
-- **One service worker (`client/src/sw.ts`), and no Firebase inside it** — the browser
+- **One service worker (`deprecated/client/src/sw.ts`), and no Firebase inside it** — the browser
   restarts the worker per event, so only top-level code is guaranteed to have run. **The push
   payload is a contract: data-only**, carrying `title`/`body`/`sessionId`.
 - Updates are `registerType: "prompt"`: the new worker only `skipWaiting()`s on the user's
@@ -1258,7 +1258,7 @@ File and component names here are `client/`'s. What a rule says about behaviour 
 
 - **No visual testing**: don't drive the UI with Playwright/browser automation or take
   screenshots to check work. Verify with the type-check (`cargo check` in `client-rust/`, after
-  the user's yes to the build; `tsc -b` in `client/`) and reasoning about the code; the user
+  the user's yes to the build; `tsc -b` in `deprecated/client/`) and reasoning about the code; the user
   checks the UI.
 
 ## Where the detail lives
@@ -1274,4 +1274,4 @@ File and component names here are `client/`'s. What a rule says about behaviour 
 | `docs/pwa-and-notifications.md` | service worker, FCM, notification shape, backgrounded pages |
 | `docs/tasks.md` | boards, keys, columns and categories, the parent tree, activity, sprints, links, custom fields, views |
 | `docs/ops.md` | git, agent quota, provider plan usage |
-| `agent/docs/` | the Daedalus Agent runtime: prompting, managing it from the harness, standalone use |
+| `deprecated/agent/docs/` | the Daedalus Agent runtime: prompting, managing it from the harness, standalone use |

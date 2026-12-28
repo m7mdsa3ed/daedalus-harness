@@ -1,7 +1,7 @@
 # agent-rust
 
 The Daedalus agent, as one binary with a terminal UI. All work on the agent goes
-here. `agent/` is the same runtime in TypeScript and is deprecated, but it is
+here. `deprecated/agent/` is the same runtime in TypeScript and is deprecated, but it is
 still what the `daedalus` row and a new install run (see
 [Not here yet](#not-here-yet)).
 
@@ -13,13 +13,13 @@ daedalus-rs acp              an ACP server on stdin and stdout
 daedalus-rs --help           every option
 ```
 
-It reads what `agent/` reads: the same `DAEDALUS_AGENT_*` environment, the same
+It reads what `deprecated/agent/` reads: the same `DAEDALUS_AGENT_*` environment, the same
 `~/.daedalus-agent/config.json`, and the same session store, so a conversation
 begun in one goes on in the other. Do not have both open on one session at once.
 
 **In the harness**: Settings › Agents, set the row's command to
 `<repo>/agent-rust/target/release/daedalus` and its arguments to `acp`. Threads
-take it at their next spawn. Put `node` and `<repo>/agent/dist/index.js` back to
+take it at their next spawn. Put `node` and `<repo>/deprecated/agent/dist/index.js` back to
 undo it.
 
 **Building** needs cargo, a C compiler, `pkg-config` and OpenSSL's headers.
@@ -61,7 +61,7 @@ it can do nothing a harness cannot.
 - `assets/` holds the words: the system prompt (`core.md`, with a `{{passage}}`
   where `core/` has one wording for each situation, picked in `prompt.rs`), the
   tools' descriptions and schemas (`tools.json`) and the built-in provider. They
-  came from `agent/` and are edited here now.
+  came from `deprecated/agent/` and are edited here now.
 - `media.rs` is what a tool answered with that is not words: for the model with its
   next step, for the reader on the call's own row.
 
@@ -76,12 +76,12 @@ node tests/tui/run.mjs [name...]     the terminal UI, in tmux
 
 The parity runs hold the same conversation with both runtimes against a scripted
 provider, and compare the request bodies, the updates and the stored log. They
-need `agent/`'s dependencies installed. The wording of the prompt and of the
+need `deprecated/agent/`'s dependencies installed. The wording of the prompt and of the
 tools, and the token counts that follow from it, are not compared. A change of
 behaviour is made here only: give it a test in the crate, and where a scenario
-parts from `agent/` because of it, take that out in `known.mjs` and add it below.
+parts from `deprecated/agent/` because of it, take that out in `known.mjs` and add it below.
 
-## What differs from `agent/`
+## What differs from `deprecated/agent/`
 
 `tests/parity/known.mjs` holds the ones a run would trip on.
 
@@ -94,24 +94,24 @@ parts from `agent/` because of it, take that out in `known.mjs` and add it below
 - A search for a tool that is already loaded finds it.
 - Script errors carry QuickJS's stack, malformed arguments this parser's words.
 - `read_file` shows a PNG, JPEG, GIF or WebP to the model and to the reader, up to
-  3.75 MB. `agent/` says that it is a binary file.
+  3.75 MB. `deprecated/agent/` says that it is a binary file.
 
 ## Not here yet
 
-What still needs `agent/`, in the order to do it before it can be removed. An
+What still needs `deprecated/agent/`, in the order to do it before it can be removed. An
 entry that is done leaves the list.
 
 1. **A new install** has Node and no cargo, so `setup.sh` needs a built binary to
    fetch for its platform.
 2. **The `daedalus` row** is seeded as `node {daedalusAgentEntry}`
-   (`server/src/registry.ts`), and `pm2:start` builds `agent/`. Seeding never
+   (`server/src/registry.ts`), and `pm2:start` builds `deprecated/agent/`. Seeding never
    replaces a row's command, so existing installs need a way over. Change the
    row's command and keep its id: threads and projects point at it.
-3. **The parity runs** use `agent/` as the other side, and the MCP servers in
-   `agent/test/helpers`. The scenarios need recorded answers, and the servers a
+3. **The parity runs** use `deprecated/agent/` as the other side, and the MCP servers in
+   `deprecated/agent/test/helpers`. The scenarios need recorded answers, and the servers a
    place here.
-4. **The guide** in `agent/docs/` has to move here.
-5. **The `daedalus` command**, where it was linked, is `agent/dist/cli.js`.
+4. **The guide** in `deprecated/agent/docs/` has to move here.
+5. **The `daedalus` command**, where it was linked, is `deprecated/agent/dist/cli.js`.
    `scripts/install.sh daedalus` takes the name over once that link is gone.
 6. **A test of the server** (`mcp-check`) starts an MCP server from
-   `agent/test/helpers`.
+   `deprecated/agent/test/helpers`.

@@ -15,10 +15,10 @@
 import assert from "node:assert/strict";
 
 const { buildRows } = (await import(
-  new URL("../../client/src/lib/transcript-rows.ts", import.meta.url).href
+  new URL("../../deprecated/client/src/lib/transcript-rows.ts", import.meta.url).href
 )) as { buildRows: (items: unknown[], groupTools: boolean, turnActive?: boolean) => any[] };
 const { workflowAgentItems, extractToolSearch } = (await import(
-  new URL("../../client/src/lib/tools.ts", import.meta.url).href
+  new URL("../../deprecated/client/src/lib/tools.ts", import.meta.url).href
 )) as {
   workflowAgentItems: (events: unknown[]) => any[];
   extractToolSearch: (item: any) => any;

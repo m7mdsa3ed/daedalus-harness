@@ -28,5 +28,5 @@ server/bin/
 node_modules/
 
 # Desktop build settings (DAEDALUS_UPDATE_URL)
-client/.env
+deprecated/client/.env
 

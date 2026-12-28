@@ -19,7 +19,7 @@ const { resolveDelivery, isTextish } = await import("../src/delivery.js");
    than written literally because tsconfig forbids a `.ts` specifier — and it is
    untyped on purpose: a `typeof import(…)` pulls the client's bundler-resolved
    modules (extensionless siblings) into this NodeNext typecheck. */
-const pastes = await import(new URL("../../client/src/lib/pastes.ts", import.meta.url).href);
+const pastes = await import(new URL("../../deprecated/client/src/lib/pastes.ts", import.meta.url).href);
 const { expandPastes, isLongPaste, mintPaste, pasteToken, livePastes } = pastes;
 
 let passed = 0;

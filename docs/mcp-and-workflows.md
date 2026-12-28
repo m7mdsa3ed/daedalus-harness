@@ -87,7 +87,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `session/new`, an access token lives an hour and a thread lives days: the first refresh
   window that passes mid-turn kills every tool on that server for the rest of the process. A
   credential that expires cannot be delivered as a constant. Proxying instead buys every
-  consequence the gateway shim buys: **no agent learns a word about it** (`agent/src/mcp.ts`
+  consequence the gateway shim buys: **no agent learns a word about it** (`deprecated/agent/src/mcp.ts`
   does not change, which is the test of whether this is in the right place), refresh is
   transparent and mid-turn, revocation stops the *next* tool call rather than waiting for
   every thread to respawn, and an upstream 401 is recoverable — refresh once, retry, and only
@@ -181,7 +181,7 @@ Not done on the harness side: template variables in the `@` menu (our agent has
 `list_resource_templates`) and completions in the composer.
 
 `pnpm test:mcp-check` (server) and `pnpm test:mcp-features` (agent) both run
-against `agent/test/helpers/mcp-full-server.mjs`, a fixture exercising every
+against `deprecated/agent/test/helpers/mcp-full-server.mjs`, a fixture exercising every
 feature.
 
 ## The marketplace: browsing an MCP Registry
@@ -761,7 +761,7 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
   those rows on and locked with "required by <agent>" (`thread-tools/mcp-section.tsx`), reading
   `requiredMcp` off the agent row so the client compares no ids.
 - **What that runtime gives up.** The in-process `task`/`list_agents`/`send_message`
-  (`agent/src/tools/`) are **withdrawn where the thread has this server** and kept where it
+  (`deprecated/agent/src/tools/`) are **withdrawn where the thread has this server** and kept where it
   does not, gated by one env key from the spawn: `DAEDALUS_AGENT_SUBAGENTS` = `harness` (a
   top-level thread), `off` (a step or an ask's child) or absent/`local` (standalone, where the
   in-process loop is all there is). It is said rather than inferred, because a step child has
@@ -840,7 +840,7 @@ path, and the native desktop view still to come).
   (`browser-hosts.ts`, feature `browserNative`; bearer-checked like `/browser`), and while the
   claim holds the relay sends a client's frames there instead of to Chrome — the server's Chrome
   is not even launched. The host's main process answers the browser-level protocol over its
-  WebContentsViews (`client/electron/cdp-browser.cjs`) with no debugging port. One host per
+  WebContentsViews (`deprecated/client/electron/cdp-browser.cjs`) with no debugging port. One host per
   project, the newest claim wins (the older hears 4009), and every claim change closes the
   project's relays with 1001 so chrome-devtools-mcp reconnects to the new owner. Activity is
   forwarded to the host, which draws the ring inside the page; the pause refusal is the relay's
@@ -867,7 +867,7 @@ path, and the native desktop view still to come).
   default since 1.14), so several threads share one browser without stealing each other's page.
   **Subagents and workflow steps get the browser too**, on the parent's project browser: unlike
   `agents` and `harness` it is a capability, not delegation.
-- **Tool views** (`client/src/lib/tools/browser.ts`) match the leaf name and the server named
+- **Tool views** (`deprecated/client/src/lib/tools/browser.ts`) match the leaf name and the server named
   `browser`, and read chrome-devtools-mcp's answers (`## Pages` with `[selected]`, `uid=… role
   "name"` snapshot lines). The harness's earlier tools (`tabs`, `navigate`, `snapshot`, `act`, …,
   served over the removed `/bm` loopback) are still read, because a journal keeps its shape.
@@ -911,9 +911,9 @@ path, and the native desktop view still to come).
   `harness_run` returns the route's JSON as a text block (what a direct call's reader sees)
   and, when it is an object, as `structuredContent` (the value a repl script reads). A list
   is text only: the spec reserves `structuredContent` for an object and the client SDK
-  rejects a list outright — and code mode loses nothing, because `agent/src/tools/repl.ts`'s
+  rejects a list outright — and code mode loses nothing, because `deprecated/agent/src/tools/repl.ts`'s
   `scriptValue` parses a JSON *string* back for the script. The agent half is the other
-  way round: `agent/src/mcp.ts` `mcpResult` hands a model the structured value when a
+  way round: `deprecated/agent/src/mcp.ts` `mcpResult` hands a model the structured value when a
   server sent one and its text otherwise, so a code-mode script never `JSON.parse`es a
   JSON string, while a server's prose answer stays the prose it is. Both tool descriptions
   and the server's `instructions` say so, since that sentence is what tells the model a

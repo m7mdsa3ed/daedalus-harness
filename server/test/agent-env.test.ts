@@ -9,8 +9,8 @@
 // say "saved".
 // Run: pnpm test:agent-env
 import assert from "node:assert/strict";
-import { splitEnv, mergeEnv } from "../../client/src/lib/agent-env.js";
-import { ENV_KEY, duplicateNames, recordFromRows, rowsFromRecord } from "../../client/src/lib/key-value-rows.js";
+import { splitEnv, mergeEnv } from "../../deprecated/client/src/lib/agent-env.js";
+import { ENV_KEY, duplicateNames, recordFromRows, rowsFromRecord } from "../../deprecated/client/src/lib/key-value-rows.js";
 
 let passed = 0;
 const failures: string[] = [];

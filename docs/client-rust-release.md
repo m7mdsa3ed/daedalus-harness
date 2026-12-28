@@ -198,7 +198,7 @@ Save this as `~/daedalus-web/vercel.json`:
 }
 ```
 
-`client/vercel.json` belongs to the React client. Do not reuse it: its files live under `/assets/`, and here it would
+`deprecated/client/vercel.json` belongs to the React client. Do not reuse it: its files live under `/assets/`, and here it would
 answer a missing `.wasm` with the page.
 
 Every release:
@@ -254,7 +254,7 @@ Once per machine, from WSL: `cargo install cargo-xwin --locked`, and have `lld`,
 
 Two things are fixed when the program is built, so they come first:
 
-- **The update address**, `DAEDALUS_UPDATE_URL`, exported or in `client/.env`. It is the one the Electron app uses. A build
+- **The update address**, `DAEDALUS_UPDATE_URL`, exported or in `deprecated/client/.env`. It is the one the Electron app uses. A build
   without it works and never updates itself.
 - **The signing key.** Its public half is `update.pub`, in the repository. The private half is
   `~/.config/daedalus/client-rust-update.key` on the machine that releases, or wherever `DAEDALUS_UPDATE_KEY` points. **Keep
@@ -303,8 +303,8 @@ tar -C target/release -czf daedalus-linux-x64.tar.gz daedalus-client
 node scripts/release-windows.mjs --publish
 ```
 
-This copies the installer and `client-rust-windows.json` into `client/dist/`, which the update address serves, and every
-installed app is offered it. A copy stays in `client/release/rust/`, because building the React client empties `dist/` and
+This copies the installer and `client-rust-windows.json` into `deprecated/client/dist/`, which the update address serves, and every
+installed app is offered it. A copy stays in `deprecated/client/release/rust/`, because building the React client empties `dist/` and
 puts it back from there. If the address is another host, upload those two files to it, the `.json` last.
 
 People download the first one from `<update address>/Daedalus-Rust-Setup-<version>.exe`.
@@ -335,7 +335,7 @@ do not read each other's files.
 
 ## Android
 
-Once per machine: JDK 21, an SDK with platform 36, `zip`, and `pnpm install` in `client/`. The update address and the signing key
+Once per machine: JDK 21, an SDK with platform 36, `zip`, and `pnpm install` in `deprecated/client/`. The update address and the signing key
 are the Windows app's. There is one more thing to keep a copy of, `~/.android/debug.keystore`: Android installs an APK over
 the app only when both are signed with the same certificate, and the release script refuses any other.
 

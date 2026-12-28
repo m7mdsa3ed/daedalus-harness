@@ -161,7 +161,7 @@ if [ -z "$STARTED" ]; then
   echo "Start the server:   pnpm --dir server serve      (or install pm2 and run this again)"
 fi
 echo "Server:             $SERVER_URL"
-echo "Serve the client:   pnpm --dir client preview --host"
+echo "Serve the client:   pnpm --dir deprecated/client preview --host"
 echo "Then open:          http://$HOST:4173/?server=$ENC_URL&token=$TOKEN"
 echo
 echo "The link carries the access token: open it yourself, don't share it."

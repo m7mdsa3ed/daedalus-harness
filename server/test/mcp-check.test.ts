@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkMcpServer, invokeMcp } from "../src/mcp-check.js";
 
-const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "../../agent/test/helpers/mcp-full-server.mjs");
+const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "../../deprecated/agent/test/helpers/mcp-full-server.mjs");
 const def = { name: "full", command: process.execPath, args: [FIXTURE], env: [] };
 
 const listed = await checkMcpServer(def);

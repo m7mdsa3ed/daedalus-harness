@@ -1,8 +1,8 @@
 # client-rust
 
 The Daedalus client on [GPUI](https://gpui.rs), Zed's UI framework. One crate, two targets: a desktop app and an
-installable web page. It speaks the same routes and sockets as the React `client/`, which is deprecated: work on the
-interface is done here only. `client/` and [`docs/client.md`](../docs/client.md) are read for how something behaves that
+installable web page. It speaks the same routes and sockets as the React `deprecated/client/`, which is deprecated: work on the
+interface is done here only. `deprecated/client/` and [`docs/client.md`](../docs/client.md) are read for how something behaves that
 this one [does not have yet](#not-here-yet). How it looks and moves is its own.
 
 ## Run it
@@ -66,7 +66,7 @@ node scripts/release-android.mjs   # the signed release, in target/android-relea
 It is the web build inside a WebView (`android/`), which draws as often as the screen does: Chrome on Android holds a page
 to 60 frames a second unless a finger is down. It asks for the phone's highest refresh rate; a phone set to 60 may still
 refuse. `Frame times` has one more line there, `Phone`: how often Android lets the app draw, and the mode the screen is in. When
-`Phone` is at 60 the phone is what holds it; when only `Screen` is, the WebView is. It needs JDK 21, an SDK with platform 36 and `client/node_modules`, whose Capacitor it shares.
+`Phone` is at 60 the phone is what holds it; when only `Screen` is, the WebView is. It needs JDK 21, an SDK with platform 36 and `deprecated/client/node_modules`, whose Capacitor it shares.
 Its server address is typed in, since `localhost` is the phone. It is a debug build.
 
 A phone that is somewhere else is reached over Tailscale, with `Wireless debugging` on in its Developer options:
@@ -147,7 +147,7 @@ after three minutes.
 | `details` `rail` `stuck` `asides` | What stands beside it: the inspector's sections, the turns down its edge, the message that stays at the top while its answer is read, and the small windows opened on a passage |
 | `steps` `groups` `panes` `views` | A step: what it says, what it holds, how it folds and how far it has got, how steps fold into a group, and what is inside an opened one. How a step looks and moves is a `Design` in `steps/`, picked in Settings, Appearance, Transcript: `stage`, the default, is one strip for all the work between two things said, which turns into whatever the agent is on; `cards` is the web client's, a line that opens into a card and a group with a ribbon of its steps' marks; `timeline` strings the steps on one line. What a step opens on reads at the size of its title (`panes::worded`, `panes::reading`), with names, fields, tables, code and captions at 12; a pane has no size of its own and does not say again what the line over it says. `tools/web` reads a web search or a fetch, `panes/web` draws it. `tools/google` reads a call on Google's own MCP servers (Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, Tasks) and `panes/google` draws it as that app: a tool is a line in its app's table there, an app is a table, a hue, a sign and a scene in `panes/google/scene`, and an answer that cannot be read is left to `panes/served`. Folded and open are one drawing there (`slip`): what is in both has a place in each and goes between them by `Turn::t`, so a change to one of its views is made for both ends |
 | `workflow` `workflow/` | A workflow run as one card. `workflow` reads the run from the thread and from its own page on the server, `card` draws it in its row and over the message box, `stages` how far it is and its steps as cards, phase by phase along a rail, `gates` what it waits for, may spend and keeps, and `native` the runs that Claude Code does by itself |
-| `arrivals` | When a live turn's steps are let onto the page, and which are new to it. A port of `client/src/lib/arrival-queue.ts`: change the pacing in both |
+| `arrivals` | When a live turn's steps are let onto the page, and which are new to it. A port of `deprecated/client/src/lib/arrival-queue.ts`: change the pacing in both |
 | `project` `changes` `inbox` | The workspace pages. `changes` is one turn's; a project's are `ide` |
 | `graph` `graph/` | The thread graph, a control room: `room` is what stands in it, worked out from rows alone, `wall` where each bay and thread stands, `watch` the threads that are followed for it (`LiveThread::glance`), and `side` the panel of what waits and what happened. The room is worked out when something in it changed (`Graph::renew`), never while drawing: the wall and the panel are kept views, so moving one draws neither the other nor the room again |
 | `terminal` `terminal_text` `terminal_keys` | A shell: the panel, what is read off its screen, and the row of keys under it |
@@ -319,8 +319,8 @@ Rules that are easy to break:
 
 ## Not here yet
 
-What the React client has and this one does not, and what else still needs `client/`, in the order to do it before
-`client/` can be removed. An entry that is done leaves the list.
+What the React client has and this one does not, and what else still needs `deprecated/client/`, in the order to do it before
+`deprecated/client/` can be removed. An entry that is done leaves the list.
 
 **Blocks the removal.** Without these a new install could not be set up, a build would break, or a setting or
 notifications would be gone:
@@ -330,11 +330,11 @@ notifications would be gone:
 2. **The rest of a profile.** A model cannot be tested before it is used, and a profile that is deleted does not ask which
    one its threads go to. Every other field is in the form.
 3. **Push notifications of the web app while it is closed.** The Android app has them.
-4. **What a new install opens.** `setup.sh` and `scripts/build.sh` build and serve `client/`.
-5. **The prompt for generated views.** It is written from `client/src/lib/openui/library.tsx`.
-6. **Files taken from `client/`.** The icons, Capacitor and Gradle for Android, and code that four of the server's tests
-   import. Three things there are not in git: `client/dist` is the update address every installed app asks,
-   `client/release/rust` keeps the releases, and `client/.env` holds the address. Move them, and what serves them, first.
+4. **What a new install opens.** `setup.sh` and `scripts/build.sh` build and serve `deprecated/client/`.
+5. **The prompt for generated views.** It is written from `deprecated/client/src/lib/openui/library.tsx`.
+6. **Files taken from `deprecated/client/`.** The icons, Capacitor and Gradle for Android, and code that four of the server's tests
+   import. Three things there are not in git: `deprecated/client/dist` is the update address every installed app asks,
+   `deprecated/client/release/rust` keeps the releases, and `deprecated/client/.env` holds the address. Move them, and what serves them, first.
 
 **Would be missed, though work goes on without it.** Another way is named where there is one:
 

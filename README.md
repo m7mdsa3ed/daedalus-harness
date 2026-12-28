@@ -33,20 +33,20 @@ by terminal or device code), choose what it runs on, create a project, start a t
 ```bash
 # development, instead of setup.sh's built server
 cd server && pnpm install && pnpm dev          # prints the access token on first start
-cd client && pnpm install && pnpm dev          # open http://localhost:5173, enter server URL + token
+cd deprecated/client && pnpm install && pnpm dev          # open http://localhost:5173, enter server URL + token
 
 # desktop (Electron shell merged into the client project)
-cd client && pnpm electron:dev                 # dev (frameless, vibrancy/acrylic)
-cd client && pnpm electron:dist:win            # package for Windows (nsis + zip); electron:dist for host OS
+cd deprecated/client && pnpm electron:dev                 # dev (frameless, vibrancy/acrylic)
+cd deprecated/client && pnpm electron:dist:win            # package for Windows (nsis + zip); electron:dist for host OS
 ```
 
 The client stores server URL + token in localStorage (connect screen) — no build-time env.
 
-**The frontend is now the Rust client in `client-rust/`, and the React client in `client/` is deprecated.** `setup.sh`
+**The frontend is now the Rust client in `client-rust/`, and the React client in `deprecated/client/` is deprecated.** `setup.sh`
 still ships the React one, which gets no new features. `client-rust/README.md` says how to run the Rust client, and
 `docs/client-rust-release.md` how to host, package and update it.
 
-**The Daedalus agent is now the Rust one in `agent-rust/`, and the Node one in `agent/` is deprecated.** `setup.sh`
+**The Daedalus agent is now the Rust one in `agent-rust/`, and the Node one in `deprecated/agent/` is deprecated.** `setup.sh`
 still ships the Node one. `agent-rust/README.md` says how to build the Rust agent and point an agent row at it.
 
 ## In-thread controls & metrics

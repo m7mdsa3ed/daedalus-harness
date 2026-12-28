@@ -8,7 +8,7 @@ else is a **typed reference**, `@kind:ref`.
 
 A kind is two or more lowercase letters, a colon, and a ref with no whitespace or `@`. Only the kinds
 in `MENTION_KINDS` count, which keeps `C:\x`, `C:/x` and `foo:bar` reading as the paths they always
-were. The list is copied in `client/src/lib/mentions/grammar.ts` and `server/src/mentions/grammar.ts`;
+were. The list is copied in `deprecated/client/src/lib/mentions/grammar.ts` and `server/src/mentions/grammar.ts`;
 `pnpm test:mentions` fails when they drift. The token carries an id, never a title - the chip draws
 the title.
 

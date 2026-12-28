@@ -4,7 +4,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 
 ## One service worker, no Firebase inside it
 
-- **One service worker, and no Firebase inside it.** `client/src/sw.ts` is the whole
+- **One service worker, and no Firebase inside it.** `deprecated/client/src/sw.ts` is the whole
   PWA: Workbox precache, an SPA navigation route bound to the precached shell, and the
   `push`/`notificationclick` handlers. vite-plugin-pwa builds it (`strategies:
   "injectManifest"`) and `lib/pwa.tsx` registers it through `virtual:pwa-register` —
@@ -102,7 +102,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   which server it talks to. Unset, the build has no `app-update.yml`: background checks fail
   and are logged, never a dialog, which is what a locally built shell wants. The version electron-builder stamps is the root
   `package.json`'s (passed through `extraMetadata`), the one the CHANGELOG bumps, not
-  `client/package.json`'s, so the feed and About agree. **macOS needs a signed build** —
+  `deprecated/client/package.json`'s, so the feed and About agree. **macOS needs a signed build** —
   Squirrel.Mac will not apply an unsigned update — so an unsigned mac build can only be
   replaced by hand. A desktop build older than the gate has no gate at all, which is why
   the first `API` bump waits for one that has it to be installed.

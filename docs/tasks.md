@@ -2,7 +2,7 @@
 
 The harness's own task workspace: `/board/<boardId>`, backed by
 `server/src/boards.ts` + `server/src/tasks-board.ts` + `server/src/routes/tasks.ts`
-on the server and `client/src/components/tasks/` on the client. Standalone — no
+on the server and `deprecated/client/src/components/tasks/` on the client. Standalone — no
 foreign keys to sessions or agents. Two things write to it from the agent side:
 a signal's `task.create` step, and a thread started on a task (below).
 

@@ -712,7 +712,7 @@ const INSTALL_COMMANDS: Record<string, string> = {
   "claude-code": "npm install -g @agentclientprotocol/claude-agent-acp",
   codex: "npm install -g @agentclientprotocol/codex-acp",
   opencode: "curl -fsSL https://opencode.ai/install | bash",
-  daedalus: "pnpm --dir agent install && pnpm --dir agent build",
+  daedalus: "pnpm --dir deprecated/agent install && pnpm --dir deprecated/agent build",
   antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 };
 
@@ -1100,7 +1100,7 @@ function withCodexGatewayUrl(env: Record<string, string>): Record<string, string
    global binary. */
 const DAEDALUS_AGENT_ENTRY =
   process.env.DAEDALUS_AGENT_ENTRY ??
-  join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agent", "dist", "index.js");
+  join(dirname(fileURLToPath(import.meta.url)), "..", "..", "deprecated", "agent", "dist", "index.js");
 
 /** Model and effort are env at spawn for all three agents we ship. */
 const SPAWN_CATEGORIES: Record<string, "model" | "effort"> = {
@@ -1347,7 +1347,7 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // The harness's own agent: agent/ in this repo, an ACP agent on the Vercel
     // AI SDK speaking OpenAI-compatible chat completions to whatever endpoint
     // the profile names. Spawned as `node <repo>/agent/dist/index.js` — build
-    // it with `pnpm --dir agent build`; a missing dist fails the spawn with an
+    // it with `pnpm --dir deprecated/agent build`; a missing dist fails the spawn with an
     // ENOENT that surfaces in the thread. `liveConfig: "acp"` because it takes
     // model and effort over session/set_config_option and reads the
     // materialized allowlist in <cwd>/.claude/settings.local.json as its model
