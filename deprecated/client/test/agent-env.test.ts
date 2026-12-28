@@ -7,10 +7,10 @@
 // a wrong reading is a wrong label, recoverable. A merge that dropped a seeded
 // template because nobody edited it would break the spawn, and the form would
 // say "saved".
-// Run: pnpm test:agent-env
+// Run: pnpm test:agent-env (in deprecated/client/)
 import assert from "node:assert/strict";
-import { splitEnv, mergeEnv } from "../../deprecated/client/src/lib/agent-env.js";
-import { ENV_KEY, duplicateNames, recordFromRows, rowsFromRecord } from "../../deprecated/client/src/lib/key-value-rows.js";
+import { splitEnv, mergeEnv } from "../src/lib/agent-env.js";
+import { ENV_KEY, duplicateNames, recordFromRows, rowsFromRecord } from "../src/lib/key-value-rows.js";
 
 let passed = 0;
 const failures: string[] = [];

@@ -104,7 +104,7 @@ entry that is done leaves the list.
 1. **A new install** has Node and no cargo, so `setup.sh` needs a built binary to
    fetch for its platform.
 2. **The `daedalus` row** is seeded as `node {daedalusAgentEntry}`
-   (`server/src/registry.ts`), and `pm2:start` builds `deprecated/agent/`. Seeding never
+   (`server/src/registry.ts`), and `setup.sh` builds `deprecated/agent/`. Seeding never
    replaces a row's command, so existing installs need a way over. Change the
    row's command and keep its id: threads and projects point at it.
 3. **The parity runs** use `deprecated/agent/` as the other side, and the MCP servers in

@@ -59,7 +59,9 @@
     "test:autocorrect": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/autocorrect.check.mjs",
     "test:arrival-queue": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/arrival-queue.check.mjs",
     "test:batch-fold": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/batch-fold.check.mjs",
-    "test:agent-options": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/agent-options.check.mjs"
+    "test:agent-options": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/agent-options.check.mjs",
+    "test:agent-env": "../../server/node_modules/.bin/tsx test/agent-env.test.ts",
+    "test:native-workflow-rows": "../../server/node_modules/.bin/tsx --tsconfig tsconfig.app.json test/native-workflow-rows.test.ts"
   },
   "build": {
     "appId": "com.daedalus.harness",

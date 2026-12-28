@@ -52,7 +52,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `daedalus`, seed 14), an independent package like the other two: an agent loop on the
   Vercel AI SDK (`streamText` + tools), OpenAI-compatible chat completions only, spawned
   as `node deprecated/agent/dist/index.js` (`{daedalusAgentEntry}` in `registry.ts`;
-  `DAEDALUS_AGENT_ENTRY` overrides, and the server's `pm2:start` runs `build:agent`).
+  `DAEDALUS_AGENT_ENTRY` overrides, and `scripts/build.sh agent` builds it).
   Configured entirely through `DAEDALUS_AGENT_*` env filled from the profile — the
   literal string `"null"` means unset, matching the unquoted-JSON placeholders. It
   implements the full surface the bridge negotiates: session/load replay and

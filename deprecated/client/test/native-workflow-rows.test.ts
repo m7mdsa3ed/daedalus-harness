@@ -1,7 +1,7 @@
 // Self-check for how a native (Claude Code) dynamic workflow becomes rows:
 // `nativeWorkflowRun` / `placeNativeWorkflows` in client/src/lib/transcript-rows.ts.
 //
-// It lives here because the client has no test runner of its own (`pnpm test`
+// It runs on the server's tsx because the client has no test runner of its own (`pnpm test`
 // there is `tsc -b`) and this is the riskiest pure function in the feature —
 // the one that turns a progress array the runtime restates on every beat into
 // the phases, steps, states and costs a reader sees. It touches no DOM and no
@@ -11,14 +11,14 @@
 // The fixture is a real run, captured from the journal of a live workflow
 // (two parallel `sleep` agents under a `Wait` phase, then one `sum` agent
 // under `Sum`) rather than invented, so the field spellings are the runtime's.
-// Run: pnpm test:native-workflow-rows
+// Run: pnpm test:native-workflow-rows (in deprecated/client/)
 import assert from "node:assert/strict";
 
 const { buildRows } = (await import(
-  new URL("../../deprecated/client/src/lib/transcript-rows.ts", import.meta.url).href
+  new URL("../src/lib/transcript-rows.ts", import.meta.url).href
 )) as { buildRows: (items: unknown[], groupTools: boolean, turnActive?: boolean) => any[] };
 const { workflowAgentItems, extractToolSearch } = (await import(
-  new URL("../../deprecated/client/src/lib/tools.ts", import.meta.url).href
+  new URL("../src/lib/tools.ts", import.meta.url).href
 )) as {
   workflowAgentItems: (events: unknown[]) => any[];
   extractToolSearch: (item: any) => any;

@@ -6,10 +6,10 @@
 The harness's first-party ACP agent runtime: a full agent loop on the Vercel AI
 SDK, speaking OpenAI-compatible chat completions to whatever endpoint the
 profile names, and the Agent Client Protocol over stdio to the server. It lives
-beside `server/` and `client/` as its own package and is seeded into the agent
+beside `server/` and `deprecated/client/` as its own package and is seeded into the agent
 registry as `daedalus` (`DEFAULT_AGENTS`, seed 14), spawned as
-`node agent/dist/index.js` — so `pnpm build` here has to have run (the server's
-`pnpm pm2:start` does it via `build:agent`; `DAEDALUS_AGENT_ENTRY` points a
+`node deprecated/agent/dist/index.js` — so `pnpm build` here has to have run (`scripts/build.sh
+agent` does it; `DAEDALUS_AGENT_ENTRY` points a
 deploy at a different entry).
 
 What it implements, end to end:
