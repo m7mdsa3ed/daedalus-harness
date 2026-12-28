@@ -73,14 +73,54 @@ mod imp {
     }
 
     pub fn storage_set(key: &str, value: Option<&str>) {
-        let text = with(|m| {
+        let changed = with(|m| {
+            if m.get(key).map(String::as_str) == value {
+                return false;
+            }
             match value {
                 Some(v) => m.insert(key.into(), v.into()),
                 None => m.remove(key),
             };
-            serde_json::to_string_pretty(m)
+            true
         });
-        let (Some(path), Ok(text)) = (path(), text) else { return };
+        if changed {
+            keep();
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn keep() {
+        write();
+    }
+
+    /// On a thread of its own: a phone's storage can take longer than several frames. It is written at once, and
+    /// what is set while that goes on is in the next one. A desktop program may be quit right after, so not there.
+    #[cfg(target_os = "android")]
+    fn keep() {
+        use std::sync::{LazyLock, mpsc::{Sender, channel}};
+        static WRITER: LazyLock<Sender<()>> = LazyLock::new(|| {
+            let (tell, told) = channel::<()>();
+            let run = move || {
+                while told.recv().is_ok() {
+                    while told.try_recv().is_ok() {}
+                    write();
+                }
+            };
+            if let Err(error) = std::thread::Builder::new().name("daedalus-storage".into()).spawn(run) {
+                log::error!("no thread to save settings on: {error}");
+            }
+            tell
+        });
+        // Nobody took it, so it is done here.
+        if WRITER.send(()).is_err() {
+            write();
+        }
+    }
+
+    fn write() {
+        let Some(path) = path() else { return };
+        let all = with(|m| m.clone());
+        let Ok(text) = serde_json::to_string_pretty(&all) else { return };
         if let Err(error) = write_private(&path, &text) {
             log::error!("could not save settings to {}: {error}", path.display());
         }

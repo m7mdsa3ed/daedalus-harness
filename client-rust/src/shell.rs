@@ -243,14 +243,15 @@ impl Shell {
             #[cfg(target_os = "android")]
             {
                 let mut moves = crate::web::keyboard_moves();
-                cx.spawn_in(window, async move |_, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     while let Some(closed) = moves.next().await {
-                        let _ = cx.update(|window, _| {
+                        let _ = this.update_in(cx, |_, window, cx| {
                             // Put away by the phone, it comes back for a tap only if GPUI knows it went.
                             if closed {
                                 window.dismiss_virtual_keyboard();
                             }
-                            window.refresh();
+                            // Not `refresh`: every view would be drawn again on each frame of its way.
+                            cx.notify();
                         });
                     }
                 })

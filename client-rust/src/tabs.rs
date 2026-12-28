@@ -629,10 +629,17 @@ impl Dock {
                 let runs = laid && pages::runs_under(&tab.route);
                 let under = if runs { covered } else { Pixels::ZERO };
                 panel::set_cover(view.entity_id(), under, cx);
-                let page = ui::arrive(("page", tab.id * 1_000 + tab.turn), way, div().relative().size_full().child(view.cached(StyleRefinement::default().size_full())));
+                let turn = tab.id * 1_000 + tab.turn;
+                // On a phone the page stands still under a cover that fades, so it is drawn once: moved or faded by
+                // itself, all of it would be drawn again on every frame.
+                let seen = if narrow && way != ui::STAY { motion::arrive(("page-seen", turn), 0., 1., motion::QUICK, window, cx).clamp(0., 1.) } else { 1. };
+                let veil = (seen < 1.).then(|| div().absolute().inset_0().bg(c.background).opacity(1. - seen));
+                let fill = StyleRefinement::default().size_full();
+                let view = if seen < 1. { view.kept(fill) } else { view.cached(fill) };
+                let page = ui::arrive(("page", turn), if narrow { ui::STAY } else { way }, div().relative().size_full().child(view));
                 let page = if pages::pulls(&tab.route) { refresh::pulled(("pull", tab.id), page).under(under).into_any_element() } else { page.into_any_element() };
                 let [left, ..] = motion::whole([at * across, 0., 0., 0.], window);
-                Some(div().absolute().top_0().left(gpui_kit::px(left)).size_full().when(!runs, |d| d.pt(covered)).child(page).into_any_element())
+                Some(div().absolute().top_0().left(gpui_kit::px(left)).size_full().when(!runs, |d| d.pt(covered)).child(page).children(veil).into_any_element())
             })
             .collect();
         let blurs = runs && covered > Pixels::ZERO;

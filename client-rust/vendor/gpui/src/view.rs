@@ -48,6 +48,13 @@ impl AnyView {
         self.into_element().cached(style)
     }
 
+    /// Not in upstream: [`Self::cached`], and kept as [`Entity::kept`] is.
+    pub fn kept(self, style: StyleRefinement) -> ViewElement<AnyView> {
+        let mut element = self.cached(style);
+        element.kept = true;
+        element
+    }
+
     /// Convert this to a weak handle.
     pub fn downgrade(&self) -> AnyWeakView {
         AnyWeakView {

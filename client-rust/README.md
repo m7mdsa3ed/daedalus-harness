@@ -278,7 +278,7 @@ Rules that are easy to break:
   - `gpui` eases hover styles (`elements/hover_ease.rs`, laid on in `Interactivity::refine_hovered`). An element keeps how far it has come
     with its state, and one without an id under its place among the others (`Window::unnamed_hover`). It draws its view again until it is
     there, never for a finger, and not at all when the reader wants it calm (`App::set_hover_eases`, which `motion::set_calm` calls);
-  - `gpui` has `Entity::kept`, a cached view that also stays as it was drawn when a cached view around it is drawn again. It
+  - `gpui` has `Entity::kept` (and `AnyView::kept`), a cached view that also stays as it was drawn when a cached view around it is drawn again. It
     has to notify for everything it shows. A thread's rows and its composer are kept;
   - the web platform gives the keyboard's text field what an app has changed by itself (`text_input_state_changed`). The
     Browser panel hears of a page's field from the server, and no event of the page's own follows that;

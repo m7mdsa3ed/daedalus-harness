@@ -15,6 +15,9 @@ line: keep each bullet on a single line.
 
 ### 2026-12-28
 
+- **On a phone, a page of `client-rust/` that is opened fades in where it stands instead of rising or sliding.** The page is drawn once and kept (`AnyView::kept` in the vendored `gpui`) under a cover that fades, where all of it was drawn again on every frame of its way. The gain has not been measured on a phone yet.
+- **The native Android app of `client-rust/` saves its settings on a thread of its own, and a value that did not change is not written again on any desktop or Android build.** Opening a page wrote the whole settings file on the thread that draws, more than once.
+- **The native Android app no longer throws away what every view has drawn on each step of the keyboard.** Only the shell is asked to draw again. A conversation at its newest message still draws its rows, because they move with the keyboard.
 - **The native Android app of `client-rust/` is merged, with the full-screen alert and its settings carried over.** Permission and question alerts over the lock screen, Remind me, the answer given there and the two Android settings for them go through `Notices.java` and `src/droid/notices.rs` instead of the removed WebView page. The wrapper is number 15, above the published 14, so installed apps are offered the APK. Speaking with the assistant live is not in the Android app any more: it records and answers in text there (`voice::mute`).
 - **Removed: the Docker install.** `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `docker/` and `docs/docker.md` are gone.
 - **Removed: the PowerToys dock extension.** `extensions/powertoys-dock/` is gone.
