@@ -15,6 +15,7 @@ line: keep each bullet on a single line.
 
 ### 2026-12-28
 
+- **`client-rust/` 0.1.18 is released for Android and Windows, and on Android it is the native app.** Both are signed and on the update address: `Daedalus-Rust-0.1.18.apk` with its library zip (wrapper `15`, so phones on an older wrapper, the WebView app's among them, are offered Install once), and `Daedalus-Rust-Setup-0.1.18.exe`. Built from commit `ff685dcd`.
 - **On a phone, a page of `client-rust/` that is opened fades in where it stands instead of rising or sliding.** The page is drawn once and kept (`AnyView::kept` in the vendored `gpui`) under a cover that fades, where all of it was drawn again on every frame of its way. The gain has not been measured on a phone yet.
 - **The native Android app of `client-rust/` saves its settings on a thread of its own, and a value that did not change is not written again on any desktop or Android build.** Opening a page wrote the whole settings file on the thread that draws, more than once.
 - **The native Android app no longer throws away what every view has drawn on each step of the keyboard.** Only the shell is asked to draw again. A conversation at its newest message still draws its rows, because they move with the keyboard.
